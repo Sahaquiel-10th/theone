@@ -1,3 +1,4 @@
+import { canUseQianhui } from '../src/qianhuiAccess.js';
 import { createHash } from 'node:crypto';
 import type { Store } from './db.js';
 import type { Database, User } from './types.js';
@@ -21,6 +22,7 @@ export type IndustryOperation = IndustryScope & {
 };
 /** Private user JSON is already transactionally persisted by both ONE stores. */
 export type IndustryState = {
+  qianhuiWorks?: import('./qianhuiWorks.js').QianhuiEntry[];
   commerceJobs: CommerceJob[]; commerceProducts: CommerceSavedProduct[]; commerceTemplates: CommerceSavedTemplate[];
   reviewReplyProfiles: ReviewProfile[]; reviewReplyRuns: ReviewRun[];
   usageSessions: IndustryUsageSession[]; operations: IndustryOperation[];
@@ -52,11 +54,13 @@ export function privateIndustryState(db: Database, actor: IndustryActor, create 
 }
 export function industryFavorites(db: Database, actor: IndustryActor): { favoriteIds: IndustryFavoriteId[] } {
   const rows = privateIndustryState(db, actor)?.favorites ?? [];
-  return { favoriteIds: industryFavoriteIds.filter(id => rows.some(row => row.workspaceId === actor.workspaceId && row.userId === actor.id && row.workbenchId === id)) };
+  const user = assertIndustryActor(db, actor);
+  return { favoriteIds: industryFavoriteIds.filter(id => (id !== 'qianhui' || canUseQianhui(user)) && rows.some(row => row.workspaceId === actor.workspaceId && row.userId === actor.id && row.workbenchId === id)) };
 }
 /** Absolute desired state is safe to repeat after a lost response. */
 export function setIndustryFavorite(db: Database, actor: IndustryActor, workbenchId: unknown, favorite: unknown) {
-  assertIndustryActor(db, actor);
+  const user = assertIndustryActor(db, actor);
+  if (workbenchId === 'qianhui' && !canUseQianhui(user)) throw new IndustryError('工作台不可用', 403);
   if (!isIndustryFavoriteId(workbenchId) || typeof favorite !== 'boolean') throw new IndustryError('请从现有工作台设置收藏', 400, 'INDUSTRY_FAVORITE_INVALID');
   const state = privateIndustryState(db, actor, favorite);
   if (!state) return { favoriteIds: [] as IndustryFavoriteId[] };

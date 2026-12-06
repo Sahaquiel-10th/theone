@@ -1,3 +1,4 @@
+import {industryFavoriteIds} from './industryFavoriteIds';
 import type {IndustryWorkspaceId} from './industryWorkspaceState';
 import {clearTeachingWorkbenchParams} from './teachingWorkbenchNavigation';
 
@@ -18,7 +19,7 @@ export function observeWorkspaceViewport(browser:ResizeTarget&{innerWidth:number
 }
 const historyKey='oneIndustryPage';
 const ownerKey='one-industry-page-owner:v1';
-const workspaces:readonly string[]=['teaching','product_creative','image_edit','review_reply'];
+const workspaces:readonly string[]=industryFavoriteIds;
 const surfaces:readonly string[]=['chat','things','features','avatars','account','admin','company','agents','agentEditor'];
 const recordObject=(value:unknown):Record<string,unknown>=>value!==null&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:{};
 function navigationRecord(value:unknown):NavigationRecord|undefined{

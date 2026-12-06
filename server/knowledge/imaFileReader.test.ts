@@ -48,13 +48,30 @@ test("ima reader parses a real DOCX buffer without retaining files or calling a 
   assert.match(result, /杭州位于钱塘江下游/);
 });
 
-test("ima reader extracts real PDF text with dynamic code generation disabled", async () => {
+function fixturePdf() {
   const stream = "BT /F1 12 Tf 30 120 Td (Hangzhou Qiantang River) Tj ET";
   const objects = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`];
   let pdf = "%PDF-1.4\n", offsets = [0];
   objects.forEach((object, index) => { offsets.push(Buffer.byteLength(pdf)); pdf += `${index + 1} 0 obj\n${object}\nendobj\n`; });
   const xref = Buffer.byteLength(pdf);
   pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.slice(1).map(offset => `${String(offset).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
-  const result = await parseImaFile(Buffer.from(pdf), "pdf", "Hangzhou", AbortSignal.timeout(20_000));
+  return Buffer.from(pdf);
+}
+
+test("ima reader extracts real PDF text with dynamic code generation disabled", async () => {
+  const result = await parseImaFile(fixturePdf(), "pdf", "Hangzhou", AbortSignal.timeout(20_000));
   assert.match(result, /Hangzhou Qiantang River/);
+});
+
+test("only the bound brand PDF can stream past the ordinary size limit and returns matching passages with pages", async () => {
+  const pdf = Buffer.concat([fixturePdf(), Buffer.alloc(imaFileMaxBytes, 32)]);
+  const file = { ...input(), mediaType: 1, title: "千汇朋友圈人设素材库.pdf", brandPdf: true };
+  const response = () => new Response(new Uint8Array(pdf), { headers: { "content-length": String(pdf.byteLength) } });
+  const search = (query: string) => readImaFile({ ...file, query }, async () => response());
+  assert.match(await search("Qiantang River"), /第 1 页｜Hangzhou Qiantang River/);
+  assert.equal(await search("unmatched"), "");
+  for (const params of [{ ...file, brandPdf: false }, { ...file, title: "other.pdf" }]) {
+    await assert.rejects(readImaFile(params, async () => response()), /TOO_LARGE/);
+  }
+  await assert.rejects(readImaFile(file, async () => new Response("x", { headers: { "content-length": String(129 * 1024 * 1024) } })), /TOO_LARGE/);
 });

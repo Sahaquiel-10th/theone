@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {createServer} from 'vite';
+import type {IndustryWorkspaces as IndustryComponent} from './IndustryWorkspaces';
 import {exitIndustryPageNavigation,industryWorkspaceFromHref,observeWorkspaceViewport,openIndustryPageNavigation,readIndustryPageNavigation,syncIndustryPageNavigation,type IndustryNavigationBrowser} from './industryPageNavigation';
 
 function browserAt(href='https://one.example/?task=task-a#task:task-a'){
@@ -17,11 +21,35 @@ function browserAt(href='https://one.example/?task=task-a#task:task-a'){
   return {browser,entries,back(){if(index>0)index--;},forward(){if(index<entries.length-1)index++;}};
 }
 
-test('only the directory and four public workflow kinds route inside ONE',()=>{
+test('the directory and registered workflow URLs route inside ONE',()=>{
   const base='https://one.example/';
   assert.equal(industryWorkspaceFromHref('/workbenches',base),null);
-  for(const kind of ['teaching','product_creative','image_edit','review_reply'])assert.equal(industryWorkspaceFromHref(`/workbenches/${kind}/`,base),kind);
+  for(const kind of ['teaching','product_creative','image_edit','review_reply','qianhui'])assert.equal(industryWorkspaceFromHref(`/workbenches/${kind}/`,base),kind);
   for(const href of ['/workbenches/unknown','/workbenches/teaching/private','/workbenches-other','https://other.example/workbenches/teaching'])assert.equal(industryWorkspaceFromHref(href,base),undefined);
+});
+
+test('brand access controls the rendered directory, category and direct-link destination', async t => {
+  const vite = await createServer({configFile:false,server:{middlewareMode:true,hmr:false},esbuild:{jsx:'automatic'},optimizeDeps:{noDiscovery:true,include:[]},appType:'custom',logLevel:'error'});
+  t.after(() => vite.close());
+  const {IndustryWorkspaces} = await vite.ssrLoadModule('/src/IndustryWorkspaces.tsx') as {IndustryWorkspaces: typeof IndustryComponent};
+  const staff = {username:'平台管理员',role:'admin'}, brand = {username:'千汇',role:'user'};
+  const other = {username:'other',role:'user',nickname:'千汇'}, similar = {username:'千汇测试',role:'user'};
+  for (const user of [staff, brand, other, similar]) {
+    const allowed = user === staff || user === brand;
+    for (const path of ['/workbenches','/workbenches/qianhui']) {
+      const {browser} = browserAt('https://one.example' + path);
+      const {workspace} = syncIndustryPageNavigation(browser,user.username);
+      const html = renderToStaticMarkup(createElement(IndustryWorkspaces, {
+        scopeKey:user.username, user, currentWorkspace:workspace,
+        api:async () => {throw Error('render must not call an API');},
+        onOpenWorkspace:()=>{},onBackToDirectory:()=>{},onExitToOne:()=>{},renderCommerce:()=>null
+      }));
+      assert.equal(html.includes('href="/workbenches/qianhui"'), allowed);
+      assert.equal(html.includes('内容创作'), allowed);
+      assert.equal(html.includes('aria-current="page">千汇工作台'), allowed && workspace === 'qianhui');
+      if (!allowed) assert.doesNotMatch(html, /千汇工作台|qh-workspace/);
+    }
+  }
 });
 
 test('direct links and refresh restore the requested workflow without adding a history entry',()=>{

@@ -7,7 +7,7 @@ test('both application shells share the required five destinations while Skills 
   assert.deepEqual(primaryWorkspaceNavigation.map(item=>[item.id,item.label]),[['chat','主页'],['things','任务'],['features','Skills'],['workbenches','行业工作台'],['avatars','分身']]);
   const main=fs.readFileSync(new URL('./main.tsx',import.meta.url),'utf8');assert.equal((main.match(/primaryWorkspaceNavigation.map/g)||[]).length,2);assert.match(main,/workLayer==='features'/);
 });
-test('the industry directory holds exactly the four real workflows in their industries',()=>{
+test('the industry directory groups course and commerce tools independently of brand access',()=>{
   assert.deepEqual(filterIndustryWorkspaces('','teaching').map(item=>item.id),['teaching']);
   assert.deepEqual(filterIndustryWorkspaces('','commerce').map(item=>item.id),['product_creative','image_edit','review_reply']);
   assert.deepEqual(filterIndustryWorkspaces('商品 主图','all').map(item=>item.id),['product_creative']);assert.deepEqual(filterIndustryWorkspaces('完全不匹配','all'),[]);
@@ -28,7 +28,7 @@ test('industry workflows never enter composer selection and both Skills catalogs
   assert.doesNotMatch(industry,/featureForNext|onChoose|FeatureChoice|\/api\/features|method:['"]POST/);assert.match(industry,/<TeachingWorkspace api=\{api\}/);assert.match(industry,/renderCommerce\(kind,back\)/);
   for(const path of ['./preview/FeatureShelf.tsx','./FeatureMarketplace.tsx']){const text=fs.readFileSync(new URL(path,import.meta.url),'utf8');assert.doesNotMatch(text,/TeachingEntry|TeachingWorkspace|teachingOpen|matchesTeachingEntry/);assert.match(text,/onChoose/);}
   const shelf=fs.readFileSync(new URL('./preview/FeatureShelf.tsx',import.meta.url),'utf8');assert.match(shelf,/<FeatureLaunch[^>]* selectionOnly/);
-  assert.equal(new Set(industryWorkspaces.map(entry=>entry.id)).size,4);
+  assert.equal(new Set(industryWorkspaces.map(entry=>entry.id)).size,5);
 });
 
 test('saved favorites intersect search and industry filters without changing catalog order',()=>{

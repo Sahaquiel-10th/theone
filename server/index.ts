@@ -3,6 +3,8 @@ import {FeatureConfigError} from './officialFeatures.js';
 import {legacySkillSelectionInput,prepareLegacySkillSelection,verifyLegacySkillSelection,legacySkillContext,legacySkillFeaturePrice,legacySkillKnowledgeScope,requireLegacySkillKnowledge,assertLegacySkillModel,legacySkillTools,LegacySkillSelectionError,type LegacySkillSnapshot} from './legacySkillSelection.js';
 import { identityAccess, companyWorkspace } from "./enterprisePolicy.js";
 import { installCompanyRoutes } from "./companyRoutes.js";
+import { installQianhuiRoutes } from './qianhuiRoutes.js';
+import { QianhuiSourceService } from './qianhuiSource.js';
 import { installIndustryRoutes } from './industryRoutes.js';
 import { createIndustryModelRunner } from './industryModel.js';
 import { industryAttachmentReferenced } from './industryState.js';
@@ -262,6 +264,7 @@ installStudentLearningRoutes(app,keyAuth,store,{verifyKey:confirmKeyBeforeModel}
 installTeachingFileRoutes(app, keyAuth, store, uploadDir, attachmentService);
 installTeachingKnowledgeRoutes(app, keyAuth, store, { notion: notionMcpService, knowledgeService, verifyKey: confirmKeyBeforeModel });
 installTeachingAiRoutes(app, keyAuth, store, { verifyKey: confirmKeyBeforeModel, knowledge: { notion: notionMcpService, knowledgeService } });
+installQianhuiRoutes(app,keyAuth,store,new QianhuiSourceService(store,imaService,()=>connectorRegistry.enabled('ima')),confirmKeyBeforeModel,()=>connectorRegistry.enabled('ima'));
 const industryStore = installIndustryRoutes(app, keyAuth, store, attachmentService, { verifyKey: confirmKeyBeforeModel, storageAvailable: Boolean(uploadDir) });
 const industryModelRunner = createIndustryModelRunner(industryStore, { imageStorageAvailable: Boolean(uploadDir) });
 installCommerceRoutes(app, keyAuth, industryStore, { runModel: industryModelRunner, readImages: readCommerceImages,

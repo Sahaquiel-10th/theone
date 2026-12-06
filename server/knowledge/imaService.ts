@@ -23,6 +23,17 @@ type Credentials = { clientId: string; apiKey: string };
 type Library = { id: string; name: string };
 type Json = Record<string, unknown>;
 type FileMatch = { title: string; mediaType: number; downloadHost?: string; readIssue?: string; accessHeaderNames?: string[] };
+export type ImaLibraryScope = { workspaceId: string; connectionId: string; ownerId: string; libraryId: string; binding: string };
+
+export type ImaFileScope = ImaLibraryScope & { mediaId: string; fileName: string };
+
+export function imaLibraryBinding(connection: KnowledgeConnection, libraryId: string): string {
+  return crypto.createHash("sha256").update(JSON.stringify([
+    connection.workspaceId, connection.id, connection.credentialOwnerUserId,
+    connection.encryptedClientId, connection.encryptedApiKey, libraryId
+  ])).digest("hex");
+}
+
 export const imaMaxSelectedLibraries = 5;
 export class ImaError extends Error {
   constructor(readonly code: string, message: string, readonly status = 502) { super(message); }
@@ -269,25 +280,87 @@ export class ImaService {
     return { chunks, count: chunks.length, connection, fileMatches, status: contentUnavailable ? "content_unavailable" : chunks.length ? "used" : "no_match", message: contentUnavailable ? "已命中文件，但尚未取得可读正文；下列标题不能作为原文引用。" : chunks.length ? "已取得 ima 实际返回的资料片段" : "本次关键词没有命中可读资料，不代表知识库不存在相关内容" };
   }
   async search(workspaceId: string, query: string, topK: number, onFileMatch?: (match: FileMatch) => void): Promise<KnowledgeChunk[]> {
-    if (typeof query !== "string" || !query.trim()) return [];
-    const c = await this.connected(workspaceId), release = this.acquire(workspaceId);
+    return this.searchScope(workspaceId, query, topK, undefined, onFileMatch);
+  }
+
+  private async selectedLibrary(scope: ImaLibraryScope): Promise<KnowledgeConnection> {
+    const c = await this.connected(scope.workspaceId);
+    if (!Object.hasOwn(scope, 'binding') || c.id !== scope.connectionId || c.credentialOwnerUserId !== scope.ownerId
+      || !c.retrievalScope?.selectedIds.includes(scope.libraryId) || imaLibraryBinding(c, scope.libraryId) !== scope.binding) {
+      throw new ImaError("IMA_LIBRARY_SCOPE_CHANGED", "知识库授权已更改，请管理员重新选择素材库。", 409);
+    }
+    return c;
+  }
+
+  /** Resolve a file name within one selected knowledge base. This never searches account-wide notes. */
+  async findLibraryFiles(scope: ImaLibraryScope, query: string): Promise<{ mediaId: string; fileName: string }[]> {
+    const c = await this.selectedLibrary(scope), release = this.acquire(scope.workspaceId);
     try {
-    const credentials = this.credentials(c), signal = AbortSignal.timeout(30_000);
+      const credentials = this.credentials(c), signal = AbortSignal.timeout(20_000);
+      const found = new Map<string, string>();
+      let cursor = '';
+      for (let page = 0; page < 5; page++) {
+        const data = await this.call(credentials, paths.search, { knowledge_base_id: scope.libraryId, query, cursor }, signal);
+        for (const hit of list(data.info_list)) {
+          const mediaId = identifier(hit.media_id), fileName = readable(hit.title, credentials).trim();
+          if (hit.knowledge_base_id !== undefined && hit.knowledge_base_id !== scope.libraryId) continue;
+          if (mediaId && redact(mediaId, credentials) === mediaId && fileName.length <= 300) found.set(mediaId, fileName);
+        }
+        if (data.is_end === true || (!data.next_cursor && data.is_end !== false)) {
+          await this.current(c);
+          return [...found].map(([mediaId, fileName]) => ({mediaId, fileName}));
+        }
+        const next = identifier(data.next_cursor);
+        if (!next || next === cursor) break;
+        cursor = next;
+      }
+      throw new ImaError("IMA_RESPONSE_INCOMPLETE", "素材文件搜索未完整返回，请稍后重试。");
+    } finally { release(); }
+  }
+
+  async searchLibrary(scope: ImaFileScope, query: string, topK: number, byFileName = false): Promise<KnowledgeChunk[]> {
+    return this.searchScope(scope.workspaceId, query, topK, scope, undefined, byFileName);
+  }
+
+  private async searchScope(workspaceId: string, query: string, topK: number, scope?: ImaFileScope, onFileMatch?: (match: FileMatch) => void, byFileName = false): Promise<KnowledgeChunk[]> {
+    if (typeof query !== "string" || !query.trim()) return [];
+    let pinnedFile: Json | undefined;
+    if (scope && byFileName) {
+      const files = await this.findLibraryFiles(scope, scope.fileName.replace(/\.[^.]+$/, ""));
+      const match = files.find(file => file.mediaId === scope.mediaId && file.fileName === scope.fileName);
+      if (!match) throw new ImaError("IMA_SOURCE_FILE_CHANGED", "已绑定的千汇素材文件不在原知识库中，请管理员重新绑定。", 409);
+      pinnedFile = { media_id: match.mediaId, title: match.fileName };
+    }
+    const c = scope ? await this.selectedLibrary(scope) : await this.connected(workspaceId);
+    const release = this.acquire(workspaceId);
+    try {
+    const credentials = this.credentials(c), signal = AbortSignal.timeout(pinnedFile ? 80_000 : 30_000);
     const limit = Math.max(1, Math.min(5, Number.isFinite(topK) ? Math.floor(topK) : 5)), q = imaSearchQuery(query);
-    const [byContent, byTitle, ...libraries] = await Promise.all([
-      this.call(credentials, paths.notes, { search_type: 1, query_info: { content: q }, start: 0, end: 20 }, signal),
-      this.call(credentials, paths.notes, { search_type: 0, query_info: { title: q }, start: 0, end: 20 }, signal),
-      ...(c.retrievalScope?.selectedIds || []).slice(0, imaMaxSelectedLibraries).map(knowledge_base_id => this.call(credentials, paths.search, { query: q, cursor: "", knowledge_base_id }, signal))
+    const ids = scope ? [scope.libraryId] : (c.retrievalScope?.selectedIds ?? []).slice(0, imaMaxSelectedLibraries);
+    // A published library never grants access to account-wide personal notes.
+    const [notes, libraries] = await Promise.all([
+      scope ? [] : Promise.all([
+        this.call(credentials, paths.notes, { search_type: 1, query_info: { content: q }, start: 0, end: 20 }, signal),
+        this.call(credentials, paths.notes, { search_type: 0, query_info: { title: q }, start: 0, end: 20 }, signal)
+      ]),
+      pinnedFile ? [{info_list: [pinnedFile]}] : Promise.all(ids.map(knowledge_base_id => this.call(credentials, paths.search, { query: q, cursor: "", knowledge_base_id }, signal)))
     ]);
     type Candidate = { id: string; title: string; text: string; noteId?: string; mediaId?: string };
     const candidates = new Map<string, Candidate>();
-    for (const data of [byContent, byTitle]) for (const hit of list(data.search_note_infos)) {
+    for (const data of notes) for (const hit of list(data.search_note_infos)) {
       const note = object(hit.note_book_info), noteId = identifier(note.note_id);
       if (noteId) candidates.set("note:" + noteId, { id: "note:" + noteId, noteId, title: readable(note.title, credentials).slice(0, 300) || "ima 笔记", text: readable(note.summary, credentials) });
     }
     for (const data of libraries) for (const hit of list(data.info_list)) {
+      if (scope && hit.knowledge_base_id !== undefined && hit.knowledge_base_id !== scope.libraryId) continue;
       const mediaId = identifier(hit.media_id);
-      if (mediaId) candidates.set("media:" + mediaId, { id: "media:" + mediaId, mediaId, title: readable(hit.title, credentials).slice(0, 300) || "ima 资料", text: readable(hit.highlight_content, credentials) });
+      const title = readable(hit.title, credentials).slice(0, 300) || "ima 资料";
+      if (scope && (mediaId !== scope.mediaId || scope.fileName !== title)) continue;
+      const text = byFileName ? "" : readable(hit.highlight_content, credentials);
+      // Search broad/narrow terms for upstream passages first. Read the pinned file only once,
+      // with the original question, if those searches returned only file metadata.
+      if (scope && !byFileName && (!text || text === title)) continue;
+      if (mediaId) candidates.set("media:" + mediaId, { id: "media:" + mediaId, mediaId, title, text });
     }
     const readCost = (hit: Candidate) => hit.noteId || hit.text ? 0 : /\.docx$/i.test(hit.title) ? 1 : 2;
     // At equal search relevance, read substantive teaching materials before
@@ -303,7 +376,7 @@ export class ImaService {
         if (hit.mediaId && !content) {
           if (fileReads >= 2 && chunks.length) continue;
           const media = await this.call(credentials, paths.media, { media_id: hit.mediaId }, signal);
-          if (media.media_type === 11) hit.noteId = identifier(object(media.notebook_ext_info).notebook_id);
+          if (media.media_type === 11 && !scope) hit.noteId = identifier(object(media.notebook_ext_info).notebook_id);
           const link = object(media.url_info), headers = object(link.headers), sourceUrl = typeof link.url === "string" ? link.url : "";
           if (!hit.noteId) readIssue = !imaFileFormat(media.media_type, hit.title) ? "IMA_FILE_FORMAT_UNSUPPORTED" : fileReads >= 2 ? "IMA_FILE_READ_BUDGET" : undefined;
           if (!hit.noteId && fileReads < 2 && imaFileFormat(media.media_type, hit.title)) {
@@ -312,8 +385,14 @@ export class ImaService {
             // Never forward the confidential API Key or add API auth headers.
             const echoed = sourceUrl.includes(credentials.apiKey) || sourceUrl.includes(encodeURIComponent(credentials.apiKey)) || Object.values(headers).some(value => typeof value === "string" && value.includes(credentials.apiKey));
             if (!echoed) {
-              try { content = readable(await readImaFile({ url: link.url, headers: link.headers, mediaType: media.media_type, title: hit.title, query: q, signal }, this.fetcher), credentials); }
-              catch (error) { if (error instanceof Error && error.message === "IMA_FILE_BUSY") throw new ImaError("IMA_BUSY", "ima 文件读取请求较多，请稍后重试", 429); readIssue = imaFileIssue(error); }
+              try {
+                const brandPdf = Boolean(scope && hit.mediaId === scope.mediaId && hit.title === scope.fileName
+                  && /^千汇朋友圈人设素材库\.pdf$/i.test(hit.title.normalize('NFKC')));
+                content = readable(await readImaFile({ url: link.url, headers: link.headers, mediaType: media.media_type, title: hit.title, query: q, signal,
+                  ...(brandPdf ? { brandPdf: true } : {}) }, this.fetcher), credentials);
+                if (brandPdf && !content) continue;
+              }
+              catch (error) { if (error instanceof Error && error.message === "IMA_FILE_NO_MATCH") continue; if (error instanceof Error && error.message === "IMA_FILE_BUSY") throw new ImaError("IMA_BUSY", "ima 文件读取请求较多，请稍后重试", 429); readIssue = imaFileIssue(error); }
             } else readIssue = "IMA_FILE_API_CREDENTIAL_ECHO";
           }
           if (onFileMatch && !hit.noteId && !content) {
