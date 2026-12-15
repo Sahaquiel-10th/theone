@@ -1,7 +1,7 @@
 import {FileImage,FileSpreadsheet,FileText,Presentation} from 'lucide-react';
 import {AttachmentActions} from './AttachmentActions';
 import {ImagePreview} from './MessageMarkdown';
-import {WelcomeGuideCard} from './WelcomeGuideCard';
+import {WelcomeGuideCard,visualCardKind} from './WelcomeGuideCard';
 import type {MessageAttachment} from './preview/dispatchPreviewState';
 
 export function attachmentStatusLabel(file: MessageAttachment): string {
@@ -30,7 +30,7 @@ export function MessageAttachments({files}: {files?: MessageAttachment[]}) {
   return <div className="coordinator-attachments" aria-label="这条消息的附件">
     {files.map(file => {
       const ready = !file.status || file.status === 'ready';
-      if (ready && (file.welcomeGuide || file.visualDocument)) return <WelcomeGuideCard key={file.id} id={file.id} title={file.originalName}/>;
+      if (ready && (file.welcomeGuide || file.visualDocument)) return <WelcomeGuideCard key={file.id} id={file.id} title={file.originalName} kind={visualCardKind(file)}/>;
       return <section key={file.id} className="coordinator-attachment" data-attachment-state={file.status || 'ready'}>
         {ready && file.kind === 'image' ? <div className="coordinator-attachment-thumbnail"><ImagePreview src={`/api/attachments/${encodeURIComponent(file.id)}/content`} alt={file.originalName}/></div> : <span className="coordinator-attachment-icon"><AttachmentMark kind={file.kind}/></span>}
         <div className="coordinator-attachment-meta">

@@ -8,6 +8,7 @@ import {ownedAttachment} from './attachmentService.js';
 import {asyncRoute} from './middleware.js';
 import {renderWelcomeGuide,renderWelcomePoster} from './welcomeGuide.js';
 import {visualPageCsp,renderVisualPage,renderVisualDiagram,visualDiagramHeight} from './visualDocument.js';
+import {renderReportPage,reportPageCsp} from './reportRenderer.js';
 import {visualPrerequisiteImage,visualArtifactPrerequisites} from './visualPrerequisites.js';
 
 const digest=(token:string)=>createHash('sha256').update(token).digest('hex');
@@ -23,14 +24,17 @@ async function dataImage(file:Attachment){
   return `data:${file.mimeType};base64,${bytes.toString('base64')}`;
 }
 async function visualHtml(db:Database,s:AccountScope,f:Attachment){
+  const doc=f.visualDocument!;
+  if(doc.version===2&&(f.welcomeImageId||f.mimeType!=='text/html'))throw new BetaInputError('这份网页暂时不可用',404);
   if(!f.welcomeImageId){
     let image:Attachment|undefined;
     try{image=visualPrerequisiteImage(db,s,visualArtifactPrerequisites(db,s,f));}catch{throw new BetaInputError('这份网页的配图暂时不可用，请先核对前面的任务',404);}
-    return renderVisualPage(f.visualDocument!,image?await dataImage(image):undefined);
+    const illustration=image?await dataImage(image):undefined;
+    return doc.version===2?renderReportPage(doc,illustration):renderVisualPage(doc,illustration);
   }
   const image=fileInScope(db,s,f.welcomeImageId);
-  if(image.conversationId!==f.conversationId||!image.welcomeGuide)throw new BetaInputError('说明配图暂时不可用',404);
-  return renderVisualPage(f.visualDocument!,await dataImage(image),undefined,image.welcomeGuide);
+  if(doc.version!==1||image.conversationId!==f.conversationId||!image.welcomeGuide)throw new BetaInputError('说明配图暂时不可用',404);
+  return renderVisualPage(doc,await dataImage(image),undefined,image.welcomeGuide);
 }
 function sharable(db:Database,s:AccountScope){
   const w=db.workspaces.find(w=>w.id===s.workspaceId)!;
@@ -47,13 +51,18 @@ export function installWelcomeGuideRoutes(app:Express,keyAuth:readonly RequestHa
   app.get('/api/welcome-pages/:id/view',...keyAuth,asyncRoute(async(req,res)=>{
     const db=await store.read(),s={userId:req.user!.id,workspaceId:req.workspaceId!},f=fileInScope(db,s,String(req.params.id));
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Frame-Options','SAMEORIGIN');res.setHeader('Referrer-Policy','no-referrer');
-    res.setHeader('Content-Security-Policy',visualPageCsp("'self'"));
+    res.setHeader('Content-Security-Policy',f.visualDocument?.version===2?reportPageCsp:visualPageCsp("'self'"));
     res.type('html').send(f.visualDocument?await visualHtml(db,s,f):renderWelcomeGuide(f.welcomeGuide!,await dataImage(f)));
   }));
   app.get('/api/welcome-pages/:id',...keyAuth,asyncRoute(async(req,res)=>{
     const db=await store.read(),s={userId:req.user!.id,workspaceId:req.workspaceId!},f=fileInScope(db,s,String(req.params.id));
     res.setHeader('Cache-Control','no-store');
     if(f.visualDocument){const doc=f.visualDocument;
+      if(doc.version===2){
+        if(req.query.format==='poster')throw new BetaInputError('这份报告没有流程图，请选择「保存网页」保留完整内容。',422);
+        res.json({html:await visualHtml(db,s,f),name:f.originalName,shared:false,shareable:false,report:true,posterAvailable:false});
+        return;
+      }
       if(req.query.format==='poster')res.json({svg:renderVisualDiagram(doc),name:doc.title+'.svg',width:1920,height:visualDiagramHeight(doc)});
       else res.json({html:await visualHtml(db,s,f),name:doc.title+'.html',shared:false,shareable:false});return;
     }

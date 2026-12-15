@@ -1,6 +1,6 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { api, apiForUser, ApiError, announceSessionChange, expectUser, SESSION_EVENT, SESSION_STORAGE_KEY } from "./oneApi";
+import { api, apiForUser, ApiError, authenticatedBlob, announceSessionChange, expectUser, SESSION_EVENT, SESSION_STORAGE_KEY } from "./oneApi";
 import {recoverCoordinatorSubmission} from './coordinatorSubmissionRecovery';
 
 function browserFor(t: TestContext, fetcher: typeof fetch) {
@@ -25,6 +25,23 @@ function browserFor(t: TestContext, fetcher: typeof fetch) {
 }
 
 const json = (body: unknown, status = 200, headers: HeadersInit = {}) => new Response(JSON.stringify(body), { status, headers });
+
+test("downloading a private web result cannot carry a completed response across workspaces", async t => {
+  let finish!: (response:Response)=>void;
+  browserFor(t, (_url, options) => {
+    assert.equal(options?.credentials, 'same-origin');
+    assert.equal(options?.cache, 'no-store');
+    const headers=new Headers(options?.headers);
+    assert.equal(headers.get('X-ONE-User'),'user-a');
+    assert.equal(headers.get('X-ONE-Workspace'),'company-a');
+    return new Promise(resolve=>{finish=resolve;});
+  });
+  expectUser('user-a','company-a');
+  const pending=authenticatedBlob('/api/attachments/report/content');
+  expectUser('user-a','company-b');
+  finish(new Response('PRIVATE_REPORT',{headers:{'Content-Type':'text/html'}}));
+  await assert.rejects(pending,error=>error instanceof ApiError&&error.code==='SESSION_CHANGED');
+});
 
 test("same-user company switches reject old continuations and discard late private results", async t => {
   let finish!: (response: Response) => void;

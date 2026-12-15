@@ -6,6 +6,7 @@ import path from 'node:path';
 import XLSX from 'xlsx';
 import JSZip from 'jszip';
 import {oneSkillLibrary,installOneSkillLibrary,bootstrapOneSkills} from './oneSkillLibrary.js';
+import {newspaperDesignBrief} from './welcomeNewspaper.js';
 import {validateFeatureExperience,composeFeatureTask} from './featureExperience.js';
 import {calculateFinance} from '../skills-library/one/shared/scripts/finance.mjs';
 import {csvParse,tableWorkbook,tableFileToCsv} from './skillTables.js';
@@ -59,6 +60,45 @@ for(const id of ['one-visual-html','one-visual-flow'])test(`${id}: model promise
  const f=fixture(),body=publish(f,id);await startFeatureRun(f.store,f.scope,id,body,async()=>{});
  await executeFeatureRun(f.store,f.scope,body.operationId,async()=>{},noKnowledge,{modelCall:async()=>done});
  const result=featureRunResult(f.db(),f.scope,body.operationId);assert.equal(result.status,'failed');assert.equal(f.db().attachments.length,0);assert.ok(result.error);
+});
+for(const edition of ['scene','newspaper'])test(`an existing unedited HTML release (${edition}) can produce a V2 report with a full budget and no release mutation`,async t=>{
+ const f=fixture(),id='one-visual-html',body=publish(f,id);
+ const directory=await fs.mkdtemp(path.join(os.tmpdir(),'one-html-upgrade-'));
+ t.after(()=>fs.rm(directory,{recursive:true,force:true}));
+ const record=f.db().settings.officialFeatures!.find(feature=>feature.id===id)!;
+ const values=record.history[0].values;
+ assert.match(values.instructions,/version=2/);
+ const originalScene=oneSkillLibrary.find(s=>s.id==='one-visual-flow')!.values.instructions.replace('oneFlowchart','oneHtml');
+ values.instructions=`先理解用户目的，按 2–6 个清楚的场景整理 version=1、title、intro、scenes，场景含 id、title、situation、feature、advantage、benefit、evidence、steps、prompt、capabilityIds。调用 oneHtml 交付真实文件，不输出任意 HTML/脚本。用户要个人使用说明或复古报刊时设 presentation=newspaper；普通攻略不强制报纸。${newspaperDesignBrief}`;
+ values.description=values.tools![0].description='适用于使用说明、攻略、方案导览、学习指南等需要浏览与比较的交付。先整理不同场景，再生成可切换场景、展开步骤、查看全图的私有 HTML 文件。不要为一句简单回答生成网页。';
+ if(edition==='scene')values.instructions=originalScene;
+ const old=structuredClone(record);
+ const report={version:2,kind:'report',title:'试点复盘',summary:'本轮核对交付进度。',sections:[{title:'交付记录',blocks:[{type:'text',text:'已交付一份方案。'}]}]};
+ const requests:{prompt:string;schema:string;tokens?:number}[]=[];
+ await startFeatureRun(f.store,f.scope,id,body,async()=>{});
+ await executeFeatureRun(f.store,f.scope,body.operationId,async()=>{},noKnowledge,{
+   artifactDirectory:directory,modelCall:async(_model,messages,tools,_requestId,options)=>{
+     requests.push({prompt:messages[0].content??'',schema:JSON.stringify(tools),tokens:options?.maxOutputTokens});
+     if(requests.length===1)return {...done,content:'',toolCalls:[{id:'report',type:'function',function:{name:'oneHtml',arguments:JSON.stringify(report)}}]};
+     return done;
+   },
+ });
+ assert.equal(requests[0].tokens,10000);
+ assert.match(requests[0].prompt,/version=2/);
+ assert.doesNotMatch(requests[0].prompt,/按 2–6 个清楚的场景/);
+ assert.match(requests[0].schema,/proposal/);
+ assert.doesNotMatch(requests[0].schema,/先整理不同场景/);
+ assert.equal(requests[1]?.tokens,undefined);
+ const result=featureRunResult(f.db(),f.scope,body.operationId);
+ assert.equal(result.status,'completed');
+ assert.equal(result.files?.length,1);
+ assert.deepEqual(f.db().attachments[0].visualDocument,report);
+ assert.match(await fs.readFile(f.db().attachments[0].storagePath,'utf8'),/已交付一份方案/);
+ assert.deepEqual(f.db().settings.officialFeatures!.find(feature=>feature.id===id),old);
+ assert.throws(()=>featureRunResult(f.db(),{workspaceId:'wb',userId:'b'},body.operationId));
+ assert.throws(()=>availableFeature(f.db(),{workspaceId:'wb',userId:'a'},id));
+ values.instructions+='保留管理员的行业交付说明';
+ assert.equal(availableFeature(f.db(),f.scope,id).version.values.instructions,values.instructions);
 });
 test('48 first-party recipes have distinct controls, valid defaults and idempotent installation',()=>{
  const f=fixture();assert.equal(oneSkillLibrary.length,48);assert.equal(new Set(oneSkillLibrary.map(s=>s.id)).size,48);

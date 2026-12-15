@@ -45,6 +45,9 @@ test('direct execution accepts only reviewed visual documents, not arbitrary too
   const scene={id:'first',title:'说明',situation:'使用场景',feature:'整理内容',advantage:'省去排版',benefit:'清楚说明',evidence:'查看结果',steps:['整理','查看'],prompt:'整理说明',capabilityIds:[]};
   const direct={tool:'oneHtml',document:{version:1,title:'说明',intro:'合成说明',scenes:[scene,{...scene,id:'second'}]}};
   assert.equal(validateDispatchPlan({tasks:[{...task,executorId:'direct',direct,requiredTools:['oneHtml']}]}).tasks[0].direct!.tool,'oneHtml');
+  const report={version:2,kind:'report',title:'试点复盘',summary:'本轮核对交付进度。',sections:[{title:'交付记录',blocks:[{type:'text',text:'已交付一份方案。'}]}]};
+  for(const changed of [{tool:'oneFlowchart',document:report},{tool:'oneHtml',document:{...report,script:'invalid'}},{tool:'oneHtml',document:{...report,scenes:[]}}])
+    assert.throws(()=>validateDispatchPlan({tasks:[{...task,direct:changed}]}),/直接交付/);
   for(const changed of [{...direct,tool:'run_command'},{...direct,workspaceId:'foreign'},{...direct,document:{...direct.document,script:'malicious'}}])assert.throws(()=>validateDispatchPlan({tasks:[{...task,direct:changed}]}));
   assert.throws(()=>validateDispatchPlan({tasks:[{...task,direct,knowledge:'all'}]}));
   assert.throws(()=>validateDispatchPlan({tasks:[{...task,requiredTools:['oneHtml','oneHtml']}]}));

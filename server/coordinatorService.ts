@@ -96,7 +96,7 @@ import {compileOneContext,referenceBoundary,coordinatorGuidance,webGuidance,feat
 import {knowledgePolicy,knowledgeResultComplete,knowledgeGuidance} from './taskContract.js';
 import {taskExecutionGuidance,completedSteps,stepProgress,taskStepKey as importTaskStepKey,type TaskStepStore} from './taskSteps.js';
 import {dependencyState,resolveWorkDependency} from './workDependencies.js';
-import {validateVisualDocument} from './visualDocument.js';
+import {validateVisualInput} from './visualInput.js';
 import {readPracticeMaterial,practiceWebReference,reclaimUnstartedPracticeOperation,type PracticeTaskInput} from './onboardingPractice.js';
 import {taskReportPrompt,taskReportFallback,validateTaskReport,type TaskReportFacts} from './taskNarration.js';
 import {adaptiveGuidance,recentCoordinatorMessages,compactTaskCandidates,compactCapabilities,initialCoordinatorToolNames,contextReadSchema,validateContextRead,readCoordinatorContext,requiresCoordinatorDelivery,coordinatorNeedsInput,requiresHtmlArtifact,needsTaskContext,type CoordinatorContextMode,type ContextRead} from './adaptiveCoordinator.js';
@@ -2530,7 +2530,7 @@ export class CoordinatorService {
     const requiredTools=article?['save_notion_draft']:[...new Set([...inheritedTools,...(input.requiredTools??[]),...(policy.required?['knowledge_search']:[]),...(notionTarget&&(newNotionRevision||notionPlan&&!notionPlan.notionReceipt)?['save_notion_draft']:[])])].filter(name=>(name!=='knowledge_search'||!policy.declined)&&(name!=='save_notion_draft'||Boolean(notionTarget&&!boundRead)));
     const allowedTools=new Set([...config.values.tools,...skills.flatMap(f=>f.values.tools?.map(t=>t.id)??[]),...(sources.length||input.onboardingPractice?.material?['knowledge_search']:[]),...(notionTarget?['save_notion_draft']:[])]);
     if(requiredTools.some(name=>!allowedTools.has(name))&&!policy.missing.length)throw new CoordinatorError('这件事需要的工具尚未开放，请先检查对应功能。');
-    if(input.directVisual){validateVisualDocument(input.directVisual.document);if(notionTarget||input.localExecution||policy.required||!skills.some(f=>f.values.tools?.some(t=>t.id===input.directVisual!.tool)))throw new CoordinatorError('本轮不能直接生成这份说明，请先确认功能与保存范围。');}
+    if(input.directVisual){validateVisualInput(input.directVisual.tool,input.directVisual.document);if(notionTarget||input.localExecution||policy.required||!skills.some(f=>f.values.tools?.some(t=>t.id===input.directVisual!.tool)))throw new CoordinatorError('本轮不能直接生成这份说明，请先确认功能与保存范围。');}
     if(restore?.steps?.some(step=>step.state==='completed'||step.state==='started'&&['artifact','external_write'].includes(step.effect))&&(JSON.stringify(restore.skills.map(f=>[f.id,f.releaseId,f.version]))!==JSON.stringify(skills.map(f=>[f.id,f.releaseId,f.version]))||JSON.stringify(restore.sources)!==JSON.stringify(sources)))throw new CoordinatorError('功能或资料授权已经变化，已有成果保留。请先重新确认这件事的范围。');
     if(input.workflow&&(input.localExecution||input.directVisual||input.expectedOutput==='image'||agent))throw new CoordinatorError('这类任务保留原有固定执行流程，不能混入另一份步骤计划。',400);
     const workflowTools=[...allowedTools].filter(name=>name!=='knowledge_search'||sources.length>0).filter(name=>name!=='web_search'||input.webSearch&&publicSearchPermitted(effectiveInstruction)&&(!policy.required||workflowNeedsPublicSearch(effectiveInstruction,input.workflow))&&Boolean(this.deps.webSearch));

@@ -71,3 +71,23 @@ test('the actual general attachment guard preserves ordinary chat upload reads a
   assert.equal((await fetch(`${f.base}/api/attachments/ordinary-upload`,{method:'DELETE'})).status,200);
   assert.equal(f.counters.chunk,1);assert.equal(f.counters.complete,1);assert.equal(f.counters.retry,1);assert.equal(f.counters.removed.length,1);assert.equal(f.db.attachments.length,1);
 });
+
+test('the generic V2 HTML download returns the original private file as an attachment, not an inline preview',async t=>{
+  const f=await fixture(t);
+  const report=f.db.attachments.find(item=>item.id==='ordinary-upload')!;
+  report.originalName='试点方案.html';
+  report.mimeType='text/html';
+  report.visualDocument={version:2,kind:'proposal',title:'试点方案',summary:'先做小范围验收。',sections:[{title:'验收计划',blocks:[{type:'text',text:'确认范围。'}]}]};
+  const original='<!doctype html><title>试点方案</title>';
+  await fs.writeFile(report.storagePath,original);
+  const url=f.base+'/api/attachments/ordinary-upload/content';
+  const content=await fetch(url);
+  assert.equal(content.status,200);
+  assert.equal(content.headers.get('cache-control'),'no-store');
+  assert.equal(content.headers.get('x-content-type-options'),'nosniff');
+  assert.match(content.headers.get('content-disposition')!,/^attachment;/);
+  assert.match(content.headers.get('content-security-policy')!,/sandbox/);
+  assert.equal(await content.text(),original);
+  report.workspaceId='different';
+  assert.equal((await fetch(url)).status,403);
+});

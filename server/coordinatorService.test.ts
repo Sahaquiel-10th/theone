@@ -2056,10 +2056,11 @@ for(const interrupted of [false,true])test(`office feature preserves its HTML an
   assert.equal(generations,1);assert.equal((await f.store.read()).attachments.length,2);await assert.rejects(()=>service.task(b,result.taskId!));
  }finally{rmSync(directory,{recursive:true,force:true});}
 });
-test('structured HTML deliverable calls the reviewed renderer directly without another model or knowledge read',async()=>{
+for(const version of [1,2])test(`structured HTML deliverable v${version} calls the reviewed renderer directly without another model or knowledge read`,async()=>{
   const f=fixture(),directory=mkdtempSync(path.join(tmpdir(),'one-direct-contract-'));
   const scene={id:'first',title:'整理说明',situation:'需要一份说明',feature:'整理要点',advantage:'不用反复排版',benefit:'拿到清楚的网页',evidence:'打开网页核对',steps:['整理要点','打开查看'],prompt:'整理说明',capabilityIds:[]};
-  const document={version:1,title:'合成测试说明',intro:'测试结构化资料直接交付',scenes:[scene,{...scene,id:'second'}]};
+  const document=version===1?{version:1,title:'合成测试说明',intro:'测试结构化资料直接交付',scenes:[scene,{...scene,id:'second'}]}
+    :{version:2,kind:'proposal',title:'合成测试方案',summary:'建议先验收范围。',sections:[{title:'第一阶段',blocks:[{type:'text',text:'核对已确定的交付清单。'}]}]};
   await f.store.mutate(d=>{const values={name:'交互网页',author:'ONE',description:'生成说明网页',instructions:'生成网页',limitations:'私有文件',integration:'question_answer' as const,knowledgeMode:'none' as const,usageMultiplier:.6,tools:[{id:'oneHtml',name:'网页',description:'生成网页',kind:'local' as const}]};const version={version:1,values,evidence:'test',approvedBy:'a',approvedAt:'now'};d.settings.officialFeatures=[{id:'direct-page',revision:1,draft:values,status:'approved',current:version,history:[version],release:{id:'direct-release',version:1,userIds:['a'],publishedAt:'now',publishedBy:'a'}}] as any;});
   let modelCalls=0;
   const service=new CoordinatorService(f.store,{recallWithDiagnostics:async()=>{throw Error('must not read');}},{artifactDirectory:directory,modelCall:async(model,messages)=>{modelCalls++;assert.equal(model.id,'router');return messages.at(-1)?.role==='tool'?answer('网页正在整理'):{...answer(''),toolCalls:[{id:'direct',type:'function',function:{name:'delegate_tasks',arguments:JSON.stringify({tasks:[{taskId:null,title:'合成说明网页',instruction:'把结构化说明保存成网页',executorId:'direct',outputKind:'text',featureIds:['direct-page'],dependsOn:[],requiredTools:['oneHtml'],direct:{tool:'oneHtml',document}}]})}}]};}});

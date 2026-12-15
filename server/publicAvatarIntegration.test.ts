@@ -71,16 +71,17 @@ async function harness(t: TestContext, modelToolCall: NonNullable<PublicAvatarDe
   return { get db() { return db; }, store, base, directory, publish, session, submit, wait };
 }
 
-function callsForBoth() {
-  return [{ id: 'finance-call', type: 'function' as const, function: { name: 'public_feature_0', arguments: JSON.stringify({ request: '导出两次咨询报价', tool: 'oneFinance', input: quote }) } }, { id: 'html-call', type: 'function' as const, function: { name: 'public_feature_1', arguments: JSON.stringify({ request: '用已给资料制作方案网页', tool: 'oneHtml', input: visual }) } }];
+function callsForBoth(version=1) {
+  const document=version===1?visual:{version:2,kind:'proposal',title:'合成咨询方案',summary:'两次咨询共 200 元。',sections:[{title:'交付方式',blocks:[{type:'text',text:'共同核对咨询目标'}]}]};
+  return [{ id: 'finance-call', type: 'function' as const, function: { name: 'public_feature_0', arguments: JSON.stringify({ request: '导出两次咨询报价', tool: 'oneFinance', input: quote }) } }, { id: 'html-call', type: 'function' as const, function: { name: 'public_feature_1', arguments: JSON.stringify({ request: '用已给资料制作方案网页', tool: 'oneHtml', input: document }) } }];
 }
 
-test('real HTTP avatar combines two reviewed features, bills exactly its parent run and isolates actual artifact downloads', async t => {
+for(const version of [1,2])test(`real HTTP avatar combines two reviewed features, bills exactly its parent run and isolates actual artifact downloads (HTML v${version})`, async t => {
   let calls = 0;
   const f = await harness(t, async (model, messages, definitions) => {
     calls++; assert.equal(model.id, 'model'); assert.doesNotMatch(JSON.stringify(messages), /OWNER_PRIVATE_CONVERSATION|MODEL_SECRET_NOT_PUBLIC|storagePath/);
     assert.deepEqual(definitions.map(d => d.function.name), ['public_feature_0', 'public_feature_1']);
-    if (calls === 1) return { content: '', toolCalls: callsForBoth(), finishReason: 'tool_calls', usage };
+    if (calls === 1) return { content: '', toolCalls: callsForBoth(version), finishReason: 'tool_calls', usage };
     assert.equal(calls, 2); assert.equal(messages.filter(m => m.role === 'tool').length, 2);
     assert.doesNotMatch(JSON.stringify(messages.filter(m => m.role === 'tool')), /api\/attachments|api\/welcome-pages|openUrl|downloadUrl|owner-space/);
     return { content: '报价200元，报价单和说明网页都做好了。', toolCalls: [], finishReason: 'stop', usage };
@@ -107,8 +108,12 @@ test('real HTTP avatar combines two reviewed features, bills exactly its parent 
     const response = await fetch(download, { headers: guest }); assert.equal(response.status, 200); assert.equal(response.headers.get('cache-control'), 'no-store'); assert.match(response.headers.get('content-security-policy') ?? '', /sandbox/);
     const bytes = Buffer.from(await response.arrayBuffer()); assert.ok(bytes.length > 100);
     if (artifact.name.endsWith('.xlsx')) { const zip = await JSZip.loadAsync(bytes); assert.match(await zip.file('xl/worksheets/sheet1.xml')!.async('string'), /200/); }
-    else assert.match(bytes.toString(), /合成咨询方案/);
+    else {
+      assert.match(bytes.toString(), /合成咨询方案/);
+      if(version===2)assert.match(bytes.toString(),/共同核对咨询目标/);
+    }
     const row = f.db.attachments.find(file => file.id === artifact.id)!;
+    assert.equal(row.visualDocument,undefined,'guest artifacts must never gain owner preview metadata');
     assert.equal(row.workspaceId, 'owner-space'); assert.equal(row.userId, f.db.publicRuns![0].sessionId); assert.equal(row.conversationId, f.db.publicRuns![0].sessionId);
   }
   const repeated = await fetch(`${url}/questions`, { method: 'POST', headers: guest, body: JSON.stringify(body) }); assert.equal(repeated.status, 200); assert.equal((await repeated.json()).run.id, receipt.id);

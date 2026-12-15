@@ -41,7 +41,7 @@ import {PracticeResume} from './PracticeResume';
 import {onboardingEffectPreview} from './onboardingPreviewBoundary';
 import {canReceiveGuideDraft,guideDraftText} from './guideDraft';
 import './practice-onboarding.css';
-import {WelcomeGuideCard} from './WelcomeGuideCard';
+import {WelcomeGuideCard,visualCardKind} from './WelcomeGuideCard';
 import {AttachmentActions} from './AttachmentActions';
 import {SavedWelcomeGuides} from './SavedWelcomeGuides';
 import {AccountPreferencesLayout} from './AccountPreferencesLayout';
@@ -489,7 +489,7 @@ function AttachmentList({ attachments, removable, onRemove, onRetry }: {
   return (
     <div className={`attachment-list ${removable ? "pending" : ""}`}>
       {attachments.map((attachment) => (
-        attachment.welcomeGuide||attachment.visualDocument?<WelcomeGuideCard key={attachment.id} id={attachment.id} title={attachment.originalName}/>:
+        (!attachment.status||attachment.status==='ready')&&(attachment.welcomeGuide||attachment.visualDocument)?<WelcomeGuideCard key={attachment.id} id={attachment.id} title={attachment.originalName} kind={visualCardKind(attachment)}/>:
         <div className="attachment-chip" key={attachment.id}>
           {attachment.kind === "image" && (!attachment.status || attachment.status === "ready") ? (
             <img src={`/api/attachments/${encodeURIComponent(attachment.id)}/content`} alt="" />

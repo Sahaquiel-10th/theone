@@ -1,1 +1,22 @@
 .welcome-guide-card{display:flex;align-items:center;gap:16px;padding:22px;border:1px solid #d9dfcf;background:#f8f9f1;border-radius:20px;max-width:680px;margin:12px 0}.welcome-guide-card-icon{display:grid;place-items:center;flex:none;width:48px;height:48px;border-radius:14px;background:#e7eddd;color:#596e48}.welcome-guide-card>div{flex:1;min-width:0}.welcome-guide-card strong{display:block;font-size:17px;overflow-wrap:anywhere}.welcome-guide-card small{display:block;color:#78806f;font-size:13px;margin-top:5px}.welcome-guide-card button,.welcome-guide-window button{min-height:40px;border-radius:11px;border:1px solid #d7dece;padding:9px 13px;background:#fffef8;color:#35412e;font:inherit;cursor:pointer}.welcome-guide-card button{background:#303e2d;color:#fff;flex:none}.welcome-guide-overlay{position:fixed;inset:0;background:#19211880;z-index:1800;padding:20px;display:flex;justify-content:center;align-items:center}.welcome-guide-window{width:min(1280px,100%);height:min(950px,95dvh);background:#f5f5ed;border-radius:22px;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 24px 90px #15221255}.welcome-guide-window>header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 20px;background:#fafbf5;border-bottom:1px solid #e0e5d7}.welcome-guide-window header>div{display:flex;gap:8px;flex-wrap:wrap}.welcome-guide-window button{display:inline-flex;gap:5px;align-items:center;font-size:13px}.welcome-guide-window iframe{width:100%;flex:1;border:0;min-height:0;background:#f3f3e9}.welcome-guide-loading,.welcome-guide-error{padding:18px}.welcome-guide-error{color:#9a4133}.welcome-guide-share{display:flex;gap:10px;align-items:center;padding:12px 20px;font-size:13px}.welcome-guide-share input{flex:1;min-width:80px;border:1px solid #d7dece;border-radius:8px;padding:8px}.welcome-guide-window button:focus-visible,.welcome-guide-card button:focus-visible{outline:3px solid #8b9e6d;outline-offset:3px}.welcome-guide-window button:disabled{opacity:.55;cursor:wait}.story-purpose-list{display:grid;grid-template-columns:1fr 1fr;gap:10px}.story-purpose-list button{margin:0!important;min-height:86px}.story-purpose-list button[aria-pressed=true]{border-color:#718557;background:#e9eedf}@media(max-width:600px){.welcome-guide-card{flex-wrap:wrap;padding:16px}.welcome-guide-card>div{flex-basis:calc(100% - 70px)}.welcome-guide-card>button{margin-left:64px}.welcome-guide-overlay{padding:6px}.welcome-guide-window{height:98dvh;border-radius:14px}.welcome-guide-window>header{align-items:flex-start;flex-direction:column;padding:12px}.welcome-guide-window header>div{gap:5px}.welcome-guide-share{flex-wrap:wrap;padding:10px}.story-purpose-list{gap:8px}.story-purpose-list button{padding:12px!important}.story-purpose-list small{font-size:12px!important}}
+
+/* A private deliverable may appear in a narrow task pane on a wide screen. */
+.welcome-guide-card:not(.welcome-guide-card-compact)[data-visual-kind]:not([data-visual-kind="welcome"]){
+  box-sizing:border-box;
+  width:min(100%,680px);
+  min-width:0;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:10px;
+  color:#20302a;
+}
+.welcome-guide-card[data-visual-kind]:not([data-visual-kind="welcome"]):not(.welcome-guide-card-compact)>div{flex:1 1 160px}
+.welcome-guide-card[data-visual-kind]:not([data-visual-kind="welcome"]):not(.welcome-guide-card-compact)>button{margin:0;white-space:nowrap}
+.welcome-guide-card[data-visual-kind] button.visual-file-download{display:inline-flex;align-items:center;gap:5px;background:#fffef8;color:#35412e}
+.welcome-guide-card[data-visual-kind] button.visual-file-download:disabled{opacity:.65;cursor:wait}
+.welcome-guide-card:not(.welcome-guide-card-compact) small{color:#4e6252}
+.welcome-guide-card small[role="alert"]{color:#933721}
+.welcome-guide-window>header>strong{min-width:0;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.welcome-guide-window>header>div{flex-shrink:0;max-width:100%}
+.welcome-guide-window>header{flex-wrap:wrap}
+.welcome-guide-window .visual-save-status{display:block;flex:none;padding:8px 16px;color:#255744;background:#ecf5ed;font-size:13px;line-height:1.5}

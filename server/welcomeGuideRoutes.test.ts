@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {mkdtemp,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import express from 'express';
@@ -9,6 +9,9 @@ import type {Database} from './types.js';
 import type {Store} from './db.js';
 import {installWelcomeGuideRoutes} from './welcomeGuideRoutes.js';
 import {publicAttachmentSummary} from './conversationAttachments.js';
+import {visualArtifactSaver} from './featureArtifacts.js';
+import {visualTool} from './visualTools.js';
+import {reportPageCsp} from './reportRenderer.js';
 
 test('welcome artifact preview, exports and opt-in shares are private, isolated, expiring and revocable',async t=>{
  const directory=await mkdtemp(path.join(tmpdir(),'one-welcome-page-'));t.after(()=>rm(directory,{recursive:true,force:true}));
@@ -62,4 +65,68 @@ test('welcome artifact preview, exports and opt-in shares are private, isolated,
  db.attachments.find(f=>f.id==='page')!.mimeType='image/svg+xml';assert.equal((await fetch(base+'/api/welcome-pages/page/view')).status,200);
  assert.equal((await fetch(base+'/api/welcome-pages/page/share',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirm:true})})).status,403);
  db.conversations[0].archived=true;assert.equal((await get()).status,404);
+});
+
+test('V2 oneHtml reopens the same private bytes with the authorized illustration, offline CSP and no poster or share',async t=>{
+ const directory=await mkdtemp(path.join(tmpdir(),'one-report-page-'));t.after(()=>rm(directory,{recursive:true,force:true}));
+ const bytes=Buffer.from('89504e470d0a1a0a','hex'),storagePath=path.join(directory,'image.png');await writeFile(storagePath,bytes);
+ const owner={userId:'a',workspaceId:'wa'},scope={...owner,conversationId:'report'};
+ const db={
+   users:[{id:'a',enabled:true,defaultWorkspaceId:'wa'},{id:'b',enabled:true,defaultWorkspaceId:'wa'}],
+   workspaces:[{id:'wa',status:'active'},{id:'wb',status:'active'}],
+   workspaceMembers:[owner,{userId:'b',workspaceId:'wa'},{userId:'a',workspaceId:'wb'}],
+   conversations:[
+     {...owner,id:'report',archived:false},
+     {...owner,id:'original',archived:false,messages:[{id:'illustration',imageUrl:'/api/attachments/picture/content'}]},
+   ],
+   chatOperations:[
+     {...owner,conversationId:'original',operationId:'draw',workRun:{kind:'image',state:'completed',resultMessageId:'illustration'}},
+     {...scope,operationId:'write',workRun:{state:'completed',resultMessageId:'delivery',dependsOnOperationIds:['draw']}},
+   ],
+   attachments:[{...owner,conversationId:'original',id:'picture',kind:'image',status:'ready',mimeType:'image/png',size:bytes.length,storagePath,originalName:'合成插画.png'}],
+ } as unknown as Database;
+ const store:Store={read:async()=>db,mutate:async fn=>fn(db)};
+ const saver=visualArtifactSaver(store,scope,directory,()=>{},undefined,undefined,['draw']);
+ const tool=visualTool('oneHtml','制作网页',async()=>{},saver).structured!;
+ const doc={version:2,kind:'guide',title:'准备/验收',summary:'核对样例',sections:[{title:'核对进度',blocks:[{type:'text',text:'确认交付范围'}]}]};
+ await tool.run(tool.validate(doc));
+ const file=db.attachments.at(-1)!;
+ file.messageId='delivery';
+ const saved=await readFile(file.storagePath,'utf8');
+ assert.deepEqual(file.visualDocument,doc);
+ assert.equal(file.originalName,'准备验收.html');
+ assert.match(saved,/确认交付范围/);
+ assert.ok(saved.includes('data:image/png;base64,'+bytes.toString('base64')));
+ assert.equal(publicAttachmentSummary(file).visualDocument,true);
+ assert.doesNotMatch(JSON.stringify(publicAttachmentSummary(file)),/确认交付范围|storagePath|workspaceId/);
+ const app=express();app.use(express.json());
+ installWelcomeGuideRoutes(app,[(req,res,next)=>{
+   if(req.headers['x-test-key']==='absent'){res.sendStatus(428);return;}
+   req.user=db.users.find(u=>u.id===(req.headers['x-test-user']||'a'))!;
+   req.workspaceId=String(req.headers['x-test-workspace']||'wa');next();
+ }],store);
+ app.use((e:Error&{status?:number},_req:express.Request,res:express.Response,_next:express.NextFunction)=>{res.status(e.status||404).json({error:e.message});});
+ const server=app.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>{server.closeAllConnections();server.close();});
+ const address=server.address();assert.ok(address&&typeof address!=='string');
+ const url='http://127.0.0.1:'+address.port+'/api/welcome-pages/'+file.id;
+ const view=await fetch(url+'/view');
+ assert.equal(view.status,200);
+ assert.equal(view.headers.get('content-security-policy'),reportPageCsp);
+ assert.match(reportPageCsp,/frame-ancestors 'self'/);
+ assert.match(reportPageCsp,/connect-src 'none'/);
+ assert.equal(await view.text(),saved);
+ assert.deepEqual(await(await fetch(url)).json(),{html:saved,name:file.originalName,shared:false,shareable:false,report:true,posterAvailable:false});
+ assert.equal((await fetch(url+'?format=poster')).status,422);
+ assert.equal((await fetch(url+'/share',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirm:true})})).status,403);
+ for(const suffix of ['','/view']){
+   assert.equal((await fetch(url+suffix,{headers:{'x-test-key':'absent'}})).status,428);
+   assert.equal((await fetch(url+suffix,{headers:{'x-test-user':'b'}})).status,404);
+   assert.equal((await fetch(url+suffix,{headers:{'x-test-workspace':'wb'}})).status,403);
+   db.users[0].defaultWorkspaceId='wb';
+   assert.equal((await fetch(url+suffix,{headers:{'x-test-workspace':'wb'}})).status,404);
+   db.users[0].defaultWorkspaceId='wa';
+ }
+ db.chatOperations![0].workspaceId='wb';
+ assert.equal((await fetch(url+'/view')).status,404);
+ assert.equal((await fetch(url)).status,404);
 });
