@@ -537,7 +537,12 @@ main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid
   min-height: 0;
   max-height: none;
   margin: 0;
-  padding: 6px 0 0;
+  /* Compact mode hides the desktop SVG. Keep the reading surface under
+     both the messages and the composer, independently of the outer frame. */
+  box-sizing: border-box;
+  padding: 12px clamp(10px, 2vw, 20px) 8px;
+  border-radius: 20px;
+  background: var(--fluid-material) linear-gradient(var(--fluid-surface-top), var(--fluid-material));
   overflow: hidden;
 }
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-canvas .studio-presence-copy h2 { font-size: 17px; }
