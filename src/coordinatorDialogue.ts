@@ -18,7 +18,7 @@ export function coordinatorDialogue(input:{userId:string;messages:StoredMessage[
  const {messages,outgoing,failureReply}=input;
  const persisted=new Set(messages.flatMap(message=>{const rejection=rejectedSubmission(message);return rejection?[rejection.operationId]:[];}));
  const rows:{createdAt:string;index:number;message:Message}[]=messages.map((message,index)=>({createdAt:message.createdAt,index,message:{...coordinatorMessage(message),
-  ...(rejectedSubmission(message)&&message.role==='user'?{status:'failed' as const,featureName:'尚未开始 · 原话保留'}:{}),
+  ...(rejectedSubmission(message)&&message.role==='user'?{status:'failed' as const,restoreOperationId:rejectedSubmission(message)!.operationId,featureName:'尚未开始 · 原话保留'}:{}),
   taskId:input.links?.find(link=>link.messageId===message.id)?.taskId,
   taskIds:[...new Set(input.links?.filter(link=>link.messageId===message.id).map(link=>link.taskId)??[])],
  }}));
@@ -28,13 +28,14 @@ export function coordinatorDialogue(input:{userId:string;messages:StoredMessage[
   if(draft.state!=='failed'||failure?.outcome!=='not_started'||persisted.has(draft.operationId))continue;
   local.add(draft.operationId);
   const text=`${coordinatorRecoveryCopy(failure)}${draft.rejection?.requestId?` · 编号 ${draft.rejection.requestId}`:''}`;
-  rows.push({createdAt:draft.createdAt,index:rows.length,message:{id:`outgoing_${draft.operationId}`,createdAt:draft.createdAt,role:'user',text:draft.text,status:'failed',featureName:'尚未开始 · 原话保留'}});
+  rows.push({createdAt:draft.createdAt,index:rows.length,message:{id:`outgoing_${draft.operationId}`,createdAt:draft.createdAt,role:'user',text:draft.text,status:'failed',restoreOperationId:draft.operationId,featureName:'尚未开始 · 原话保留'}});
   rows.push({createdAt:draft.createdAt,index:rows.length,message:{id:`feedback_${draft.operationId}`,createdAt:draft.createdAt,role:'assistant',text}});
  }
  const dialogue:Message[]=rows.sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||a.index-b.index).map(row=>row.message);
- const savedOutgoing=outgoing?[...messages].reverse().find(message=>message.role==='user'&&!outgoing.priorIds.includes(message.id!)&&message.content===outgoing.text&&(!rejectedSubmission(message)||rejectedSubmission(message)?.operationId===outgoing.id)):undefined;
- if(outgoing?.failed&&savedOutgoing){const message=dialogue.find(item=>item.id===savedOutgoing.id);if(message)message.status='failed';}
- if(outgoing&&!savedOutgoing&&!local.has(outgoing.id)&&!persisted.has(outgoing.id))dialogue.push({id:`outgoing_${outgoing.id}`,createdAt:outgoing.createdAt,role:'user',text:outgoing.text,status:outgoing.failed?'failed':undefined,featureName:outgoing.failed?outgoing.notStarted?'尚未开始 · 原话保留':'发送状态待确认 · 原话保留':'发送中'});
+ // Text may suppress a duplicate optimistic bubble. Never use it to give a
+ // persisted turn a different operation's restore button, even after reload.
+ const savedOutgoing=outgoing&&!outgoing.failed?[...messages].reverse().find(message=>message.role==='user'&&!outgoing.priorIds.includes(message.id!)&&message.content===outgoing.text&&(!rejectedSubmission(message)||rejectedSubmission(message)?.operationId===outgoing.id)):undefined;
+ if(outgoing&&!savedOutgoing&&!local.has(outgoing.id)&&!persisted.has(outgoing.id))dialogue.push({id:`outgoing_${outgoing.id}`,createdAt:outgoing.createdAt,role:'user',text:outgoing.text,status:outgoing.failed?'failed':undefined,restoreOperationId:outgoing.failed?outgoing.id:undefined,featureName:outgoing.failed?outgoing.notStarted?'尚未开始 · 原话保留':'发送状态待确认 · 原话保留':'发送中'});
  if(failureReply?.scope===input.userId&&!local.has(failureReply.operationId)&&!persisted.has(failureReply.operationId))dialogue.push({id:`feedback_${failureReply.operationId}`,createdAt:failureReply.createdAt,role:'assistant',text:failureReply.text});
  return dialogue;
 }

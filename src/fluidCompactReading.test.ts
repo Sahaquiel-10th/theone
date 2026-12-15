@@ -28,3 +28,11 @@ test('compact chat replaces the hidden skin with a readable surface for the enti
     }
   }
 });
+
+test('failed-turn status and restore actions stay legible on the user bubble', () => {
+  const conversation = readFileSync(new URL('./fluid-conversation.css', import.meta.url),'utf8');
+  const recovery = conversation.split('.coordinator-message.user > :is(.coordinator-feature-label, button.coordinator-task-link) {')[1]?.split('}')[0];
+  assert.match(recovery, /color:\s*var\(--fluid-user-ink,/);
+  const graphite = scenes.split('[data-fluid-scene="graphite"] {')[1].split('}')[0];
+  assert.ok((luminance(graphite,'user-ink')+0.05)/(luminance(graphite,'user-fill')+0.05) >= 4.5);
+});

@@ -68,6 +68,19 @@ main.one-fluid-workspace.one-shell.one-studio .coordinator-messages .coordinator
   color: color-mix(in srgb, var(--fluid-user-ink, var(--fluid-ink)) 60%, transparent);
   letter-spacing: 0;
 }
+/* A failed turn and its recovery button sit on the user's bubble, not the page. */
+main.one-fluid-workspace.one-shell.one-studio .coordinator-message.user > :is(.coordinator-feature-label, button.coordinator-task-link) {
+  color: var(--fluid-user-ink, var(--fluid-ink));
+}
+main.one-fluid-workspace.one-shell.one-studio .coordinator-message.user > button.coordinator-task-link {
+  border-color: color-mix(in srgb, currentColor 55%, transparent);
+  min-height: 34px;
+  font-size: 13px;
+}
+main.one-fluid-workspace.one-shell.one-studio .coordinator-message.user > button.coordinator-task-link:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
 main.one-fluid-workspace.one-shell.one-studio .coordinator-message.user > .coordinator-user-text {
   margin: 0;
   color: var(--fluid-user-ink, var(--fluid-ink));

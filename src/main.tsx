@@ -913,7 +913,11 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
   const composeKeyRef = useRef("new");
   composeKeyRef.current = preview.enabled || composeNew || !activeId ? "new" : activeId;
   const currentDraftRef = useRef({ content, attachments: pendingAttachments });
-  const coordinatorFailedDraft = useRef<{text:string;files:AttachmentSummary[];features:FeatureChoice[]}|null>(null);
+  const restoreSequence=useRef(0);
+  const restoreContext={userId:user.id,workspaceId:user.access?.workspaceId??user.defaultWorkspaceId,
+    uploadingAttachments,composeMode,outputDestination,draftModelId,boundTask:coordinator.state.boundTask,pending:Boolean(coordinator.state.pending)};
+  const restoreContextRef=useRef(restoreContext);
+  restoreContextRef.current=restoreContext;
   const restoredCoordinatorSubmission=useRef<CoordinatorSubmission|null>(null);
   currentDraftRef.current = { content, attachments: pendingAttachments };
   useEffect(()=>{
@@ -1901,7 +1905,6 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
       if(uploadingAttachments||pendingAttachments.some(a=>a.status&&a.status!=='ready')){setError('请等待附件解析完成');return;}
       if(coordinator.state.pending||(!rawText.trim()&&!pendingAttachments.length))return;
       const text=rawText.trim()||(pendingAttachments.length?'请分析上传的附件。':''),files=[...pendingAttachments],features=[...featureForNext];
-      coordinatorFailedDraft.current={text,files,features};
       try{
         let confirmedExternal=false;
         if(features.length){const details=await Promise.all(features.map(f=>api<{name:string;usageMultiplier:number;destinations:string[]}>(`/api/features/${encodeURIComponent(f.id)}`)));confirmedExternal=confirm(`使用 ${details.map(f=>`${f.name}（${f.usageMultiplier??.6} 倍）`).join('、')}。\n${details.flatMap(f=>f.destinations).length?'任务所需内容将发送至：'+[...new Set(details.flatMap(f=>f.destinations))].join('、'):'按需使用你已连接的知识来源'}\n各功能按实际用量分别扣除 ONE 额度，再相加。是否继续？`);if(!confirmedExternal)return false;}
@@ -2362,30 +2365,64 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
         {!curiousVisible&&!delivery&&handbookNotice && view==='chat' ? <p className="one-onboarding-handbook-notice" role="status">{handbookNotice}{storyTaskId?<button type="button" onClick={()=>void api<{conversation:Conversation}>(`/api/conversations/${encodeURIComponent(storyTaskId)}`).then(result=>openConversation(result.conversation)).catch(e=>setError(e.message))}>查看任务 ↗</button>:null}<button type="button" onClick={()=>setHandbookNotice('')} aria-label="收起说明">知道了</button></p> : null}
     </>;}
 
-  function renderMainConversation(inlineEntries:ConversationInlineEntry[]=[]){return <CoordinatorConversation renderTaskRecovery={renderCoordinatorRecovery} renderAssistantActions={message=><BetaFeedbackControls messageId={message.id} requestId={message.requestId} leading={<button type="button" title="复制回答" onClick={()=>void copyMarkdown(message.text)}><Copy size={14}/>复制</button>} onSave={async input=>(await api<{feedback:import('./Onboarding').OwnBetaFeedback}>('/api/me/feedback',{method:'POST',body:JSON.stringify(input)})).feedback}/>} onContinue={()=>{if(currentDraftRef.current.content.trim()){setError('输入框还有草稿，请先保留或发送它，再继续生成。');return;}if(confirm('继续生成会产生新的额度消耗，是否继续？'))void sendMessage('请接着上一条未完成的回答继续，从中断处接上，不要重复前文。');}} hasEarlierHistory={coordinator.hasEarlierHistory} loadingHistory={coordinator.loadingHistory} onLoadHistory={coordinator.enabled?coordinator.loadHistory:undefined} inlineEntries={inlineEntries} visible={(view==='chat'||view==='features'||view==='account')} messages={preview.state.dialogue} tasks={preview.state.tasks} pending={Boolean(preview.state.pending)} completed={coordinator.settlement?.status==='completed'&&!coordinator.error} progress={coordinator.enabled?coordinator.progress:null} onStop={coordinator.enabled?coordinator.stop:undefined} onRestore={text=>{
-          if(currentDraftRef.current.content.trim()){setError('输入框已有新草稿，先保留或发送它，再恢复原话。');return;}
-          const draft=coordinatorDrafts(user.id,user.access?.workspaceId??user.defaultWorkspaceId).filter(item=>item.text===text).at(-1);
-          void (async()=>{
-            if(draft){
-              if(draft.state==='review')throw new Error('这件事已有部分进展或结果待核对，请打开原任务继续，避免从头重做。');
-              // These references are not permissions: read every attachment and
-              // feature through the current account before putting it back.
-              const [files,features]=await Promise.all([
-                Promise.all((draft.attachmentIds??[]).map(async id=>{const {attachment}=await api<{attachment:AttachmentSummary}>(`/api/attachments/${encodeURIComponent(id)}`);if(!attachment||attachment.id!==id||attachment.status&&attachment.status!=='ready')throw new Error('原附件暂时不能使用，原话仍保留；请检查附件状态后再恢复。');return attachment;})),
-                Promise.all((draft.featureIds??[]).map(async id=>{const feature=await api<FeatureChoice>(`/api/features/${encodeURIComponent(id)}`);if(!feature||typeof feature.name!=='string')throw new Error('原功能暂时不能使用，原话仍保留；请重新检查功能。');return{...feature,id};})),
-              ]);
-              if(draft.boundTaskId)await coordinator.load(draft.boundTaskId,true);
-              if(currentDraftRef.current.content.trim())throw new Error('输入框已有新草稿，原话仍保留，请先处理当前草稿。');
-              setContent(text);setPendingAttachments(files);setFeatureForNext(features);
-              restoredCoordinatorSubmission.current=draft.localExecution?draft:null;
-              if(draft.modelId)setDraftModelId(draft.modelId);
-              setWebSearch(Boolean(draft.webSearch));setOutputDestination(draft.localExecution?'local':draft.outputDestination??'chat');
-              coordinator.dispatch({type:'bind',taskId:draft.boundTaskId??null});
-            }else{
-              setContent(text);const failed=coordinatorFailedDraft.current;
-              if(failed?.text===text){setPendingAttachments(failed.files);setFeatureForNext(failed.features);}
+  function renderMainConversation(inlineEntries:ConversationInlineEntry[]=[]){return <CoordinatorConversation renderTaskRecovery={renderCoordinatorRecovery} renderAssistantActions={message=><BetaFeedbackControls messageId={message.id} requestId={message.requestId} leading={<button type="button" title="复制回答" onClick={()=>void copyMarkdown(message.text)}><Copy size={14}/>复制</button>} onSave={async input=>(await api<{feedback:import('./Onboarding').OwnBetaFeedback}>('/api/me/feedback',{method:'POST',body:JSON.stringify(input)})).feedback}/>}
+        onContinue={coordinator.enabled?async message=>{
+          if(coordinator.state.pending||message.finishReason!=='length')return;
+          if(!confirm('继续生成会使用新的额度。输入框里的草稿、附件和所选功能会保留。是否继续？'))return;
+          setError('');
+          try{
+            // Continue the displayed reply independently of the next composer.
+            // Never route through sendMessage, which consumes its live draft.
+            const source=coordinator.snapshot?.conversation?.messages.find(item=>item.id===message.id);
+            await coordinator.submit({
+              operationId:crypto.randomUUID(),modelId:source?.modelId,
+              text:'请接着上一条未完成的回答继续，从中断处接上，不要重复前文。',
+              attachmentIds:[],featureIds:[],featureApprovals:[],confirmedExternal:false,
+              webSearch:false,localExecution:false,outputDestination:'chat',
+            });
+          }catch(error){setError(error instanceof Error?error.message:'暂时无法确认续写状态，请先查看对话中的提交结果。');}
+        }:undefined}
+        hasEarlierHistory={coordinator.hasEarlierHistory} loadingHistory={coordinator.loadingHistory} onLoadHistory={coordinator.enabled?coordinator.loadHistory:undefined} inlineEntries={inlineEntries} visible={(view==='chat'||view==='features'||view==='account')} messages={preview.state.dialogue} tasks={preview.state.tasks} pending={Boolean(preview.state.pending)} completed={coordinator.settlement?.status==='completed'&&!coordinator.error} progress={coordinator.enabled?coordinator.progress:null} onStop={coordinator.enabled?coordinator.stop:undefined}
+        onRestore={async message=>{
+          const sequence=++restoreSequence.current;
+          const {userId,workspaceId}=restoreContext;
+          const current=()=>sequence===restoreSequence.current&&restoreContextRef.current.userId===userId&&restoreContextRef.current.workspaceId===workspaceId;
+          function composerAvailable(){
+            const latest=restoreContextRef.current;
+            if(!current())return false;
+            if(latest.uploadingAttachments||currentDraftRef.current.content.trim()||currentDraftRef.current.attachments.length||selectedFeaturesRef.current.length){
+              setError('已保留输入框里的草稿。发送或移走已有内容和所选功能后，可再点「放回输入框」。');
+              return false;
             }
-          })().catch(error=>setError(error instanceof Error?error.message:'原话仍保留，附件或功能暂时无法恢复，请检查连接。'));
+            if(latest.pending||latest.composeMode!=='chat'||latest.boundTask!==restoreContext.boundTask||latest.outputDestination!==restoreContext.outputDestination||latest.draftModelId!==restoreContext.draftModelId){
+              setError('输入状态已变化。请回到主对话，等当前发送完成后再点「放回输入框」。');
+              return false;
+            }
+            return true;
+          }
+          if(!composerAvailable())return;
+          try{
+            const draft=coordinatorDrafts(userId,workspaceId).find(item=>item.operationId===message.restoreOperationId);
+            if(draft?.state==='review'||draft?.state==='pending')throw new Error('这件事已有提交记录，请打开原任务核对进展，避免从头重做。');
+            if(draft&&draft.text!==message.text)throw new Error('原消息与本地草稿不一致，请复制原文并重新选择附件。');
+            if(!draft&&!confirm('这条消息的本地草稿已失效。只能把文字放回主对话，原附件、功能和任务需重新选择。继续吗？'))return;
+            // Revalidate the exact references in this account. Apply only after
+            // every read succeeds and the composer is still available.
+            const [files,features]=await Promise.all([
+              Promise.all((draft?.attachmentIds??[]).map(async id=>{const {attachment}=await api<{attachment:AttachmentSummary}>(`/api/attachments/${encodeURIComponent(id)}`);if(!attachment||attachment.id!==id||attachment.status&&attachment.status!=='ready')throw new Error('原附件暂时不能使用，请检查附件状态后再恢复。');return attachment;})),
+              Promise.all((draft?.featureIds??[]).map(async id=>{const feature=await api<FeatureChoice>(`/api/features/${encodeURIComponent(id)}`);if(!feature||typeof feature.name!=='string'||feature.id&&feature.id!==id)throw new Error('原功能暂时不能使用，请检查所选功能后再恢复。');return{...feature,id};})),
+            ]);
+            if(!current())return;
+            if(draft?.boundTaskId)await coordinator.load(draft.boundTaskId,true);
+            if(!composerAvailable())return;
+            setError('');
+            setContent(message.text);setPendingAttachments(files);setFeatureForNext(features);
+            restoredCoordinatorSubmission.current=draft?.localExecution?draft:null;
+            if(draft?.modelId)setDraftModelId(draft.modelId);
+            setWebSearch(Boolean(draft?.webSearch));setOutputDestination(draft?.localExecution?'local':draft?.outputDestination??'chat');
+            coordinator.dispatch({type:'bind',taskId:draft?.boundTaskId??null});
+            requestAnimationFrame(()=>document.getElementById('one-studio-input')?.focus());
+          }catch(error){if(current())setError(error instanceof Error?error.message:'原话仍保留，请检查连接后再点「放回输入框」。');}
         }} onOpen={id=>void openConversation(conversations.find(item=>item.id===id)!)}/>;}
 
   function renderStory(){
@@ -2613,7 +2650,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
                         <div className="markdown-body">
                           <MessageMarkdown>{message.content}</MessageMarkdown>
                         </div>
-                        {message.finishReason === "length" ? <div className="message-completion-notice" role="status"><span>本次回答达到长度上限，尚未写完。</span>{index === active!.messages.length - 1 && !composeNew ? <button type="button" disabled={activeLoading || executionBusy || uploadingAttachments || !!pendingAttachments.length} onClick={() => { if (confirm("继续生成会产生新的额度消耗，是否继续？")) void sendMessage("请接着上一条未完成的回答继续，从中断处接上，不要重复前文。"); }}>继续生成</button> : null}</div> : message.finishReason === "filtered" ? <p className="message-completion-notice" role="status">模型服务未完整返回这次回答，请调整问题后再试。</p> : null}
+                        {message.finishReason === "length" ? <div className="message-completion-notice" role="status"><span>本次回答达到长度上限，尚未写完。</span>{index === active!.messages.length - 1 && !composeNew ? <button type="button" disabled={activeLoading || executionBusy} onClick={() => { if (uploadingAttachments || currentDraftRef.current.attachments.length || currentDraftRef.current.content.trim() || selectedFeaturesRef.current.length) { setError('请先发送或移走输入框里的草稿、附件和所选功能，再继续生成。'); return; } if (confirm("继续生成会产生新的额度消耗，是否继续？")) void sendMessage("请接着上一条未完成的回答继续，从中断处接上，不要重复前文。"); }}>继续生成</button> : null}</div> : message.finishReason === "filtered" ? <p className="message-completion-notice" role="status">模型服务未完整返回这次回答，请调整问题后再试。</p> : null}
                         {message.imageUrl ? <div className="task-image-result">{!hasInlineImage(message.content,message.imageUrl) ? <ImagePreview src={message.imageUrl} alt="ONE 生成的图片"/> : null}<a className="one-task-result-link" href={message.imageUrl} download>保存图片 ↗</a></div> : null}
                         <MessageSources message={message} />
                         {!demo.enabled && message.id && active && !active.id.startsWith("tmp_") ? <BetaFeedbackControls key={message.id} messageId={message.id} requestId={message.requestId}
