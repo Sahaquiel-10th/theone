@@ -17,7 +17,10 @@ const recoveries:Record<CoordinatorReadFailure,Recovery>={
  other:{title:'工作台暂时没能打开',message:'ONE 正在自动重试。若仍无法打开，请联系管理员。'},
 };
 
-export function workspaceStartupFeedback(failure:CoordinatorReadFailure|undefined,slow:boolean):Recovery {
+export function workspaceStartupFeedback(failure:CoordinatorReadFailure|undefined,slow:boolean,retried=false):Recovery {
+ if(retried&&failure&&(failure==='network'||failure==='busy'||failure==='timeout')){
+  return {...recoveries[failure],message:'重试后仍未加载成功。ONE 会继续自动重试。若网络正常但一直打不开，请联系管理员。'};
+ }
  if(failure)return recoveries[failure];
  return {
   title:'正在打开工作台',
@@ -30,13 +33,14 @@ export function WorkspaceStartup({scene,failure,waitingForSnapshot=true,onRetry}
  scene:AppearanceScene;failure?:CoordinatorReadFailure;waitingForSnapshot?:boolean;onRetry:()=>Promise<void>;
 }) {
  const [retrying,setRetrying]=useState(false);
+ const [lastRetry,setLastRetry]=useState<CoordinatorReadFailure>();
  const [slow,setSlow]=useState(false);
  useEffect(()=>{
   if(failure||!waitingForSnapshot)return;
   const timer=window.setTimeout(()=>setSlow(true),5000);
   return()=>window.clearTimeout(timer);
  },[failure,waitingForSnapshot]);
- const feedback=workspaceStartupFeedback(failure,waitingForSnapshot&&slow);
+ const feedback=workspaceStartupFeedback(failure,waitingForSnapshot&&slow,!retrying&&lastRetry===failure);
  return <main className="one-shell one-studio one-fluid-workspace workspace-startup" data-fluid-material="optical" data-fluid-scene={scene} data-workspace-startup={failure?'retry':'loading'}>
   <section className="workspace-startup-surface" aria-label="正在打开 ONE 工作台">
    <div className="workspace-startup-status" role={failure?'alert':'status'}>
@@ -46,7 +50,7 @@ export function WorkspaceStartup({scene,failure,waitingForSnapshot=true,onRetry}
     {failure?<button type="button" disabled={retrying} onClick={()=>{
      setRetrying(true);
      // The scoped read loop supplies the next status and clears it on success.
-     void onRetry().catch(()=>{}).finally(()=>setRetrying(false));
+     void onRetry().catch(()=>{}).finally(()=>{setLastRetry(failure);setRetrying(false);});
     }}>{retrying?'正在检查…':feedback.action??'立即重试'}</button>:null}
    </div>
   </section>

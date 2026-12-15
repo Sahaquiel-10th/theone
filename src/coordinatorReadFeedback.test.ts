@@ -100,6 +100,18 @@ test('repeated 503s on first read offer retry, recover without resending a messa
   assert.equal(calls,4);
 });
 
+test('a first read without an explicit workspace mode cannot silently fall back into the older interface',async()=>{
+  const f=fixture();
+  f.context.api=async()=>({tasks:[],notices:[]});
+  await f.refresh();
+  assert.equal(Boolean(f.state.snapshot),false);
+  assert.equal(f.state.issues.snapshot?.kind,'invalid');
+  f.context.api=async()=>({enabled:false,tasks:[],notices:[]});
+  await f.refresh();
+  assert.equal(f.state.issues.snapshot,undefined);
+  assert.equal(f.state.snapshot?.enabled,false);
+});
+
 test('an unusable snapshot retains the prior view and exposes only its read connection problem',async()=>{
   const f=fixture();f.state.snapshot={clientScope:'user',tasks:[],notices:[],total:0,conversation:null};
   const prior=f.state.snapshot;f.context.snapshotRef.current=prior;f.context.api=async()=>({});

@@ -89,6 +89,9 @@ test('a slow first read gives a waiting instruction without claiming failure or 
  assert.match(slow.message,/请稍等/);
  assert.doesNotMatch(slow.title+slow.message,/失败|检查连接|插入|ONE Key/);
  assert.equal(slow.action,undefined);
+ const repeated=workspaceStartupFeedback('busy',false,true);
+ assert.match(repeated.message,/重试后仍未加载成功/);
+ assert.match(repeated.message,/联系管理员/);
 });
 
 test('startup distinguishes transient reads from login, Key and permission issues without showing raw diagnostics',()=>{

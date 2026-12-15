@@ -289,7 +289,7 @@ export function useCoordinator(
         let next:Snapshot;
         try {
           next=await coordinatorRequest<Snapshot>(api,'/api/coordinator?page=1');
-          if(!next||!Array.isArray(next.tasks)||!Array.isArray(next.notices))throw new ApiError('任务进度返回的格式暂时无法核对。',undefined,undefined,'INVALID_RESPONSE',false);
+          if(!next||typeof next.enabled!=='boolean'||!Array.isArray(next.tasks)||!Array.isArray(next.notices))throw new ApiError('任务进度返回的格式暂时无法核对。',undefined,undefined,'INVALID_RESPONSE',false);
           if (!isCurrent()) return;
           setReady(true);
           if(next.pendingOperationId&&settledReceipts.has(next.pendingOperationId))next.pendingOperationId=undefined;
