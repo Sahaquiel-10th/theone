@@ -940,7 +940,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
 
   // Ref-based layout effects must become enabled in the same commit that
   // mounts their DOM, including initial destination adoption and read retries.
-  const startup=workspaceStartupMode({demoEnabled:demo.enabled,coordinatorReady:coordinator.ready,coordinatorEnabled:coordinator.enabled,hasSnapshot:Boolean(coordinator.snapshot),error:coordinator.error,destinationPending:workspaceDestinationPending(preview.enabled,view)});
+  const startup=workspaceStartupMode({demoEnabled:demo.enabled,coordinatorReady:coordinator.ready,coordinatorEnabled:coordinator.enabled,hasSnapshot:Boolean(coordinator.snapshot),snapshotFailure:coordinator.snapshotFailure,destinationPending:workspaceDestinationPending(preview.enabled,view)});
   const workspaceContentMounted=startup==='workspace'||startup==='legacy';
   useEffect(()=>{
     if(!industryPage.open||!workspaceContentMounted)return;
@@ -2503,7 +2503,13 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
   // Until the authenticated first snapshot arrives, a missing feature flag is
   // unknown. Keep the new shell instead of briefly mounting the legacy app.
   // Admin/company/connector destinations also wait for work-layer adoption.
-  if(startup==='loading'||startup==='retry')return <WorkspaceStartup scene={fluidScene} error={startup==='retry'?coordinator.error:undefined} onRetry={async()=>{await coordinator.refresh();}}/>;
+  if(startup==='loading'||startup==='retry')return <WorkspaceStartup scene={fluidScene}
+    waitingForSnapshot={!demo.enabled&&!coordinator.ready}
+    failure={startup==='retry'?coordinator.snapshotFailure:undefined}
+    onRetry={async()=>{
+      if(coordinator.snapshotFailure==='session')window.dispatchEvent(new Event(SESSION_EVENT));
+      else await coordinator.refresh();
+    }}/>;
 
   return (
     <main onClickCapture={event=>{if(event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;const anchor=event.target instanceof Element?event.target.closest('a[href]'):null;if(!anchor||anchor.hasAttribute('download')||anchor.getAttribute('target')==='_blank')return;const href=anchor.getAttribute('href')||'',workspace=industryWorkspaceFromHref(href,window.location.href);if(workspace!==undefined){event.preventDefault();openIndustryPage(workspace);return;}const id=internalTaskId(href,window.location.href);if(id){event.preventDefault();void openLinkedTask(id);}}} onPointerDownCapture={event=>{if(event.target instanceof HTMLElement)executionPointerRef.current={element:event.target,point:{x:event.clientX,y:event.clientY}};else if(event.target instanceof SVGElement)executionPointerRef.current={element:event.target.closest('button')!,point:{x:event.clientX,y:event.clientY}};}} onKeyDownCapture={()=>{executionPointerRef.current=null;}} data-industry-navigation="true" data-industry-page={industryPage.open} data-fluid-desktop={fluidDesktop} data-fluid-material={fluidMaterial} data-fluid-accent={fluidAccent} data-fluid-scene={fluidScene} data-fluid-dialogue={fluidHasDialogue?'active':'empty'} data-sidebar-open={sidebarOpen} className={`app-shell one-shell one-studio attention-workspace ${industryPage.open?"is-industry-page":""} ${fluidEnabled?"one-fluid-workspace":""} ${preview.enabled&&(view==='chat'||view==='features'||view==='account')?`coordinator-preview ${view==='features'?'coordinator-tools-open':view==='account'?'coordinator-settings-open coordinator-task-open':active?'coordinator-task-open':''}`:''} ${view==='things'?'studio-things':''} ${view==='features'?'studio-discover':''} ${studioIdle ? "studio-idle" : "studio-open"} ${focusedTask && view === "chat" && !studioIdle ? "studio-focused" : ""} ${activeExecutionMode ? "execution-shell" : ""}`}>

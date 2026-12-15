@@ -18,6 +18,7 @@ main.one-fluid-workspace.one-shell.one-studio.workspace-startup {
 main.workspace-startup>.workspace-startup-surface {
  box-sizing:border-box;
  display:grid;
+ overflow:auto;
  grid-column:1;
  grid-row:1;
  place-items:center;

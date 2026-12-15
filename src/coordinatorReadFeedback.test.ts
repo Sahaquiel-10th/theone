@@ -6,6 +6,7 @@ import {ApiError} from './oneApi';
 import {coordinatorRequest} from './coordinatorTransport';
 import {coordinatorDetailReadIsCurrent} from './coordinatorDetailRefresh';
 import {viewCoordinatorTask} from './coordinatorTaskView';
+import {workspaceStartupMode} from './workspaceStartupState';
 import {coordinatorReadFeedback,coordinatorReadIssue,type CoordinatorReadIssues} from './coordinatorReadFeedback';
 
 // Run the actual hook closures with their shared refs and synchronous setters.
@@ -73,6 +74,30 @@ test('an actual background refresh failure never becomes a task execution error 
   await f.refresh();assert.match(coordinatorReadFeedback(f.state.issues).notice,/恢复连接/);assert.equal(f.state.error,'');
   assert.equal(f.state.failureReply,'saved business failure');assert.equal(f.state.writes,0);
   offline=false;await f.refresh();assert.deepEqual(f.state.issues,{});assert.equal(f.state.failureReply,'saved business failure');
+});
+
+test('repeated 503s on first read offer retry, recover without resending a message and keep the open workspace on later failure',async()=>{
+  const f=fixture();
+  let calls=0;
+  f.context.api=async(path:string,options:RequestInit)=>{
+    assert.equal(path,'/api/coordinator?page=1');
+    assert.equal(options.method??'GET','GET');
+    if(++calls!==3)throw new ApiError('busy',undefined,503);
+    return{enabled:true,conversation:null,tasks:[],notices:[],total:0};
+  };
+  const mode=()=>workspaceStartupMode({
+    demoEnabled:false,coordinatorReady:Boolean(f.state.snapshot),hasSnapshot:Boolean(f.state.snapshot),
+    coordinatorEnabled:f.state.snapshot?.enabled===true,snapshotFailure:f.state.issues.snapshot?.kind,
+  });
+  f.context.recordReadResult('receipt:old',new ApiError('old receipt',undefined,403));
+  assert.equal(mode(),'loading','the previous message must not block opening the workspace');
+  await f.refresh();assert.equal(mode(),'retry');assert.equal(f.state.issues.snapshot?.kind,'busy');
+  await f.refresh();assert.equal(mode(),'retry');
+  await f.refresh();assert.equal(mode(),'workspace');assert.equal(f.state.issues.snapshot,undefined);
+  assert.ok(f.state.issues['receipt:old']);
+  const saved=f.state.snapshot;
+  await f.refresh();assert.equal(mode(),'workspace');assert.equal(f.state.snapshot,saved);
+  assert.equal(calls,4);
 });
 
 test('an unusable snapshot retains the prior view and exposes only its read connection problem',async()=>{

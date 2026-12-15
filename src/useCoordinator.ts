@@ -673,6 +673,7 @@ export function useCoordinator(
     },
     restoreTask: async () => {if(!removedTask)return;await api(`/api/coordinator/tasks/${encodeURIComponent(removedTask)}/restore`,{method:'POST',body:'{}'});if(!isCurrent())return;setRemovedTask(null);await refresh();},
     error:error||historyError||readFeedback.error,
+    snapshotFailure:readIssues.snapshot?.kind,
     connectionNotice:readFeedback.notice,
     settlement,
     clearError: () => {setError("");setHistoryError('');},
