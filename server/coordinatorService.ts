@@ -103,6 +103,7 @@ import {adaptiveGuidance,recentCoordinatorMessages,compactTaskCandidates,compact
 import {datedDraftPrerequisite} from './datedDraftPrerequisite.js';
 import {taskContinuation,actionableTaskSupplement,substantiveTaskSupplement,supersedeQueuedSupplements,supplementKnowledgeRequest,taskStatusQuestion,plainTaskContinuation} from './taskContinuation.js';
 import {selectedNotionVerification} from './notionVerificationSelection.js';
+import { notionVerificationActive, taskActivity } from './taskActivity.js';
 import {createWorkflowRun,workflowSpecSchema,validateWorkflowSpec,workflowProgress,TaskWorkflowError,trustedWorkflowFailureCause,type WorkflowSpec} from './taskWorkflow.js';
 import {resolveTaskWorkflow,WorkflowPlanningError,workflowWebSearchPermission,workflowSchemaForTools,workflowKnowledgeReadUnchanged,workflowKnowledgeContinuation,workflowNeedsPublicSearch,workflowReadsBoundNotion} from './workflowPlanning.js';
 import {reuseCompletedWorkflowReads,workflowSourceBindingsMatch,canResumeWorkflowAfterRestart} from './workflowRecovery.js';
@@ -181,7 +182,6 @@ function localTaskStatus(db:Database,s:WorkScope,taskId:string,latest:WorkRun|un
 }
 const failureFeedback=(failure:CoordinatorFailure,requestId:string)=>coordinatorRecoveryCopy(failure)+(['internal_error','storage_unavailable','billing_unavailable','model_auth','model_request_rejected','tool_parameters_failed','tool_configuration_unavailable','tool_effect_unconfirmed'].includes(failure.code)?`\n\n请求编号：${requestId}`:'');
 const withNotionDeliveryNote=(content:string,receipt:WorkRun['notionReceipt'],pageId?:string)=>{const note=notionDeliveryNote(receipt,pageId);return content.endsWith(note)?content:content+note;};
-const notionVerificationActive=(job:WorkRun|undefined)=>!['not_sent','rejected'].includes(job?.notionReceipt?.delivery??'')&&['scheduled','checking'].includes(job?.notionReceipt?.verification?.state??'');
 function publicNotionReceipt(receipt:WorkRun['notionReceipt'],pageLinkOffered=false,operationId?:string){
   if(!receipt)return undefined;
   const {verification}=receipt;
@@ -627,12 +627,8 @@ export class CoordinatorService {
     const metas = tasks.map(task => {
       const jobs = operations.filter(o => o.conversationId === task.id);
       const latest = jobs.at(-1), local = (db.executionTasks ?? []).filter(t => own(t, s) && t.conversationId === task.id);
-      const activeLocal = local.find(t => ['queued', 'selecting_target', 'running'].includes(t.status));
-      const running = jobs.some(o => o.workRun!.state === 'running') || activeLocal?.status === 'running';
-      const reconciling=jobs.some(o=>!notionDeliveryConfirmed(o.workRun!.notionReceipt,o.id)&&(notionVerificationActive(o.workRun)||selectedNotionVerification(o)||o.status==='pending'&&o.workRun!.failureCode==='notion_verification_pending'));
+      const { running, reconciling, queued, localPrepared } = taskActivity(jobs, local);
       const saveVerified=jobs.some(o=>(selectedNotionVerification(o)||o.status==='pending'&&o.workRun!.failureCode==='notion_verification_pending')&&o.workRun!.notionReceipt?.state==='verified');
-      const queued = jobs.filter(o => o.workRun!.state === 'queued').length + local.filter(t => ['queued', 'selecting_target'].includes(t.status)).length;
-      const localPrepared = latest?.workRun?.state === 'prepared' && !local.some(t => t.sourceMessageId === latest.workRun!.inputMessageId);
       const waiting = jobs.some(o => ['queued','prepared'].includes(o.workRun!.state) && dependencyState(db,s,o.workRun!.dependsOnOperationIds)!=='ready');
       const recovery=latest?.workRun?pendingWorkflowRecovery(latest.workRun.workflow,latest.workRun.steps??[],{...s,operationId:latest.id}):undefined;
       return { id: task.id, title: task.title, executorId: task.executorProfileId, updatedAt: task.updatedAt,

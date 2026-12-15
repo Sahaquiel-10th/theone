@@ -70,6 +70,7 @@ import {coordinatorRecoveryCopy} from '../src/coordinatorRecovery.js';
 import {classifyCoordinatorFailure} from './coordinatorFailures.js';
 import { prepareAttachmentContext, fullDocumentIntent } from "./attachmentRetrieval.js";
 import { beginChatOperation, bindChatOperationConversation, completeChatOperation, failChatOperationInMutation, getChatOperationResult, ChatOperationError } from "./chatOperations.js";
+import { setConversationArchive } from './taskActivity.js';
 import { completeOnboardingOnChat, BetaInputError } from "./betaProfile.js";
 import {initializeCompanion,companionPrompt} from './oneCompanion.js';
 import { ownBetaFeedback, saveBetaFeedback, adminBetaFeedback } from "./betaFeedback.js";
@@ -690,7 +691,17 @@ app.post("/api/chat", ...keyAuth, asyncRoute(async (req, res) => {
   }
 }));
 
-app.patch("/api/conversations/:id", ...keyAuth, asyncRoute(async (req, res) => { const conversation = await store.mutate((db) => { const target = db.conversations.find((item) => item.id === req.params.id && item.workspaceId === req.workspaceId && item.userId === req.user!.id); if (!target) throw new Error("对话不存在"); if (typeof req.body.archived === "boolean") target.archived = req.body.archived; if (typeof req.body.folderId === "string") target.folderId = req.body.folderId && db.conversationFolders.some((item) => item.id === req.body.folderId && item.workspaceId === req.workspaceId && item.userId === req.user!.id) ? req.body.folderId : undefined; target.updatedAt = now(); return target; }); res.json({ conversation }); }));
+app.patch("/api/conversations/:id", ...keyAuth, asyncRoute(async (req, res) => {
+  const conversation = await store.mutate((db) => {
+    const target = db.conversations.find((item) => item.id === req.params.id && item.workspaceId === req.workspaceId && item.userId === req.user!.id);
+    if (!target) throw new Error("对话不存在");
+    if (typeof req.body.archived === "boolean") setConversationArchive(db, target, req.body.archived);
+    if (typeof req.body.folderId === "string") target.folderId = req.body.folderId && db.conversationFolders.some((item) => item.id === req.body.folderId && item.workspaceId === req.workspaceId && item.userId === req.user!.id) ? req.body.folderId : undefined;
+    target.updatedAt = now();
+    return target;
+  });
+  res.json({ conversation });
+}));
 app.delete("/api/conversations/:id", ...keyAuth, asyncRoute(async (req, res) => { let paths: string[] = []; await store.mutate((db) => { const target = db.conversations.find((item) => item.id === req.params.id && item.workspaceId === req.workspaceId && item.userId === req.user!.id); if (!target) throw new Error("对话不存在"); paths = detachConversationAttachments(db,{workspaceId:req.workspaceId!,userId:req.user!.id,conversationId:target.id}); const taskIds = new Set(db.executionTasks.filter((item) => item.conversationId === target.id && item.workspaceId === req.workspaceId).map((item) => item.id)); db.conversations = db.conversations.filter((item) => item.id !== target.id); db.messages = db.messages.filter((item) => item.conversationId !== target.id || item.workspaceId !== req.workspaceId); db.retrievalLogs = db.retrievalLogs.filter((item) => item.conversationId !== target.id || item.workspaceId !== req.workspaceId); db.contextTraces = db.contextTraces.filter((item) => item.conversationId !== target.id || item.workspaceId !== req.workspaceId); db.executionTasks = db.executionTasks.filter((item) => !taskIds.has(item.id)); db.executionEvents = db.executionEvents.filter((item) => !taskIds.has(item.taskId)); }); await Promise.all(paths.map((item) => removeAttachmentFiles(item).catch(() => undefined))); res.json({ ok: true }); }));
 
 app.get("/api/knowledge/connections/getnote", ...keyAuth, asyncRoute(async (req, res) => {

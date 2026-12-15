@@ -10,6 +10,7 @@ import {createHash} from 'node:crypto';
 import type { Store } from "./db.js";
 import type { Database, ModelConfig } from "./types.js";
 import { CoordinatorService } from "./coordinatorService.js";
+import { setConversationArchive } from './taskActivity.js';
 import {ChatImageGatewayError} from './responsesImageGateway.js';
 import {OneKeyPresenceError} from './oneKeyPresence.js';
 import { NotionDocuments } from './notionDocuments.js';
@@ -36,6 +37,66 @@ async function activeModelProjectionFixture(){
  const operation=(await f.store.read()).chatOperations!.find(operation=>operation.conversationId===result.taskId&&operation.workRun)!;
  return {...f,taskId:result.taskId!,operationId:operation.id,release};
 }
+
+function archiveTask(store: Store, taskId: string, archived = true) {
+  return store.mutate(db => {
+    const task = db.conversations.find(c => c.id === taskId && c.workspaceId === a.workspaceId && c.userId === a.userId)!;
+    setConversationArchive(db, task, archived);
+  });
+}
+
+const archiveBusy = { code: 'CHAT_CONVERSATION_BUSY', status: 409, message: /未归档.*查看进度/ };
+
+test('history archive rejects a queued job, even with completed siblings, and releases it on stop', async () => {
+  const f = fixture();
+  const taskId = (await f.service.dispatch(a, input('archive_queued_operation', 'UI 合成任务'), key)).taskId!;
+  await f.store.mutate(db => {
+    const job = db.chatOperations!.find(o => o.workRun && o.conversationId === taskId)!;
+    assert.equal(job.workRun!.state, 'queued');
+    db.chatOperations!.push({ ...job, id: 'finished', operationId: 'completed_sibling', status: 'completed', workRun: { ...job.workRun!, state: 'completed' } });
+  });
+  await assert.rejects(archiveTask(f.store, taskId), archiveBusy);
+  await f.service.cancelTask(a, taskId, key);
+  await archiveTask(f.store, taskId);
+});
+
+test('history archive races with a live worker without losing its result or buying a second run', async () => {
+  const f = await activeModelProjectionFixture();
+  try {
+    const before = await f.store.read();
+    await assert.rejects(archiveTask(f.store, f.taskId), archiveBusy);
+    const after = await f.store.read();
+    assert.deepEqual(after.powerLedger, before.powerLedger);
+    assert.deepEqual(after.conversations, before.conversations);
+    assert.equal((await f.service.task(a, f.taskId)).jobs[0].state, 'running');
+    f.release(answer(JSON.stringify({ outcome: 'completed', content: '合成短文已经完整返回。', summary: '合成短文完成。' })));
+    await waitFor(async () => (await f.service.task(a, f.taskId)).jobs[0].state === 'completed');
+    const done = await f.store.read();
+    await archiveTask(f.store, f.taskId);
+    await assert.rejects(() => f.service.task(a, f.taskId), { status: 404 });
+    await archiveTask(f.store, f.taskId, false);
+    const restored = await f.service.task(a, f.taskId);
+    assert.match(restored.conversation.messages.at(-1)!.content, /合成短文已经完整返回/);
+    assert.equal(f.calls.filter(c => c.modelId === 'worker').length, 1);
+    assert.deepEqual((await f.store.read()).powerLedger, done.powerLedger);
+    await assert.rejects(() => f.service.task(b, f.taskId), { status: 404 });
+  } finally { f.release(answer('结束合成等待。')); }
+});
+
+test('history archive protects delivery verification until readback and finalization, without another write', async () => {
+  const f = await pendingNotionVerificationFixture();
+  let reads = 0;
+  const service = verificationService(f, async () => { reads++; return { text: f.body }; });
+  const before = await f.store.read();
+  await assert.rejects(archiveTask(f.store, f.taskId), archiveBusy);
+  assert.equal(reads, 0);
+  await service.reconcileNotionResults(a, key);
+  await archiveTask(f.store, f.taskId);
+  await archiveTask(f.store, f.taskId, false);
+  assert.equal((await service.task(a, f.taskId)).jobs[0].state, 'completed');
+  assert.equal(reads, 1);
+  assert.deepEqual((await f.store.read()).powerLedger, before.powerLedger);
+});
 
 test('a live workflow model checkpoint projects running work consistently in snapshot and detail until it completes',async()=>{
  const f=await activeModelProjectionFixture();

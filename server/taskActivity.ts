@@ -1,0 +1,41 @@
+import { ChatOperationError, type ChatOperation } from './chatOperations.js';
+import type { WorkRun } from './coordinatorTypes.js';
+import { notionDeliveryConfirmed } from './notionCompletion.js';
+import { selectedNotionVerification } from './notionVerificationSelection.js';
+import type { Conversation, Database, ExecutionTask } from './types.js';
+
+export const notionVerificationActive = (job: WorkRun | undefined) =>
+  !['not_sent', 'rejected'].includes(job?.notionReceipt?.delivery ?? '') &&
+  ['scheduled', 'checking'].includes(job?.notionReceipt?.verification?.state ?? '');
+
+/** The history archive guard and the progress view must agree. Both lists are
+ * owner-scoped, for one task, and in the original submission order. */
+export function taskActivity(jobs: ChatOperation[], local: ExecutionTask[]) {
+  const latest = jobs.at(-1)?.workRun;
+  return {
+    running: jobs.some(o => o.workRun?.state === 'running') || local.some(t => t.status === 'running'),
+    queued: jobs.filter(o => o.workRun?.state === 'queued').length +
+      local.filter(t => t.status === 'queued' || t.status === 'selecting_target').length,
+    // A local handoff keeps its prepared marker even after a device has finished.
+    localPrepared: latest?.state === 'prepared' && !local.some(t => t.sourceMessageId === latest.inputMessageId),
+    reconciling: jobs.some(o => !notionDeliveryConfirmed(o.workRun?.notionReceipt, o.id) &&
+      (notionVerificationActive(o.workRun) || selectedNotionVerification(o) ||
+        (o.status === 'pending' && o.workRun?.failureCode === 'notion_verification_pending'))),
+  };
+}
+
+/** Run inside the same store mutation as the archive write. Restoring a task
+ * must remain possible even for an old archive with unfinished work. */
+export function setConversationArchive(db: Database, target: Conversation, archived: boolean) {
+  if (archived && !target.archived) {
+    const matches = (item: { workspaceId: string; userId: string; conversationId?: string }) =>
+      item.workspaceId === target.workspaceId && item.userId === target.userId && item.conversationId === target.id;
+    const operations = (db.chatOperations ?? []).filter(matches);
+    const activity = taskActivity(operations.filter(o => o.workRun), (db.executionTasks ?? []).filter(matches));
+    if (activity.running || activity.queued || activity.reconciling || activity.localPrepared ||
+        operations.some(o => o.status === 'pending')) {
+      throw new ChatOperationError('CHAT_CONVERSATION_BUSY', '任务还没结束，未归档。点任务标题查看进度，结束后再归档。', 409);
+    }
+  }
+  target.archived = archived;
+}

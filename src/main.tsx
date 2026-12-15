@@ -69,6 +69,7 @@ import {taskConversationView} from './taskConversationView';
 import {friendlyExecutionProgress,readCapturedNotices} from './friendlyTaskStatus';
 import {internalTaskId} from './taskLink';
 import {claimInitialTaskLink,settleInitialTaskLink,coordinatorTaskConversation} from './coordinatorTaskView';
+import { ConversationHistoryRow } from './ConversationHistoryRow';
 import {TaskWorkflowProgress} from './TaskWorkflowProgress';
 import {TaskAvailableResults} from './TaskAvailableResults';
 import {TaskRecoveryGuidance} from './TaskRecoveryGuidance';
@@ -2429,13 +2430,12 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
             <input className="one-history-search" type="search" aria-label="搜索已加载的历史对话" placeholder="搜索历史对话" value={historyQuery} onChange={e=>setHistoryQuery(e.target.value)}/>
             <div className="one-popover-list">
               {visibleConversations.length ? visibleConversations.map((conversation) => (
-                <div className={`one-history-row ${conversation.id === activeId ? "active" : ""}`} key={conversation.id}>
-                  <button type="button" onClick={() => openConversation(conversation)}>
-                    <span>{conversation.title}</span>
-                    <small>{dateTime(conversation.updatedAt)}</small>
-                  </button>
-                  <button type="button" aria-label={`${conversation.archived ? '取消归档' : '归档'}：${conversation.title}`} title={conversation.archived ? "取消归档" : "归档"} disabled={conversation.id.startsWith("tmp_") || Boolean(loadingByConversation[conversation.id]) || runningExecutions.some(task => task.conversationId === conversation.id)} onClick={() => archiveConversation(conversation)}><Archive size={14} /></button>
-                </div>
+                <ConversationHistoryRow key={conversation.id} title={conversation.title} date={dateTime(conversation.updatedAt)}
+                  active={conversation.id === activeId} archived={conversation.archived}
+                  loading={conversation.id.startsWith("tmp_") || Boolean(loadingByConversation[conversation.id])}
+                  meta={coordinatorMetas.find(task => task.id === conversation.id)}
+                  localRunning={runningExecutions.some(task => task.conversationId === conversation.id)}
+                  onOpen={() => openConversation(conversation)} onArchive={() => archiveConversation(conversation)} />
               )) : <div className="one-popover-empty">{historyQuery?"已加载的对话中没有匹配结果，可继续加载更早记录。":"还没有对话，从一句话开始吧。"}</div>}
             </div>
             {hasMoreConversations ? <button className="one-load-more" type="button" disabled={loadingMoreConversations} onClick={loadMoreConversations}>{loadingMoreConversations ? "加载中…" : "加载更多"}</button> : null}
