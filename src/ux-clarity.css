@@ -34,3 +34,7 @@ main.one-fluid-workspace.one-shell.one-studio .task-progress-notice>strong{font-
 main.one-fluid-workspace.one-shell.one-studio .task-progress-notice>p{margin:0;font-size:12px;}
 main.one-fluid-workspace.one-shell.one-studio .task-progress-notice>details{margin:0 0 0 auto;}
 main.one-fluid-workspace.one-shell.one-studio .task-progress-notice>details[open]{flex-basis:100%;margin:0;}
+@media(max-width:560px){
+  main.one-fluid-workspace .account-profile-grid .context-settings{grid-template-columns:minmax(0,1fr)}
+  main.one-fluid-workspace .account-profile-grid .context-settings>label:last-of-type{grid-column:1;grid-row:auto}
+}

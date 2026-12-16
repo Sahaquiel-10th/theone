@@ -51,3 +51,76 @@ main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .knowledg
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .knowledge-connections :is(.knowledge-connection-detail,.knowledge-enterprise-host) :is(p,li){line-height:1.65;}
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .knowledge-connections .knowledge-enterprise-host details{margin-top:12px;}
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .knowledge-connections .knowledge-connection-detail button{width:auto;min-height:32px;padding:6px 10px;font-size:12px;line-height:1.5;}
+
+/* Permission descriptions should not depend on the wallpaper showing
+   through the compact settings surface. */
+main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .curious-settings-return,
+main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .knowledge-connections .knowledge-inline-detail {
+  color:var(--fluid-ink,#172c39);background:var(--fluid-surface-top,#edf2f3);
+  border-radius:16px;font-size:14px;line-height:1.65;overflow-wrap:anywhere
+}
+main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .knowledge-connections .knowledge-inline-detail {
+  padding:16px
+}
+main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .knowledge-connections .knowledge-inline-detail :is(.knowledge-connection-purpose,.hint,.feature-workflow-back),
+main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .curious-settings-return button {
+  color:var(--fluid-ink,#172c39);font-size:14px;line-height:1.65
+}
+main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .curious-settings-return button {
+  border-color:color-mix(in srgb,currentColor 32%,transparent);font-weight:550
+}
+main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .knowledge-connections .knowledge-connection-detail > :is(p,.notice),
+main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .knowledge-connections .knowledge-owner-notice {
+  font-size:14px;line-height:1.65
+}
+main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .knowledge-connections :is(.provider-status,.knowledge-source-status):is(.unknown,.error,.checking,.pending,.disconnected,.revoked) {
+  font-size:12px;color:var(--fluid-ink,#172c39);font-weight:600
+}
+@media(max-width:700px){
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .knowledge-connections .knowledge-connection-detail button,
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .knowledge-connections .feature-workflow-back {
+    min-height:44px;font-size:14px
+  }
+}
+/* Reserve room for the return action and scroll the list or detail pane,
+   so focusing a source doesn't slide the settings header off screen. */
+main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer.fluid-work-layer-account:has(.knowledge-connections) :is(.account-preferences,.account-preferences-layout,.account-preferences-content) {
+  height:100%; min-height:0;
+}
+main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer.fluid-work-layer-account:has(.knowledge-connections) .account-preferences-layout {
+  grid-template-rows:minmax(0,1fr);
+}
+main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer.fluid-work-layer-account:has(.knowledge-connections) :is(.account-preferences-content,.knowledge-connections) {
+  display:flex;flex-direction:column;
+}
+main.one-fluid-workspace .fluid-work-layer-account :is(.knowledge-connections,.knowledge-catalog-body) {
+  flex:1;min-height:0
+}
+main.one-fluid-workspace .fluid-work-layer-account .knowledge-connections-split {
+  height:100%;min-height:260px
+}
+main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .knowledge-connections .knowledge-source-status {
+  color:var(--fluid-ink,#172c39);font-size:12px
+}
+main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .knowledge-connections :is(.provider-status,.knowledge-source-status).connected {
+  color:#195235;background:#e5f3e9
+}
+main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .knowledge-connections .knowledge-source-status.connected {
+  background:transparent;color:var(--fluid-ink,#172c39)
+}
+@media(max-width:820px){
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer.fluid-work-layer-account:has(.knowledge-connections) .account-preferences-layout {
+    grid-template-rows:auto minmax(0,1fr)
+  }
+}
+@container one-knowledge (max-width:520px){
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .knowledge-connections-split > :is(.fluid-split-primary,.fluid-split-secondary){
+    background:var(--fluid-surface-top,#edf2f3);padding:14px
+  }
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .knowledge-connections .knowledge-inline-detail{
+    padding:2px
+  }
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .knowledge-connections .knowledge-source-card small{
+    color:var(--fluid-muted,#52616d);font-size:12px
+  }
+}

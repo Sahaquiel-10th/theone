@@ -4,10 +4,10 @@ import {clearTeachingWorkbenchParams} from './teachingWorkbenchNavigation';
 
 export type OnePageSurface='chat'|'things'|'features'|'avatars'|'account'|'admin'|'company'|'agents'|'agentEditor';
 export type IndustryPageLocation={open:boolean;workspace:IndustryWorkspaceId|null;surface:OnePageSurface};
-type NavigationRecord={version:1;scopeKey:string;surface:OnePageSurface};
+type NavigationRecord={version:1;scopeKey:string;surface:OnePageSurface;fromChat?:true};
 export type IndustryNavigationBrowser={
   location:{href:string};
-  history:{state:unknown;pushState:(data:unknown,unused:string,url?:string|URL|null)=>void;replaceState:(data:unknown,unused:string,url?:string|URL|null)=>void};
+  history:{state:unknown;length?:number;back?:()=>void;pushState:(data:unknown,unused:string,url?:string|URL|null)=>void;replaceState:(data:unknown,unused:string,url?:string|URL|null)=>void};
   sessionStorage?:Pick<Storage,'getItem'|'setItem'>;
 };
 type ResizeTarget={addEventListener:(type:'resize',listener:()=>void)=>void;removeEventListener:(type:'resize',listener:()=>void)=>void};
@@ -29,7 +29,9 @@ function navigationRecord(value:unknown):NavigationRecord|undefined{
 function previousOwner(browser:IndustryNavigationBrowser){try{return browser.sessionStorage?.getItem(ownerKey)??undefined;}catch{return;}}
 function own(browser:IndustryNavigationBrowser,scopeKey:string){try{browser.sessionStorage?.setItem(ownerKey,scopeKey);}catch{/* URLs and history work even when storage is unavailable. */}}
 function relative(url:URL){return `${url.pathname}${url.search}${url.hash}`;}
-function historyState(current:unknown,scopeKey:string,surface:OnePageSurface){return {...recordObject(current),[historyKey]:{version:1,scopeKey,surface} satisfies NavigationRecord};}
+function historyState(current:unknown,scopeKey:string,surface:OnePageSurface,fromChat=false){
+  return {...recordObject(current),[historyKey]:{version:1,scopeKey,surface,...(fromChat?{fromChat:true as const}:{})} satisfies NavigationRecord};
+}
 
 /** A URL contains a public workflow kind only. Task and draft identifiers stay in their existing scoped stores. */
 export function industryWorkspaceFromHref(href:string,base=href):IndustryWorkspaceId|null|undefined{
@@ -58,7 +60,9 @@ export function readIndustryPageNavigation(browser:IndustryNavigationBrowser,sco
 /** Claim the current entry, also used by popstate. Reading never pushes a new entry. */
 export function syncIndustryPageNavigation(browser:IndustryNavigationBrowser,scopeKey:string,fallback:OnePageSurface='chat'):IndustryPageLocation{
   const {page,href}=readIndustryPageNavigation(browser,scopeKey,fallback);
-  browser.history.replaceState(historyState(browser.history.state,scopeKey,page.surface),'',href);
+  const record=navigationRecord(browser.history.state);
+  const fromChat=!page.open&&record?.scopeKey===scopeKey&&record.surface===page.surface&&record.fromChat;
+  browser.history.replaceState(historyState(browser.history.state,scopeKey,page.surface,fromChat),'',href);
   own(browser,scopeKey);
   return page;
 }
@@ -66,7 +70,7 @@ export function syncIndustryPageNavigation(browser:IndustryNavigationBrowser,sco
 export function openIndustryPageNavigation(browser:IndustryNavigationBrowser,scopeKey:string,workspace:IndustryWorkspaceId|null,surface:OnePageSurface):IndustryPageLocation{
   // Stamp the departing ONE entry so Back restores its destination without resetting its chat.
   const current=syncIndustryPageNavigation(browser,scopeKey,surface),url=new URL(browser.location.href);
-  if(!current.open)browser.history.replaceState(historyState(browser.history.state,scopeKey,surface),'',relative(url));
+  if(!current.open&&current.surface!==surface)browser.history.replaceState(historyState(browser.history.state,scopeKey,surface),'',relative(url));
   clearTeachingWorkbenchParams(url);
   url.pathname=workspace?`/workbenches/${workspace}`:'/workbenches';
   const state=historyState(browser.history.state,scopeKey,surface);
@@ -84,4 +88,39 @@ export function exitIndustryPageNavigation(browser:IndustryNavigationBrowser,sco
   if(current.open)browser.history.pushState(state,'',relative(url));
   else browser.history.replaceState(state,'',relative(url));
   return {open:false,workspace:null,surface};
+}
+
+
+/** A panel opened from this tab's chat is one reversible visit. Switching
+ * panels replaces that visit. Deep links, OAuth returns and workbench exits
+ * have no guaranteed chat predecessor, so closing those stays in this entry. */
+export function openWorkspacePanel(browser:IndustryNavigationBrowser,scopeKey:string,surface:OnePageSurface):IndustryPageLocation{
+  const page=syncIndustryPageNavigation(browser,scopeKey);
+  if(page.open||surface==='chat')return exitIndustryPageNavigation(browser,scopeKey,surface);
+  const entry=navigationRecord(browser.history.state),url=new URL(browser.location.href);
+  const linked=['task','knowledge','notion'].some(k=>url.searchParams.has(k))||url.hash.startsWith('#task:');
+  const push=page.surface==='chat'&&!linked;
+  const state=historyState(browser.history.state,scopeKey,surface,push||entry?.fromChat);
+  if(push)browser.history.pushState(state,'',relative(url));
+  else browser.history.replaceState(state,'',relative(url));
+  return {open:false,workspace:null,surface};
+}
+
+export function closeWorkspacePanel(browser:IndustryNavigationBrowser,scopeKey:string,explicit=false):IndustryPageLocation{
+  const page=syncIndustryPageNavigation(browser,scopeKey);
+  if(page.open)return page;
+  const entry=navigationRecord(browser.history.state),url=new URL(browser.location.href);
+  if(explicit&&entry?.fromChat&&browser.history.back&&(browser.history.length??0)>1){
+    browser.history.back();
+  }else{
+    // Consume only entry points handled by this workspace. Keep unrelated
+    // query parameters, fragments and history state from other components.
+    url.searchParams.delete('task');
+    if(url.hash.startsWith('#task:'))url.hash='';
+    if(url.searchParams.has('knowledge')||url.searchParams.has('notion')){
+      for(const key of ['notion','knowledge','status'])url.searchParams.delete(key);
+    }
+    browser.history.replaceState(historyState(browser.history.state,scopeKey,'chat'),'',relative(url));
+  }
+  return {open:false,workspace:null,surface:'chat'};
 }

@@ -1,5 +1,6 @@
 import {useEffect,useState} from 'react';
 import {OneEye} from './OneEye';
+import {LogoutAction} from './KeyLogin';
 import type {AppearanceScene} from './appearancePreferences';
 import type {CoordinatorReadFailure} from './coordinatorReadFeedback';
 
@@ -29,8 +30,8 @@ export function workspaceStartupFeedback(failure:CoordinatorReadFailure|undefine
 }
 
 /** The authenticated workspace's first read keeps one visual shell throughout. */
-export function WorkspaceStartup({scene,failure,waitingForSnapshot=true,onRetry}:{
- scene:AppearanceScene;failure?:CoordinatorReadFailure;waitingForSnapshot?:boolean;onRetry:()=>Promise<void>;
+export function WorkspaceStartup({scene,failure,waitingForSnapshot=true,onRetry,onLogout}:{
+ scene:AppearanceScene;failure?:CoordinatorReadFailure;waitingForSnapshot?:boolean;onRetry:()=>Promise<void>;onLogout?:()=>Promise<void>;
 }) {
  const [retrying,setRetrying]=useState(false);
  const [lastRetry,setLastRetry]=useState<CoordinatorReadFailure>();
@@ -40,7 +41,10 @@ export function WorkspaceStartup({scene,failure,waitingForSnapshot=true,onRetry}
   const timer=window.setTimeout(()=>setSlow(true),5000);
   return()=>window.clearTimeout(timer);
  },[failure,waitingForSnapshot]);
- const feedback=workspaceStartupFeedback(failure,waitingForSnapshot&&slow,!retrying&&lastRetry===failure);
+ const needsAdminKey=failure==='key'&&Boolean(onLogout);
+ const feedback=needsAdminKey
+  ? {title:'请从 ONE Key 打开工作台',message:'管理员身份已确认。请插入绑定此账号的 ONE Key，打开 U 盘，双击 ONE for Mac 或 ONE for Windows，在新打开的页面继续。',action:'已重新打开，检查登录'}
+  : workspaceStartupFeedback(failure,waitingForSnapshot&&slow,!retrying&&lastRetry===failure);
  return <main className="one-shell one-studio one-fluid-workspace workspace-startup" data-fluid-material="optical" data-fluid-scene={scene} data-workspace-startup={failure?'retry':'loading'}>
   <section className="workspace-startup-surface" aria-label="正在打开 ONE 工作台">
    <div className="workspace-startup-status" role={failure?'alert':'status'}>
@@ -52,6 +56,7 @@ export function WorkspaceStartup({scene,failure,waitingForSnapshot=true,onRetry}
      // The scoped read loop supplies the next status and clears it on success.
      void onRetry().catch(()=>{}).finally(()=>{setLastRetry(failure);setRetrying(false);});
     }}>{retrying?'正在检查…':feedback.action??'立即重试'}</button>:null}
+    {needsAdminKey&&onLogout?<LogoutAction onLogout={onLogout} returnToLogin/>:null}
    </div>
   </section>
  </main>;

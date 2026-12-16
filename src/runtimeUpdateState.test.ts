@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from 'node:fs';
+import {createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {KeyLogin} from './KeyLogin';
 import { runtimeUpdateView, runtimeUpdateConfirmed, runtimeRecoveryMessage, type RuntimeUpdateStatus } from "./runtimeUpdateState.js";
 
 const now = Date.now();
@@ -18,7 +21,11 @@ test('disconnected login retains authenticated Mac installation instructions, no
   assert.equal(runtimeRecoveryMessage({ ...installed, available: false, connectionState: 'connected', current: { ...installed.current!, version: '0.4.9' }, confirmation: { requestId: 'upd-a', version: '0.4.9' } }), '');
   const source = fs.readFileSync(new URL('./main.tsx', import.meta.url), 'utf8');
   assert.match(source, /setUpdateRecovery\(runtimeRecoveryMessage\(runtime\)\)/);
-  assert.match(source, /重新打开 ONE，完成更新/);
+  assert.match(source, /<KeyLogin state=\{loginState\} update=\{updateRecovery\}/);
+  const html=renderToStaticMarkup(createElement(KeyLogin,{state:'disconnected',update:runtimeRecoveryMessage(installed),onCheck(){},onAdmin(){}}));
+  assert.match(html, /重新打开 ONE，完成更新/);
+  assert.match(html, /重新双击同一枚/);
+  assert.match(html, /我已重新打开，检查连接/);
   assert.match(source, /void boot\(true\)/);
 });
 

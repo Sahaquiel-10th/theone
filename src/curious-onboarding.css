@@ -191,3 +191,22 @@ main.one-shell.one-studio .fluid-work-layer .account-panel .onboarding-entry-act
   .curious-onboarding *, .curious-onboarding *::before, .curious-onboarding *::after { transition: none !important; scroll-behavior: auto !important; }
   .curious-spinner { animation: none; }
 }
+
+.curious-inline-message .curious-usage {
+  margin-block: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 12px;
+  color: var(--curious-muted);
+  line-height: 1.65;
+  font-variant-numeric: tabular-nums;
+}
+.curious-usage summary { display: list-item; width: fit-content; padding-block: 6px; cursor: pointer; }
+.curious-inline-message .curious-usage ul { margin: 0; padding: 0; list-style: none; }
+.curious-inline-message .curious-usage time { color: var(--curious-muted); margin-right: 4px; font-size: 12px; }
+.curious-inline-message .curious-usage li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; padding: 4px 0; border-top: 1px solid var(--curious-line); }
+.curious-preset { margin-block: 8px; padding-left: 12px; border-left: 2px solid var(--curious-accent); color: var(--curious-ink); font-size: 13px; line-height: 1.65; }
+.curious-retry, .curious-usage-refresh { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; color: var(--curious-muted); font-size: 12px; margin-top: 8px; }
+.curious-retry button, .curious-usage-refresh button { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 10px; border-radius: 10px; }

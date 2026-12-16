@@ -10,7 +10,9 @@ import { CompanyPanel } from "./CompanyPanel";
 import {AdminPowerControls} from './AdminPowerControls';
 import {StaticPreviewPanel} from './StaticPreviewPanel';
 import type { identityAccess } from "../server/enterprisePolicy";
-import React, { FormEvent, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from "react";
+import React, { FormEvent, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, useSyncExternalStore } from "react";
+import {createModelPreference, draftModel} from './modelPreference';
+import {DefaultModelPreference} from './DefaultModelPreference';
 import { UnifiedCapabilityPanel } from "./UnifiedCapabilityPanel";
 import { OfficialFeaturePanel } from "./OfficialFeaturePanel";
 import { FeatureBudgetSettings, approveFeaturePrices } from './FeatureBudgetSettings';
@@ -24,7 +26,7 @@ import {WorkspaceStartup} from './WorkspaceStartup';
 import {workspaceStartupMode,workspaceDestinationPending} from './workspaceStartupState';
 import {IndustryWorkspaces} from './IndustryWorkspaces';
 import {primaryWorkspaceNavigation} from './industryWorkspaceState';
-import {exitIndustryPageNavigation,industryWorkspaceFromHref,observeWorkspaceViewport,openIndustryPageNavigation,readIndustryPageNavigation,syncIndustryPageNavigation,type IndustryPageLocation,type OnePageSurface} from './industryPageNavigation';
+import {closeWorkspacePanel,openWorkspacePanel,exitIndustryPageNavigation,industryWorkspaceFromHref,observeWorkspaceViewport,openIndustryPageNavigation,readIndustryPageNavigation,syncIndustryPageNavigation,type IndustryPageLocation,type OnePageSurface} from './industryPageNavigation';
 import type {IndustryWorkspaceId} from './industryWorkspaceState';
 import {CommerceIndustryTool} from './CommerceIndustryTool';
 import {ThingsPanel} from './ThingsPanel';
@@ -80,6 +82,7 @@ import {TaskRecoveryGuidance} from './TaskRecoveryGuidance';
 import {recoveryGuidance} from './recoveryGuidance';
 import {FeatureShelf,type FeatureChoice} from './preview/FeatureShelf';
 import {KnowledgeConnections} from './KnowledgeConnections';
+import {rememberKnowledgeTask,takeKnowledgeTask,reviewedTaskSource,type ReviewedSource,type KnowledgeConnection} from './knowledgeConnectionState';
 import {captureFeatureHandoff,FeatureHandoff,FeatureArmedRim,pulseFeatureComposer,type FeatureHandoffTransfer} from './FeatureHandoff';
 import {featureSelectionTransition} from './featureHandoffMotion';
 import {ResultSignal} from './preview/ResultSignal';
@@ -133,7 +136,6 @@ import {
   Lightbulb,
   LockKeyhole,
   Lock,
-  LogOut,
   Menu,
   Maximize2,
   Minimize2,
@@ -196,6 +198,8 @@ import { mergeTaskSnapshots, recoverTaskDraft } from "./oneStudioState";
 import { buildTaskActivityRows, getSettledTaskTransitions, selectConversationExecution, shouldAutoReadTaskNotice, type TaskActivityRow } from "./oneTaskAttention";
 import { OneCompanionEye as OneHeroEye } from "./OneCompanionEye";
 import { api, apiForUser, ApiError, expectUser, announceSessionChange, SESSION_EVENT, SESSION_STORAGE_KEY } from "./oneApi";
+import {KeyLogin,LogoutAction} from './KeyLogin';
+import {confirmLogout,keyLoginFailure,startKeyLogin,type KeyLoginState} from './keySession';
 import { chatSubmission, forgetChatSubmission, pendingChatSubmissions } from "./chatSubmission";
 import {coordinatorDrafts} from './coordinatorDrafts';
 import { ProfileNameEditor, BetaFeedbackControls, type AccountProfile, type ProfilePatch } from "./Onboarding";
@@ -288,15 +292,6 @@ type AppCapabilities = {
   attachments: { enabled: boolean; maxFiles: number; maxBytes: number; imageMaxBytes?: number; extensions: string[] };
   webSearch: { enabled: boolean };
   knowledge?: { providers: KnowledgeConnection["provider"][] };
-};
-
-type KnowledgeConnection = {
-  provider: "getnote" | "notion" | "yinxiang" | "flowus" | "flomo" | "ima";
-  status: "disconnected" | "pending" | "connected" | "error" | "revoked";
-  providerSpaceName?: string;
-  credentialExpiresAt?: string;
-  lastCheckedAt?: string;
-  lastError?: string;
 };
 
 type ExecutionTask = {
@@ -513,22 +508,29 @@ function AttachmentList({ attachments, removable, onRemove, onRetry }: {
   );
 }
 
-function Login({ onDone }: { onDone: (user: User) => void }) {
+function Login({ onDone, onBack }: { onDone: (user: User) => void; onBack:()=>void }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
 
+  const [pending,setPending]=useState(false);
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if(pending)return;
+    setPending(true);
     setError("");
     try {
       const result = await api<{ user: User }>("/api/auth/login", {
         method: "POST",
-        body: JSON.stringify({ username, password })
+        body: JSON.stringify({ username, password }), signal: AbortSignal.timeout(15_000)
       });
       onDone(result.user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "登录失败");
+      setPending(false);
+      if(err instanceof ApiError&&err.status===401)setError('账号或密码不正确，请核对后再试。');
+      else if(err instanceof ApiError&&err.code==='LOGIN_RATE_LIMITED')setError('登录尝试次数过多，请 15 分钟后再试。');
+      else if(err instanceof ApiError&&err.code==='ONE_KEY_LOGIN_REQUIRED')setError('此账号请从绑定的 ONE Key 登录。');
+      else setError('暂时无法确认登录，请检查网络后再试。');
     }
   }
 
@@ -539,10 +541,10 @@ function Login({ onDone }: { onDone: (user: User) => void }) {
           <OneWordmark />
           <div className="login-divider" />
           <div>
-            <h1>超管登录</h1>
+            <h1>超级管理员登录</h1>
+            <p>密码用于验证管理员身份。打开工作台仍需绑定的 ONE Key。</p>
           </div>
         </div>
-        <div className="notice">普通用户请从 U 盘打开 ONE。</div>
         <label>
           账号
           <input
@@ -563,11 +565,12 @@ function Login({ onDone }: { onDone: (user: User) => void }) {
             name="workspace-passcode"
           />
         </label>
-        {error ? <div className="error">{error}</div> : null}
-        <button className="primary" type="submit">
+        {error ? <div className="error" role="alert">{error}</div> : null}
+        <button className="primary" type="submit" disabled={pending||!username.trim()||!password}>
           <KeyRound size={18} />
-          超管登录
+          {pending?'正在验证…':'超级管理员登录'}
         </button>
+        <button className="key-admin-entry" type="button" disabled={pending} onClick={onBack}>返回 ONE Key 登录</button>
       </form>
     </main>
   );
@@ -622,7 +625,7 @@ function ExecutionDisclosure({ task, events, preparing, expanded, onToggle, onSt
 
 type TaskNotice = { id: string; conversationId: string; title: string; outcome: "reply" | "completed" | "failed" | "cancelled"; taskId?: string; read?: boolean };
 
-function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
+function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void> }) {
   const guideEffectPreview=onboardingEffectPreview(window.location,document.documentElement.dataset.onePreviewMode);
   const [storyLaunchError,setStoryLaunchError]=useState(''),[storyLaunching,setStoryLaunching]=useState(false);
   const storyLaunchPending=useRef(false);
@@ -770,7 +773,9 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
     }
   }
   const conversationPageSize = 30;
-  const [models, setModels] = useState<Model[]>([]);
+  const modelPreference=useMemo(()=>createModelPreference<Model>(api),[api]);
+  const modelState=useSyncExternalStore(modelPreference.subscribe,modelPreference.getSnapshot);
+  const {models}=modelState;
   const [storedConversations, setConversations] = useState<Conversation[]>([]);
   const listedConversations: Conversation[] = demo.enabled ? demo.state.tasks.map(task => ({id: task.id, title: task.title, userId: user.id, modelId: 'preview-model', archived: false, messagesLoaded: true, createdAt: user.createdAt, updatedAt: user.createdAt, messages: task.messages.map(message => ({id:message.id,role:message.role,content:message.text,createdAt:user.createdAt}))})) : coordinator.enabled ? [...coordinator.state.tasks.map(task=>{const old=storedConversations.find(c=>c.id===task.id),meta=coordinator.snapshot?.tasks.find(c=>c.id===task.id);return old||{id:task.id,title:task.title,userId:user.id,modelId:models.find(m=>m.isDefault)?.id||models[0]?.id||'',archived:false,messagesLoaded:false,messages:[],createdAt:user.createdAt,updatedAt:meta?.updatedAt||user.createdAt};}),...storedConversations.filter(c=>!coordinator.state.tasks.some(t=>t.id===c.id)&&!(c as Conversation&{coordinatorMain?:boolean}).coordinatorMain)] : storedConversations;
   const conversations=coordinator.enabled?listedConversations.map(item=>coordinatorTaskConversation(item,coordinator.details)):listedConversations;
@@ -793,9 +798,9 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [featureTransfer,setFeatureTransfer]=useState<FeatureHandoffTransfer|null>(null);
   const [featureSelectionNotice,setFeatureSelectionNotice]=useState('');
   useEffect(()=>{setFeatureTransfer(current=>current&&!featureForNext.some(feature=>feature.id===current.featureId)?null:current);},[featureForNext]);
-  const [draftModelId, setDraftModelId] = useState("");
+  const [draftModelOverride, setDraftModelId] = useState("");
+  const draftModelId=draftModel(modelState,draftModelOverride);
   const [draftAgentId, setDraftAgentId] = useState("");
-  const [defaultModelId, setDefaultModelId] = useState("");
   const [draftWorkspaceId, setDraftWorkspaceId] = useState("");
   const [content, setContent] = useState("");
   const [composerFocused,setComposerFocused]=useState(false);
@@ -880,6 +885,40 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [imaConnection, setImaConnection] = useState<KnowledgeConnection>({ provider: "ima", status: "disconnected" });
   const [flomoConnection, setFlomoConnection] = useState<KnowledgeConnection>({ provider: "flomo", status: "disconnected" });
   const [flowusConnection, setFlowusConnection] = useState<KnowledgeConnection>({ provider: "flowus", status: "disconnected" });
+  const knowledgeReads = useRef(new Map<KnowledgeConnection['provider'],symbol>());
+  function updateKnowledgeConnection(next: KnowledgeConnection) {
+    knowledgeReads.current.delete(next.provider);
+    const apply = {getnote:setKnowledgeConnection, notion:setNotionConnection, yinxiang:setYinxiangConnection,
+      flowus:setFlowusConnection, flomo:setFlomoConnection, ima:setImaConnection};
+    apply[next.provider](next);
+  }
+  const [knowledgeTaskId,setKnowledgeTaskId] = useState('');
+  const [reviewedSource,setReviewedSource] = useState<ReviewedSource|null>(null);
+  useEffect(() => {
+    const outcome = knowledgeReturnRef.current;
+    const target = takeKnowledgeTask(sessionStorage, historyOwner, outcome.notion ? 'notion' : outcome.provider);
+    if (target) setKnowledgeTaskId(target);
+  }, []);
+  useEffect(() => {
+    if (accountSection !== 'knowledge' || (workLayer !== 'account' && view !== 'account')) setKnowledgeTaskId('');
+  }, [workLayer,view,accountSection]);
+  function openTaskConnections(id:string) {
+    openSurface('knowledge');
+    setKnowledgeTaskId(id);
+  }
+  function returnToKnowledgeTask(provider?:KnowledgeConnection['provider']) {
+    const taskId=knowledgeTaskId;
+    const sourceJobId=coordinator.details[taskId]?.recovery?.sourceJobId ?? followUps.find(item=>item.taskId===taskId)?.id;
+    setReviewedSource(provider && sourceJobId ? {taskId,sourceJobId,provider} : null);
+    void openLinkedTask(taskId);
+  }
+  function checkedSource(id:string,sourceJobId?:string) {
+    return reviewedTaskSource(reviewedSource,id,sourceJobId,
+      [knowledgeConnection,notionConnection,yinxiangConnection,flowusConnection,flomoConnection,imaConnection]);
+  }
+  function connectionNextStep(label:string) {
+    return <p role="status">{label} 已连接。原任务仍暂停，点“继续这件事”后，ONE 会先核对这一步所需的权限。</p>;
+  }
   const [runtimeUpdate, setRuntimeUpdate] = useState<RuntimeUpdateStatus | null>(null);
   const [runtimeUpdateIssue, setRuntimeUpdateIssue] = useState("");
   const [runtimeChecking, setRuntimeChecking] = useState(false);
@@ -1208,6 +1247,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
   }
   async function continueFromRecovery(id:string){
     if(connectionResuming.includes(id))return;
+    setReviewedSource(value=>value?.taskId===id?null:value);
     setConnectionResuming(old=>[...old,id]);
     try{await coordinator.direct(id,'按原要求继续');await coordinator.refresh();}
     catch(error){setError(error instanceof Error?error.message:'这次未能恢复，请查看当前连接状态。原成果保留。');}
@@ -1233,7 +1273,8 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
     const detail=coordinator.details[id],recovery=follow?.recovery??meta?.recovery??detail?.recovery;
     if(!recovery||!['connection','input','support','reconciling','review_notion'].includes(recovery.kind))return;
     const workflow=meta?.workflow??detail?.jobs.at(-1)?.workflow,guide=recoveryGuidance({recovery,workflow});
-    return {label:guide.statusLabel,content:<><TaskRecoveryGuidance recovery={recovery} workflow={workflow} compact/>{recovery.kind==='connection'?<button type="button" className="coordinator-task-link" disabled={connectionResuming.includes(id)} onClick={()=>void continueFromRecovery(id)}>{connectionResuming.includes(id)?'正在检查连接…':'继续这件事'}</button>:recovery.kind==='input'?<button type="button" className="coordinator-task-link one-action-primary" onClick={()=>focusTaskSupplement(id)}>补充所需资料</button>:null}</>};
+    const checked=recovery.kind==='connection'&&checkedSource(id,recovery.sourceJobId??follow?.id);
+    return {label:checked?'等待你确认继续':guide.statusLabel,content:<>{checked?connectionNextStep(checked):<TaskRecoveryGuidance recovery={recovery} workflow={workflow} compact/>}{recovery.kind==='connection'?<><button type="button" className="coordinator-task-link" onClick={()=>openTaskConnections(id)}>{checked?'查看其他连接':'检查资料连接'}</button><button type="button" className="coordinator-task-link" disabled={connectionResuming.includes(id)} onClick={()=>void continueFromRecovery(id)}>{connectionResuming.includes(id)?'正在检查连接…':'继续这件事'}</button></>:recovery.kind==='input'?<button type="button" className="coordinator-task-link one-action-primary" onClick={()=>focusTaskSupplement(id)}>补充所需资料</button>:null}</>};
   }
   function taskPauseNotice(id:string) {
     const task=coordinator.snapshot?.tasks.find(t=>t.id===id);
@@ -1274,15 +1315,16 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
     if(!(task?.paused||conversation?.workPaused||detail?.recovery?.kind==='review_notion'||!task?.running&&(task?.reconciling||task?.state==='reconciling')||localNeedsAction||lastJob?.dependencyBlocked))return task?.running&&lastJob?.progress?.completed.length?<section className="task-recovery task-progress-notice" role="status"><strong>正在处理</strong><p>已完成 {lastJob.progress.completed.length} 项{lastJob.progress.pending.length?`，还有 ${lastJob.progress.pending.length} 项待处理`:'，正在整理结果'}。</p><details><summary>查看处理进度</summary><p>已完成：{lastJob.progress.completed.join('、')}</p>{lastJob.progress.pending.length?<p>待处理：{lastJob.progress.pending.join('、')}</p>:null}</details></section>:null;
     const error=lastJob?.error;
     const recovery=detail?.recovery;
+    const checked=recovery?.kind==='connection'&&checkedSource(id,recovery.sourceJobId??lastJob?.id);
     if(recovery?.kind==='reconciling')return <section className="task-recovery" role="status"><strong>正在核对保存结果</strong><TaskRecoveryGuidance recovery={recovery} workflow={lastJob?.workflow}/></section>;
     const latest=taskRetryScope(detail?.jobs||[],conversation?.messages.filter(m=>m.role==='user').at(-1)?.content);
     const title=conversation?.title||task?.title||'当前任务';
     const retrying=coordinator.retryingTasks.includes(id);
     const actionLabel=recovery?.welcomeStep?'继续制作使用说明':recovery?.kind==='review_image'?'重新生成图片':recovery?.kind==='resume'?'开始处理最新要求':lastJob?.progress?.completed.length?'继续未完成的部分':'重新处理最新要求';
     return <section className="task-recovery" role="status">
-      <strong>{lastJob?.dependencyBlocked?'等待关联任务完成':recovery?.kind==='connection'?'连接恢复后可以继续':recovery?.kind==='input'?'需要你补充资料':recovery?.kind==='support'?'这一步遇到内部问题':'任务尚未完成'}</strong>
-      {recovery?<TaskRecoveryGuidance recovery={recovery} workflow={lastJob?.workflow}/>:<p>{lastJob?.userReport||error||'正在检查任务状态…'}</p>}
-      {recovery?.kind==='connection'?<button type="button" disabled={connectionResuming.includes(id)} onClick={()=>void continueFromRecovery(id)}>{connectionResuming.includes(id)?'正在检查连接…':'继续这件事'}</button>:recovery?.kind==='input'?<button type="button" onClick={()=>focusTaskSupplement(id)}>补充所需资料</button>:null}
+      <strong>{lastJob?.dependencyBlocked?'等待关联任务完成':checked?'等待你确认继续':recovery?.kind==='connection'?'连接恢复后可以继续':recovery?.kind==='input'?'需要你补充资料':recovery?.kind==='support'?'这一步遇到内部问题':'任务尚未完成'}</strong>
+      {checked?connectionNextStep(checked):recovery?<TaskRecoveryGuidance recovery={recovery} workflow={lastJob?.workflow}/>:<p>{lastJob?.userReport||error||'正在检查任务状态…'}</p>}
+      {recovery?.kind==='connection'?<><button type="button" onClick={()=>openTaskConnections(id)}>{checked?'查看其他连接':'检查资料连接'}</button><button type="button" disabled={connectionResuming.includes(id)} onClick={()=>void continueFromRecovery(id)}>{connectionResuming.includes(id)?'正在检查连接…':'继续这件事'}</button></>:recovery?.kind==='input'?<button type="button" onClick={()=>focusTaskSupplement(id)}>补充所需资料</button>:null}
       {recovery&&(lastJob?.userReport||error)?<details><summary>查看本次处理记录</summary>{lastJob?.userReport?<p>{lastJob.userReport}</p>:null}{error&&error!==lastJob?.userReport?<p>{error}</p>:null}</details>:null}
       {lastJob?.dependencyBlocked?lastJob.waitingFor?.map(parent=><button type="button" key={parent.taskId} onClick={()=>void selectThing(parent.taskId)}>看看「{parent.title}」</button>):null}
       {recovery&&['retry','resume'].includes(recovery.kind)?<details><summary>查看继续处理的要求</summary><p>{latest}</p></details>:null}
@@ -1370,24 +1412,25 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
 
   async function refresh() {
     const pageRequest = ++historyPageRequest.current;
+    const readKnowledge = async (provider: KnowledgeConnection['provider']) => {
+      const request = Symbol();
+      knowledgeReads.current.set(provider,request);
+      const result = await api<{connection:KnowledgeConnection}>('/api/knowledge/connections/' + provider, {signal:AbortSignal.timeout(12000)}).catch(() => null);
+      if (knowledgeReads.current.get(provider) === request) {
+        updateKnowledgeConnection(result?.connection?.provider === provider ? result.connection : {provider,status:'unknown'});
+      }
+    };
     const keep = <T,>(fallback: T) => (error: Error) => { setError(error.message); return fallback; };
-    const [modelResult, conversationResult, workspaceResult, agentResult, capabilityResult, knowledgeResult, notionResult, yinxiangResult, flowusResult, flomoResult, imaResult] = await Promise.all([
-      api<{ models: Model[]; defaultModelId: string }>("/api/models").catch(keep({ models, defaultModelId })),
+    const [, conversationResult, workspaceResult, agentResult, capabilityResult] = await Promise.all([
+      modelPreference.refresh().catch(keep(undefined)),
       api<{ conversations: Conversation[]; pagination: { page: number; hasMore: boolean } }>(
         `/api/conversations?summary=1&page=1&pageSize=${conversationPageSize}&archived=${showArchived}`
       ).catch(keep(null)),
       api<{ folders: ConversationFolder[] }>("/api/folders").catch(keep({ folders })),
       api<{ agents: Agent[] }>("/api/agents").catch(keep({ agents })),
       api<AppCapabilities>("/api/capabilities").catch(keep(capabilities)),
-      api<{ connection: KnowledgeConnection; configured: boolean }>("/api/knowledge/connections/getnote").catch(keep({ connection: knowledgeConnection, configured: false })),
-      api<{ connection: KnowledgeConnection; configured: boolean }>("/api/knowledge/connections/notion").catch(keep({ connection: notionConnection, configured: false })),
-      api<{ connection: KnowledgeConnection; configured: boolean }>("/api/knowledge/connections/yinxiang").catch(keep({ connection: yinxiangConnection, configured: false })),
-      api<{ connection: KnowledgeConnection; configured: boolean }>("/api/knowledge/connections/flowus").catch(keep({ connection: flowusConnection, configured: false })),
-      api<{ connection: KnowledgeConnection; configured: boolean }>("/api/knowledge/connections/flomo").catch(keep({ connection: flomoConnection, configured: false })),
-      api<{ connection: KnowledgeConnection; configured: boolean }>("/api/knowledge/connections/ima").catch(keep({ connection: imaConnection, configured: false }))
+      ...(['getnote','notion','yinxiang','flowus','flomo','ima'] as const).map(readKnowledge)
     ]);
-    setModels(modelResult.models);
-    setDefaultModelId(modelResult.defaultModelId);
     if (conversationResult && pageRequest === historyPageRequest.current) {
       const selected = historySelection.current;
       setConversations(current => mergeHistoryPage(current, conversationResult.conversations, showArchived,
@@ -1398,17 +1441,6 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
     setFolders(workspaceResult.folders);
     setAgents(agentResult.agents);
     setCapabilities(capabilityResult);
-    setKnowledgeConnection(knowledgeResult.connection);
-    setNotionConnection(notionResult.connection);
-    setYinxiangConnection(yinxiangResult.connection);
-    setFlowusConnection(flowusResult.connection);
-    setFlomoConnection(flomoResult.connection);
-    setImaConnection(imaResult.connection);
-    setDraftModelId((current) => (
-      modelResult.models.some((model) => model.id === current)
-        ? current
-        : modelResult.defaultModelId || modelResult.models[0]?.id || ""
-    ));
   }
 
   async function refreshRuntimeUpdate(manual = false) {
@@ -1644,17 +1676,23 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
     requestAnimationFrame(() => document.getElementById("one-studio-input")?.focus());
   }
 
-  function closeWorkLayer(){
+  function closeWorkLayer(explicit=false){
+    if(preview.enabled&&!industryPageRef.current.open){
+      setIndustryLocation(closeWorkspacePanel(window,industryScopeKey,explicit));
+    }
     setWorkLayer(null);
     knowledgeReturnRef.current={notion:null,provider:null,status:null};
+    setKnowledgeTaskId('');
   }
+  function dismissWorkLayer(){closeWorkLayer(true);}
   function currentOneSurface():OnePageSurface{
     return workLayer&&['features','avatars','account','things','admin','company'].includes(workLayer)?workLayer as OnePageSurface:view;
   }
   function setIndustryLocation(page:IndustryPageLocation){industryPageRef.current=page;setIndustryPage(page);if(page.open)setIndustryVisited(true);}
   function leaveIndustryPage(next:OnePageSurface){
     const leaving=industryPageRef.current.open;
-    setIndustryLocation(exitIndustryPageNavigation(window,industryScopeKey,next));
+    const navigate=preview.enabled&&next!=='chat'?openWorkspacePanel:exitIndustryPageNavigation;
+    setIndustryLocation(navigate(window,industryScopeKey,next));
     return leaving;
   }
   function openIndustryPage(workspace:IndustryWorkspaceId|null){
@@ -1691,6 +1729,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
     setShelvedReminder('');
     setShowArchived(false);setHistoryQuery('');setArchiveFeedback(null);
     if(industryPageRef.current.open)leaveIndustryPage('chat');
+    else if(preview.enabled&&workLayer)closeWorkLayer();
     if(preview.enabled){setWorkLayer('history');setView('chat');setHistoryOpen(false);}
     else setHistoryOpen(value=>!value);
   }
@@ -1754,7 +1793,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
       setTaskReview({ status: 'archived', id: conversation.id, conversation });
       return;
     }
-    if(industryPageRef.current.open)leaveIndustryPage(preview.enabled?'things':'chat');
+    if(preview.enabled||industryPageRef.current.open)leaveIndustryPage(preview.enabled?'things':'chat');
     if (preview.enabled) { setTaskScope('tasks');setSelectedExecutionId(selectedTaskId);void selectThing(conversation.id);setWorkLayer('things');setView('chat');setActivityExpanded(false);setHistoryOpen(false);return; }
     switchDraft(conversation.id);
     acknowledgeConversation(conversation.id);
@@ -1786,6 +1825,8 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
   }
 
   function closeTaskReview() {
+    if (!workLayer && !industryPageRef.current.open && internalTaskId(window.location.href,window.location.href))
+      setIndustryLocation(closeWorkspacePanel(window,industryScopeKey));
     taskLinkRequest.current = null;
     setTaskReview(null);
   }
@@ -1840,7 +1881,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
       setActiveId("");
       setComposeNew(true);
       setDraftAgentId("");
-      setDraftModelId(defaultModelId || models[0]?.id || "");
+      setDraftModelId("");
       setError("");
       setWebSearch(false);
       setView("chat");
@@ -1992,6 +2033,9 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
         if(features.length){const details=await Promise.all(features.map(f=>api<{name:string;usageMultiplier:number;destinations:string[]}>(`/api/features/${encodeURIComponent(f.id)}`)));confirmedExternal=confirm(`使用 ${details.map(f=>`${f.name}（${f.usageMultiplier??.6} 倍）`).join('、')}。\n${details.flatMap(f=>f.destinations).length?'任务所需内容将发送至：'+[...new Set(details.flatMap(f=>f.destinations))].join('、'):'按需使用你已连接的知识来源'}\n各功能按实际用量分别扣除 ONE 额度，再相加。是否继续？`);if(!confirmedExternal)return false;}
         const featureApprovals=features.length||coordinator.state.boundTask?await approveFeaturePrices(api,features.map(f=>f.id),coordinator.state.boundTask||undefined):[];
         if(localExecution&&executionPreparationRef.current?.cancelled)return false;
+        if(restoreContextRef.current.draftModelId!==restoreContext.draftModelId){
+          setError('模型偏好已变化，草稿已保留。请确认后再发送。');return false;
+        }
         if(restoreContextRef.current.topicId!==restoreContext.topicId||restoreContextRef.current.boundTask!==restoreContext.boundTask){
           setError('话题或发送对象已变化，草稿已保留。请确认发送到哪里后再试。');return false;
         }
@@ -2004,6 +2048,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
           if(currentDraftRef.current.content===rawText)setContent('');
           setPendingAttachments(old=>old.filter(file=>!files.some(sent=>sent.id===file.id)));setFeatureForNext(old=>old.filter(feature=>!features.some(sent=>sent.id===feature.id)));
           restoredCoordinatorSubmission.current=null;
+          setDraftModelId(""); // A restored submission only overrides this turn.
         });
         if (localExecution && !executionPreparationRef.current?.cancelled) setAwaitingExecutionOperationId(operationId);
         return true;
@@ -2636,7 +2681,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
         onDraftChange={(id,text)=>setThingDrafts(previous=>({...previous,[id]:text}))}
         onExecuteDraft={thingDestination === 'notion' ? undefined : (id,text,source)=>executeDraft(text,source,id,'task')}
         sendLabel={thingDestination === 'notion' ? '写到 Notion' : thingDestination === 'local' ? '本机执行' : '发送'}
-        destinationPicker={!demo.enabled ? <>{coordinator.details[thingId]?.recovery?.kind!=='review_notion'?<NotionReceiptNotice key={thingId} api={api} taskId={thingId} {...notionRecoveryProps(thingId)} reviewWorkflow={notionWorkflowNeedsReview(coordinator.details[thingId]?.jobs||[])} onRefresh={()=>coordinator.load(thingId,true)} />:null}<DocumentDestinationPicker api={api} value={thingDestination} onChange={destination=>setThingDestinations(old=>({...old,[thingId]:destination}))} localDisabled={!localDevice.canRequestExecution || executionBusy || preparingExecution} localDisabledHint={preparingExecution?'正在准备本机执行，请稍候':executionBusy?'本机任务结束后可保存':!localDevice.canRequestExecution?localDeviceDescription:undefined} onLocalSettings={()=>{setAccountSection('device');openSurface('account');}} onSettings={() => openSurface('knowledge')} /></> : undefined}
+        destinationPicker={!demo.enabled ? <>{coordinator.details[thingId]?.recovery?.kind!=='review_notion'?<NotionReceiptNotice key={thingId} api={api} taskId={thingId} {...notionRecoveryProps(thingId)} reviewWorkflow={notionWorkflowNeedsReview(coordinator.details[thingId]?.jobs||[])} onRefresh={()=>coordinator.load(thingId,true)} />:null}<DocumentDestinationPicker api={api} value={thingDestination} onChange={destination=>setThingDestinations(old=>({...old,[thingId]:destination}))} localDisabled={!localDevice.canRequestExecution || executionBusy || preparingExecution} localDisabledHint={preparingExecution?'正在准备本机执行，请稍候':executionBusy?'本机任务结束后可保存':!localDevice.canRequestExecution?localDeviceDescription:undefined} onLocalSettings={()=>{setAccountSection('device');openSurface('account');}} onSettings={() => openTaskConnections(thingId)} /></> : undefined}
         onSelect={id=>void selectThing(id)} onSend={continueThing}
         onWorkbench={id=>{if(preview.enabled)closeWorkLayer();else void openLinkedTask(id);setResultLampOpen(false);}}
         onRemove={coordinator.enabled?removeCoordinatorTask:undefined}
@@ -2669,7 +2714,9 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
     return <IndustryWorkspaces api={api} user={user} scopeKey={industryScopeKey} currentWorkspace={industryPage.workspace} onOpenWorkspace={openIndustryPage} onBackToDirectory={()=>openIndustryPage(null)} onExitToOne={()=>openSurface('chat')} renderCommerce={(kind,onBack)=><CommerceIndustryTool kind={kind} onBack={onBack}/>}/>;
   }
   function renderAccount() {
-    return (<AccountPage user={user} onLogout={onLogout} profile={profile} onSaveProfile={async patch=>{const result=await saveProfile(patch);if(patch.appearance)setScenePreview(null);return result;}} onOpenGuide={startStory} introductionActive={curiousActive} models={models} defaultModelId={defaultModelId} onModelChange={refresh} onOpenSidebar={openHistory} section={accountSection} setSection={setAccountSection} knowledge={<KnowledgeConnections api={api} inline={preview.enabled} returnOutcome={knowledgeReturnRef.current} onOpenSidebar={() => setHistoryOpen(true)} onConnectionChange={(next) => next.provider === "notion" ? setNotionConnection(next) : next.provider === "yinxiang" ? setYinxiangConnection(next) : next.provider === "flowus" ? setFlowusConnection(next) : next.provider === "flomo" ? setFlomoConnection(next) : next.provider === "ima" ? setImaConnection(next) : setKnowledgeConnection(next)} />} />);
+    return (<AccountPage user={user} onLogout={onLogout} profile={profile} onSaveProfile={async patch=>{const result=await saveProfile(patch);if(patch.appearance)setScenePreview(null);return result;}} onOpenGuide={startStory} introductionActive={curiousActive} modelPreference={<DefaultModelPreference value={modelState} pinnedId={targetConversation?.modelId||draftModelOverride} onSelect={modelPreference.select} onCheck={modelPreference.check}/>} onOpenSidebar={openHistory} section={accountSection} setSection={setAccountSection} knowledge={<KnowledgeConnections api={api} inline={preview.enabled} returnOutcome={knowledgeReturnRef.current} onOpenSidebar={() => setHistoryOpen(true)} onConnectionChange={updateKnowledgeConnection}
+      onReturnTask={knowledgeTaskId ? returnToKnowledgeTask : undefined}
+      onAuthorizeRedirect={knowledgeTaskId ? provider => rememberKnowledgeTask(sessionStorage,historyOwner,provider,knowledgeTaskId) : undefined} />} />);
   }
 
   // Until the authenticated first snapshot arrives, a missing feature flag is
@@ -2678,8 +2725,9 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
   if(startup==='loading'||startup==='retry')return <WorkspaceStartup scene={fluidScene}
     waitingForSnapshot={!demo.enabled&&!coordinator.ready}
     failure={startup==='retry'?coordinator.snapshotFailure:undefined}
+    onLogout={user.role==='admin'?onLogout:undefined}
     onRetry={async()=>{
-      if(coordinator.snapshotFailure==='session')window.dispatchEvent(new Event(SESSION_EVENT));
+      if(coordinator.snapshotFailure==='session'||coordinator.snapshotFailure==='key'&&user.role==='admin')window.dispatchEvent(new Event(SESSION_EVENT));
       else await coordinator.refresh();
     }}/>;
 
@@ -2965,13 +3013,13 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
       {industryVisited?<section className="industry-page-shell" aria-label="行业工作台页面" ref={industryPageShellRef} tabIndex={-1} hidden={!industryPage.open} inert={!industryPage.open} style={!industryPage.open?{display:'none'}:undefined}>{renderIndustryWorkspaces()}</section>:null}
       </div>
       {preview.enabled?<>
-        {visitedLayers.includes('features')||workLayer==='features'?<FluidWorkLayer title="Skills" open={!industryPage.open&&workLayer==='features'} className="fluid-work-layer-features" onClose={closeWorkLayer}>{renderFeatures()}</FluidWorkLayer>:null}
-        {visitedLayers.includes('avatars')||workLayer==='avatars'?<FluidWorkLayer title="分身" open={!industryPage.open&&workLayer==='avatars'} className="fluid-work-layer-avatars" onClose={closeWorkLayer}><SharingPanel api={api} models={models} draftScope={{userId:user.id,workspaceId:user.access?.workspaceId??user.defaultWorkspaceId}}/></FluidWorkLayer>:null}
-        {visitedLayers.includes('account')||workLayer==='account'?<FluidWorkLayer title="设置" open={!industryPage.open&&workLayer==='account'} className="fluid-work-layer-account" onClose={closeWorkLayer}>{renderAccount()}</FluidWorkLayer>:null}
-        {workLayer==='things'?<FluidWorkLayer title="任务与成果" open={!industryPage.open} className="fluid-work-layer-things" onClose={closeWorkLayer}>{renderThings()}</FluidWorkLayer>:null}
-        {workLayer==='history'?<FluidWorkLayer title={showArchived?'已归档记录':'任务记录'} open={!industryPage.open} className="fluid-work-layer-history" onClose={closeWorkLayer}>{renderHistory()}</FluidWorkLayer>:null}
-        {workLayer==='admin'&&user.role==='admin'?<FluidWorkLayer title="管理" open={!industryPage.open} initialMaximized onClose={closeWorkLayer}><AdminPanel actorId={user.id} refreshModels={refresh} onOpenSidebar={openHistory}/></FluidWorkLayer>:null}
-        {workLayer==='company'&&user.access?.role==='company_admin'?<FluidWorkLayer title="公司管理" open={!industryPage.open} initialMaximized onClose={closeWorkLayer}><CompanyPanel api={api}/></FluidWorkLayer>:null}
+        {visitedLayers.includes('features')||workLayer==='features'?<FluidWorkLayer title="Skills" open={!industryPage.open&&workLayer==='features'} className="fluid-work-layer-features" onClose={dismissWorkLayer}>{renderFeatures()}</FluidWorkLayer>:null}
+        {visitedLayers.includes('avatars')||workLayer==='avatars'?<FluidWorkLayer title="分身" open={!industryPage.open&&workLayer==='avatars'} className="fluid-work-layer-avatars" onClose={dismissWorkLayer}><SharingPanel api={api} models={models} draftScope={{userId:user.id,workspaceId:user.access?.workspaceId??user.defaultWorkspaceId}}/></FluidWorkLayer>:null}
+        {visitedLayers.includes('account')||workLayer==='account'?<FluidWorkLayer title="设置" open={!industryPage.open&&workLayer==='account'} className="fluid-work-layer-account" onClose={dismissWorkLayer}>{renderAccount()}</FluidWorkLayer>:null}
+        {workLayer==='things'?<FluidWorkLayer title="任务与成果" open={!industryPage.open} className="fluid-work-layer-things" onClose={dismissWorkLayer}>{renderThings()}</FluidWorkLayer>:null}
+        {workLayer==='history'?<FluidWorkLayer title={showArchived?'已归档记录':'任务记录'} open={!industryPage.open} className="fluid-work-layer-history" onClose={dismissWorkLayer}>{renderHistory()}</FluidWorkLayer>:null}
+        {workLayer==='admin'&&user.role==='admin'?<FluidWorkLayer title="管理" open={!industryPage.open} initialMaximized onClose={dismissWorkLayer}><AdminPanel actorId={user.id} refreshModels={refresh} onOpenSidebar={openHistory}/></FluidWorkLayer>:null}
+        {workLayer==='company'&&user.access?.role==='company_admin'?<FluidWorkLayer title="公司管理" open={!industryPage.open} initialMaximized onClose={dismissWorkLayer}><CompanyPanel api={api}/></FluidWorkLayer>:null}
         {workLayer==='guide'?<FluidWorkLayer title="重新认识 ONE" open={!industryPage.open} className="fluid-work-layer-guide" onClose={dismissStory}>{renderStory()}</FluidWorkLayer>:null}
         {featureRuns.filter(run=>run.status==='pending').map(run=><FeatureRunMonitor key={run.operationId} api={api} operationId={run.operationId} enabled={viewedFeatureOperation!==run.operationId} onStatus={updateFeatureRun} onUnavailable={setFeatureRunIssue}/>) }
       </>:null}
@@ -3279,7 +3327,7 @@ function AgentEditorPage({ agent, agents, models, onCancel, onSaved }: {
   </section>;
 }
 
-function AccountPage({ user, onLogout, profile, onSaveProfile, onOpenGuide, introductionActive, models, defaultModelId, onModelChange, onOpenSidebar, section, setSection, knowledge }: { user: User; onLogout: () => void; profile: AccountProfile; onSaveProfile: (patch: ProfilePatch) => Promise<unknown>; onOpenGuide:(mode?:CuriousLaunchMode)=>Promise<unknown>; introductionActive:boolean; models: Model[]; defaultModelId: string; onModelChange: () => Promise<void>; onOpenSidebar: () => void; section: string; setSection: (section: string) => void; knowledge: React.ReactNode }) {
+function AccountPage({ user, onLogout, profile, onSaveProfile, onOpenGuide, introductionActive, modelPreference, onOpenSidebar, section, setSection, knowledge }: { user: User; onLogout: () => Promise<void>; profile: AccountProfile; onSaveProfile: (patch: ProfilePatch) => Promise<unknown>; onOpenGuide:(mode?:CuriousLaunchMode)=>Promise<unknown>; introductionActive:boolean; modelPreference: React.ReactNode; onOpenSidebar: () => void; section: string; setSection: (section: string) => void; knowledge: React.ReactNode }) {
   const api = useContext(PrivateApiContext);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -3287,18 +3335,9 @@ function AccountPage({ user, onLogout, profile, onSaveProfile, onOpenGuide, intr
   const [notice, setNotice] = useState("");
   const [passwordOpen,setPasswordOpen]=useState(false);
   const [billing, setBilling] = useState<{ balanceMicros: number; reservedMicros?: number; availableMicros?: number; ledger: PowerLedgerEntry[]; orders: RechargeOrder[]; usage: UsageRecord[]; rechargeCnyPerPower: number } | null>(null);
-  const [selectedModelId, setSelectedModelId] = useState(defaultModelId);
 
   async function loadBilling() { setBilling(await api("/api/me/billing")); }
   useEffect(() => { loadBilling().catch((error) => setNotice(error.message)); }, []);
-  useEffect(() => { setSelectedModelId(defaultModelId); }, [defaultModelId]);
-
-  async function chooseModel(modelId: string) {
-    setSelectedModelId(modelId); setNotice("");
-    try { await api("/api/me/model", { method: "PATCH", body: JSON.stringify({ modelId }) }); await onModelChange(); setNotice("默认模型已更新"); }
-    catch (error) { setNotice(error instanceof Error ? error.message : "模型更新失败"); }
-  }
-
 
   async function changePassword(event: FormEvent) {
     event.preventDefault();
@@ -3342,11 +3381,8 @@ function AccountPage({ user, onLogout, profile, onSaveProfile, onOpenGuide, intr
         <ContextSettings key={'context-'+user.id} api={api}/>
         <AttentionSettings key={'attention-'+user.id} api={api} onOpenKnowledge={()=>setSection('knowledge')}/>
         <SavedWelcomeGuides api={api}/>
-        <details className="account-panel account-advanced-settings">
-          <summary>高级设置 · 默认模型</summary>
-          <SearchPicker label="默认模型" value={selectedModelId} onChange={chooseModel} options={models.filter(model => model.kind === "chat").map(model => ({ value: model.id, label: model.name }))} />
-        </details>
-        <section className="account-panel account-span-full settings-security-entry"><div><div className="account-panel-title"><LockKeyhole size={18} /><h3>账号</h3></div><p className="settings-muted">{user.username}</p></div><div className="settings-tabs">{user.role==='admin'?<button type="button" onClick={()=>{setNotice('');setPasswordOpen(true);}}>修改密码</button>:null}<button type="button" onClick={onLogout}><LogOut size={14}/>退出账号</button></div></section>
+        {modelPreference}
+        <section className="account-panel account-span-full settings-security-entry"><div><div className="account-panel-title"><LockKeyhole size={18} /><h3>账号</h3></div><p className="settings-muted">{user.username}</p></div><div className="settings-tabs">{user.role==='admin'?<button type="button" onClick={()=>{setNotice('');setPasswordOpen(true);}}>修改密码</button>:null}<LogoutAction onLogout={()=>{setNotice('');return onLogout();}}/></div></section>
         </div>
         {passwordOpen?<SettingsDialog title="修改密码" onClose={()=>{setPasswordOpen(false);setCurrentPassword('');setNewPassword('');setConfirmPassword('');}}><form className="settings-password-form" onSubmit={changePassword}>
           <label>当前密码<input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></label>
@@ -3919,34 +3955,51 @@ function App() {
   const privateApi = useMemo(() => user ? apiForUser(user.id,user.access?.workspaceId??user.defaultWorkspaceId) : api, [user?.id,user?.access?.workspaceId]);
   const [booting, setBooting] = useState(true);
   const [bootMessage, setBootMessage] = useState("加载中…");
-  const [bootError, setBootError] = useState("");
+  const [loginState, setLoginState] = useState<KeyLoginState>('start');
   const [recoveryLogin, setRecoveryLogin] = useState(false);
   const [updateRecovery, setUpdateRecovery] = useState("");
   const bootGeneration = useRef(0);
+  type Identity = {user: User; access?:ReturnType<typeof identityAccess>};
+  const exchanging = useRef<ReturnType<typeof startKeyLogin<Identity>>|null>(null);
+  const checkLogin = ()=>api<Identity>('/api/me',{cache:'no-store',signal:AbortSignal.timeout(15_000)});
   const currentUser = useRef<User | null>(null);
   currentUser.current = user;
+  const preserveEntry=useRef(false);
+  preserveEntry.current=recoveryLogin||['expired','unavailable','unknown','signed-out'].includes(loginState);
   async function boot(quiet = false) {
+    if(exchanging.current){exchanging.current.verifyOnReturn();return;}
     const generation = ++bootGeneration.current;
-    expectUser(""); if (!quiet) setBooting(true); setBootError(""); setUser(null);
+    expectUser(""); if (!quiet) setBooting(true); setUser(null);
     const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ""));
     const loginCode = fragment.get("one-key");
     if (loginCode) window.history.replaceState({}, "", `${window.location.pathname}${window.location.search}`);
     try {
       setBootMessage(loginCode ? "正在验证 ONE Key…" : "正在连接…");
-      const result = loginCode ? await api<{ user: User; access?: ReturnType<typeof identityAccess> }>("/api/auth/one-key/redeem", { method: "POST", body: JSON.stringify({ loginCode }) }) : await api<{ user: User; access?: ReturnType<typeof identityAccess> }>("/api/me");
+      if(loginCode)exchanging.current=startKeyLogin(async()=>{
+        const identity=await api<Identity>('/api/auth/one-key/redeem',{
+          method:'POST',body:JSON.stringify({loginCode}),signal:AbortSignal.timeout(25_000)
+        });
+        // The cookie is already shared even if a follow-up identity read fails.
+        if(identity?.user?.id)announceSessionChange();
+        return identity;
+      },checkLogin);
+      const result=await (exchanging.current?.result??checkLogin());
       if (generation !== bootGeneration.current) return;
-      expectUser(result.user.id,result.access?.workspaceId??result.user.defaultWorkspaceId); setUser({...result.user,access:result.access}); setRecoveryLogin(false); setUpdateRecovery("");
-      if (loginCode) announceSessionChange();
+      expectUser(result.user.id,result.access?.workspaceId??result.user.defaultWorkspaceId); setUser({...result.user,access:result.access}); setRecoveryLogin(false); setUpdateRecovery("");setLoginState('start');
     } catch (error) {
       if (generation !== bootGeneration.current) return;
-      setBootError(error instanceof ApiError && error.status === 401 ? "请插入 ONE Key。首次使用请从 U 盘打开 ONE。" : error instanceof Error ? error.message : "暂时连不上 ONE，请检查网络后重试。");
+      setLoginState(previous=>keyLoginFailure(error,Boolean(loginCode),previous));
+      if(!(error instanceof ApiError&&error.status===428)){setUpdateRecovery('');return;}
       try {
         const runtime = await api<RuntimeUpdateStatus>("/api/runtime/update", { signal: AbortSignal.timeout(10_000) });
         if (generation === bootGeneration.current) setUpdateRecovery(runtimeRecoveryMessage(runtime));
       } catch {
         if (generation === bootGeneration.current) setUpdateRecovery("");
       }
-    } finally { if (generation === bootGeneration.current) setBooting(false); }
+    } finally {
+      if(loginCode)exchanging.current=null;
+      if (generation === bootGeneration.current) setBooting(false);
+    }
   }
   useEffect(() => {
     void boot();
@@ -3954,9 +4007,17 @@ function App() {
     const storage = (event: StorageEvent) => { if (event.key === SESSION_STORAGE_KEY) changed(); };
     const checkIdentity = () => {
       if (document.visibilityState !== "visible") return;
-      if (!currentUser.current) { void boot(); return; }
-      void api<{ user: User; access?: ReturnType<typeof identityAccess> }>("/api/me").then(result => { if (result.user.id !== currentUser.current?.id || JSON.stringify(result.access)!==JSON.stringify(currentUser.current?.access)) void boot(); }).catch(error => {
-        if (error instanceof ApiError && error.status === 401) void boot();
+      if (!currentUser.current) {
+        // A rejected link must not silently reopen an unrelated cookie on focus.
+        // An explicit check or a fresh login announcement still takes priority.
+        if(!preserveEntry.current||exchanging.current)void boot(true);
+        return;
+      }
+      const generation=bootGeneration.current;
+      void checkLogin().then(result => {
+        if (generation===bootGeneration.current&&(result.user.id !== currentUser.current?.id || JSON.stringify(result.access)!==JSON.stringify(currentUser.current?.access))) void boot();
+      }).catch(error => {
+        if (generation===bootGeneration.current&&error instanceof ApiError && error.status === 401) void boot();
       });
     };
     window.addEventListener(SESSION_EVENT, changed);
@@ -3973,13 +4034,19 @@ function App() {
   }, [user, updateRecovery, recoveryLogin]);
 
   if (booting) return <div className="boot">{bootMessage}</div>;
-  if (!user) return recoveryLogin ? <><Login onDone={next => { expectUser(next.id,next.defaultWorkspaceId); setUser(next); announceSessionChange(); }} /><button className="one-login-back" onClick={() => setRecoveryLogin(false)}>返回 ONE Key 登录</button></> : <main className="one-key-welcome"><OneEye size="hero" /><h1>{updateRecovery ? "重新打开 ONE，完成更新" : "插入 ONE Key"}</h1><p role="status">{updateRecovery || bootError}</p><button className="primary" onClick={() => void boot()}>{updateRecovery ? "我已重新打开，检查连接" : "重新连接"}</button><details><summary>连接帮助</summary><p>{updateRecovery ? "网页不能替你启动本机程序。打开 U 盘，双击 ONE；如果出现系统权限提示，请按提示处理。若确实拔出了 Key，请插回同一枚。" : "检查 ONE Key、网络和启动器版本。Key 已挂失请联系管理员。"}</p><button className="secondary" onClick={() => setRecoveryLogin(true)}>超管登录</button></details></main>;
+  if (!user) return recoveryLogin
+    ? <Login onDone={next => { bootGeneration.current++;expectUser(next.id,next.defaultWorkspaceId);setUser(next);setRecoveryLogin(false);setUpdateRecovery('');setLoginState('start');announceSessionChange(); }} onBack={()=>setRecoveryLogin(false)}/>
+    : <KeyLogin state={loginState} update={updateRecovery} onCheck={()=>void boot()} onAdmin={()=>setRecoveryLogin(true)}/>;
   return (
     <PrivateApiContext.Provider value={privateApi}><ChatApp
       key={`${user.id}:${user.access?.workspaceId??user.defaultWorkspaceId}:${user.access?.role??user.role}`}
       user={user}
-      onLogout={() => {
-        void privateApi("/api/auth/logout", { method: "POST" }).then(() => { expectUser(""); setUser(null); setBootError("已退出。插入 Key 后可以重新打开 ONE。"); announceSessionChange(); }).catch(error => setBootError(error.message));
+      onLogout={async() => {
+        const generation=bootGeneration.current;
+        await confirmLogout(privateApi);
+        if(generation!==bootGeneration.current)return;
+        bootGeneration.current++;
+        expectUser(""); setUser(null); setUpdateRecovery(''); setRecoveryLogin(false);setLoginState('signed-out');announceSessionChange();
       }}
     /></PrivateApiContext.Provider>
   );

@@ -482,7 +482,11 @@ func connectLauncher(base: String, credentialUrl: URL, deviceId: String) async t
     try Task.checkCancellation()
     guard ProcessInfo.processInfo.systemUptime <= deadline else { throw LauncherConnectionError.timeout }
     connected = true; return result
-    } catch { connectionDiagnostic(.handshakeFailed); throw error }
+    } catch {
+        connectionDiagnostic(.handshakeFailed)
+        // Capture this attempt before defer cancels its uninstalled socket.
+        throw LauncherCloseReason.handshakeFailure(error, closeCode: task.closeCode.rawValue)
+    }
 }
 
 func compareVersions(_ left: String, _ right: String) throws -> Int {
@@ -2032,6 +2036,7 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
     private func runSession(generation: UUID) async {
         var failures = 0
         while !stopping, generation == sessionGeneration {
+        var connectedThisAttempt: URLSessionWebSocketTask?
         do {
             let wantedDeviceId = credential?.deviceId ?? expectedDeviceId
             if keyCredentialIdentity == nil, let wantedDeviceId,
@@ -2076,6 +2081,7 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
             base = foundBase
             let connection = try await connectLauncher(base: foundBase, credentialUrl: foundUrl, deviceId: foundCredential.deviceId)
             let connectedSocket = connection.task
+            connectedThisAttempt = connectedSocket
             guard generation == sessionGeneration, !stopping else {
                 connectedSocket.cancel(with: .goingAway, reason: nil)
                 return
@@ -2153,7 +2159,7 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
             return
         } catch {
             if stopping || generation != sessionGeneration { return }
-            let closeCode = socket?.closeCode.rawValue ?? 0
+            let closeReason = LauncherCloseReason.resolve(error: error, connectedCode: connectedThisAttempt?.closeCode.rawValue)
             clearTransport(generation: generation)
             if credentialAccessBlocked {
                 socket?.cancel(with: .goingAway, reason: nil)
@@ -2168,7 +2174,7 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
             socket?.cancel(with: .goingAway, reason: nil)
             removalTask?.cancel()
             ready = false
-            if closeCode == 4009 {
+            if closeReason == .superseded {
                 // A newer resident already owns this computer. Exit fully so
                 // the stale process cannot keep the local singleton lock.
                 stopping = true
@@ -2176,12 +2182,8 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
                 NSApplication.shared.terminate(nil)
                 return
             }
-            if closeCode == 4003 {
-                if !stopping { showFailure(LauncherError.message("ONE Key 已挂失或凭证无效")) }
-                return
-            }
-            if closeCode == 4006 {
-                if !stopping { showFailure(LauncherError.message("请更新 U 盘中的 ONE 启动器")) }
+            if let guidance = closeReason?.guidance {
+                if !stopping { showFailure(LauncherError.message(guidance)) }
                 return
             }
             if residentMode, !stopping {

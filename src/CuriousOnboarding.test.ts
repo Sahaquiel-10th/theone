@@ -88,3 +88,20 @@ test('the eight approved voices have distinct local examples at all three streng
   const metadata=readFileSync(new URL('./companionPersonas.ts',import.meta.url),'utf8');
   assert.match(metadata,/import type .*server\/oneCompanion/);assert.doesNotMatch(metadata,/import\s*\{[^}]+\}\s*from ['"]\.\.\/server/);
 });
+
+test('preset choices, a scoped usage breakdown and explicit metered retry stay available together',()=>{
+  const v=fixture();v.notice='未生成个性化追问，先用预设选项。';v.session!.current!.preset='fallback';
+  v.session!.questionUsage=[{stage:'context',at:'2026-11-04T00:00:00Z',status:'settled',chargedMicros:1},
+    {stage:'context',at:'2026-11-04T00:01:00Z',status:'unconfirmed',retry:true}];
+  const html=render(v);
+  assert.match(html,/未生成个性化追问，先用预设选项.*可以直接选/);
+  assert.match(html,/重试个性化追问.*重试按实际用量计费/);
+  assert.match(html,/手上材料太散/);assert.match(html,/先做别的/);
+  assert.match(html,/已核对 0.000001 电力，另有 1 次待确认/);assert.match(html,/刷新用量/);
+  v.session!.questionUsage=[{stage:'context',at:'2026-11-04T00:00:00Z',status:'unconfirmed'}];
+  const unknown=render(v);assert.match(unknown,/追问明细 · 用量待确认/);assert.doesNotMatch(unknown,/未扣电力|已用 0 电力/);
+  delete v.session!.current!.preset;delete v.notice;
+  assert.doesNotMatch(render(v),/重试个性化追问/);
+  v.session!.status='completed';delete v.session!.current;
+  assert.match(render(v),/刷新用量/);
+});

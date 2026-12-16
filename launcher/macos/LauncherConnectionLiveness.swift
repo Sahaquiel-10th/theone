@@ -2,6 +2,31 @@ import Foundation
 
 enum LauncherConnectionError: Error { case timeout, staleSession, monitorEnded }
 
+// During initial authentication the socket still belongs to connectLauncher.
+// Carry only the reviewed close code across that boundary, never server text.
+enum LauncherCloseReason: Int, Error {
+    case keyUnavailable = 4003
+    case updateRequired = 4006
+    case superseded = 4009
+
+    static func handshakeFailure(_ error: Error, closeCode: Int) -> Error {
+        if let reason = Self(rawValue: closeCode) { return reason }
+        return error
+    }
+
+    static func resolve(error: Error, connectedCode: Int?) -> Self? {
+        (error as? Self) ?? connectedCode.flatMap(Self.init(rawValue:))
+    }
+
+    var guidance: String? {
+        switch self {
+        case .keyUnavailable: return "这枚 ONE Key 已挂失或凭证无效。请联系管理员核对这枚 Key，确认可用后再从 U 盘双击 ONE。"
+        case .updateRequired: return "请联系管理员更新 U 盘中的 ONE 启动器，完成后再双击 ONE。"
+        case .superseded: return nil
+        }
+    }
+}
+
 // Transport freshness is not a ONE Key proof. This state grants no authority;
 // the server still requires its original, fresh signed request challenge.
 final class LauncherConnectionLiveness: @unchecked Sendable {

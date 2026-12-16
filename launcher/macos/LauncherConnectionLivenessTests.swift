@@ -37,6 +37,30 @@ private final class MockURLRecorder: @unchecked Sendable {
         precondition(began.duration(to: ContinuousClock.now) < .seconds(1), "\(label) waited for a non-cooperative callback")
     }
 
+    static func testColdStartCloseReason() {
+        let network = URLError(.networkConnectionLost)
+        // No connected socket exists yet. Simulate the handshake failing and
+        // the local task being cancelled before the outer loop handles it.
+        var close = 4003
+        let captured = LauncherCloseReason.handshakeFailure(network, closeCode: close)
+        close = 1001
+        let unavailable = LauncherCloseReason.resolve(error: captured, connectedCode: nil)
+        precondition(unavailable == .keyUnavailable)
+        precondition(unavailable?.guidance?.contains("已挂失或凭证无效") == true)
+        precondition(unavailable?.guidance?.contains("联系管理员") == true)
+        precondition(LauncherCloseReason.resolve(error: captured, connectedCode: close) == unavailable)
+        for code in [0, 1001, 1006, 4500] {
+            let transient = LauncherCloseReason.handshakeFailure(network, closeCode: code)
+            precondition((transient as? URLError)?.code == .networkConnectionLost)
+            precondition(LauncherCloseReason.resolve(error: transient, connectedCode: nil) == nil)
+        }
+        let update = LauncherCloseReason.handshakeFailure(network, closeCode: 4006)
+        precondition(LauncherCloseReason.resolve(error: update, connectedCode: nil) == .updateRequired)
+        precondition(LauncherCloseReason.resolve(error: network, connectedCode: 4003) == unavailable)
+        precondition(LauncherCloseReason.resolve(error: network, connectedCode: 4009) == .superseded)
+        precondition(LauncherCloseReason.handshakeFailure(CancellationError(), closeCode: 0) is CancellationError)
+    }
+
     static func testSessionEvidence() {
         let session = UUID(), other = UUID()
         let live = LauncherConnectionLiveness(sessionID: session, now: 100)
@@ -226,6 +250,7 @@ private final class MockURLRecorder: @unchecked Sendable {
     static func main() async throws {
         alarm(12)
         defer { alarm(0) }
+        testColdStartCloseReason()
         testSessionEvidence()
         testIdlePongEvidence()
         try await testTimeoutAndLateCallback()
@@ -237,6 +262,6 @@ private final class MockURLRecorder: @unchecked Sendable {
         try await testWrongSessionWaiter()
         try await testCancelledWaiterDoesNotInvalidateSession()
         try await testSlowLoginBoundary()
-        print("Mac launcher connection helper tests passed (11 cases: session binding, idle pong, timeout, late callback, monitor, cancellation, invalidation waiters, mock login gate)")
+        print("Mac launcher connection helper tests passed (12 cases including cold-start close reasons)")
     }
 }

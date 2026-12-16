@@ -175,3 +175,93 @@ test('resume appends the repeated current question as a new timestamped event, a
   assert.equal(resumed.session!.messages.length,count+1);assert.equal(latest.content,previous.content);assert.equal(latest.content,resumed.session!.current!.text);assert.notEqual(latest.id,previous.id);assert.ok(Date.parse(latest.createdAt!)>=before&&Date.parse(latest.createdAt!)<=after);assert.equal(f.stats().calls,0);
   const duplicate=await updateCuriousOnboarding(f.store,scope,input,f.deps);assert.equal(duplicate.session!.messages.length,count+1);assert.deepEqual(duplicate.session!.messages.at(-1),latest);assert.equal(f.db.modelUsageRecords.length,0);assert.equal(f.db.messages.length,0);
 });
+
+test('preset can be answered directly and a confirmed new attempt retries only that question once',async()=>{
+  const f=fixture(),start=await f.toActivity(),generate=f.deps.generate!;
+  f.deps.generate=async()=>({content:'',toolCalls:[],usage:{source:'provider',inputTokens:20,outputTokens:30,totalTokens:50}});
+  const preset=await f.act(start,'answer',{optionId:'writing'});
+  assert.equal(preset.session?.current?.preset,'fallback');
+  assert.match(preset.notice!,/个性化.*预设/);
+  assert.deepEqual(curiousOnboardingView(f.db,scope,false),preset,'a refresh preserves the prompt and cost without another call');
+  const first=preset.session!.questionUsage![0];
+  assert.equal(first.status,'settled');assert.equal(first.chargedMicros,50);
+  assert.equal(f.db.powerLedger[0].amountMicros,-first.chargedMicros);
+  const request={action:'retry_question',requestId:'explicit_retry_001',sessionId:preset.session!.id,revision:preset.session!.revision} as const;
+  await assert.rejects(updateCuriousOnboarding(f.store,scope,{...request,text:'change my preferences'},f.deps),{code:'CURIOUS_STALE'});
+  await assert.rejects(updateCuriousOnboarding(f.store,{userId:'b',workspaceId:'wa'},request,f.deps),/无权访问/);
+  await assert.rejects(updateCuriousOnboarding(f.store,{userId:'b',workspaceId:'wb'},request,f.deps),{code:'CURIOUS_STALE'});
+  f.deps.generate=generate;f.hold();
+  const run=updateCuriousOnboarding(f.store,scope,request,f.deps);
+  for(let i=0;i<100&&!f.stats().calls;i++)await new Promise(resolve=>setTimeout(resolve,3));
+  const inProgress=await updateCuriousOnboarding(f.store,scope,request,f.deps);
+  assert.equal(inProgress.busy,true);assert.equal(inProgress.session!.questionUsage!.at(-1)?.status,'unconfirmed');
+  await assert.rejects(f.act(preset,'answer',{optionId:'reply_0'}),{code:'CURIOUS_STALE'});
+  f.release();const regenerated=await run;
+  assert.equal(regenerated.session!.current!.preset,undefined);assert.equal(regenerated.notice,undefined);
+  assert.match(regenerated.session!.current!.text,/更像哪一种日常/);
+  assert.equal(regenerated.session!.stage,'context');assert.deepEqual(regenerated.session!.facts,preset.session!.facts);
+  assert.deepEqual(regenerated.session!.messages.filter(m=>m.role==='user'),preset.session!.messages.filter(m=>m.role==='user'));
+  assert.deepEqual(regenerated.session!.questionUsage!.map(u=>[u.stage,u.retry,u.status]),[['context',undefined,'settled'],['context',true,'settled']]);
+  assert.deepEqual(await updateCuriousOnboarding(f.store,scope,request,f.deps),regenerated);
+  await assert.rejects(f.act(regenerated,'retry_question'),{code:'CURIOUS_STALE'});
+  assert.equal(f.db.powerLedger.length,2);assert.equal(f.stats().calls,1);
+  const g=fixture();g.fail();const fallback=await g.act(await g.toActivity(),'answer',{optionId:'writing'});
+  const resend=await g.act(fallback,'retry_question');
+  assert.equal(resend.session!.current!.preset,'retry_failed');assert.match(resend.notice!,/重试仍/);
+  assert.deepEqual(resend.session!.messages,fallback.session!.messages,'the same preset is not inserted twice');
+  const next=await g.act(resend,'answer',{optionId:'reply_0'});
+  assert.equal(next.session!.stage,'habit');assert.deepEqual(next.session!.facts.context,['手上有材料，常要重新整理']);
+  assert.equal(next.session!.questionUsage!.at(-1)!.stage,'habit');
+  assert.equal(next.session!.questionUsage!.every(u=>u.status==='not_charged'),true);assert.equal(g.db.powerLedger.length,0);
+  const knowledge=await g.act(next,'answer',{text:'先看例子'});
+  assert.equal(knowledge.session!.stage,'knowledge');assert.equal(knowledge.session!.current?.preset,undefined);
+  assert.equal(g.stats().calls,3,'answering the second preset does not trigger a retry');
+});
+
+test('curious usage requires matching owner, exact receipt and settled amount; missing or unsettled is never zero',async()=>{
+  const f=fixture(),first=await f.act(await f.toActivity(),'answer',{optionId:'writing'});
+  const read=()=>curiousOnboardingView(f.db,scope,false).session!.questionUsage![0];
+  assert.equal(read().status,'settled');
+  const ledger=f.db.powerLedger[0],record=f.db.modelUsageRecords[0];
+  const assertUnconfirmed=()=>{const item=read();assert.equal(item.status,'unconfirmed');assert.equal('chargedMicros'in item,false);};
+  for(const change of [{workspaceId:'wb'},{actorUserId:'b'},{usageRecordId:'foreign'},{amountMicros:-1}]){
+    f.db.powerLedger[0]={...ledger,...change};assertUnconfirmed();
+  }
+  f.db.powerLedger[0]=ledger;
+  for(const change of [{workspaceId:'wb'},{userId:'b'},{activity:'other'},{requestId:'wrong'},{status:'needs_review' as const},{status:'pending' as const},{chargedMicros:undefined}]){
+    f.db.modelUsageRecords[0]={...record,...change};assertUnconfirmed();
+  }
+  f.db.modelUsageRecords[0]=record;
+  f.db.modelUsageRecords.push({...record,id:'ambiguous'});assertUnconfirmed();f.db.modelUsageRecords.pop();
+  assert.deepEqual(curiousOnboardingView(f.db,{userId:'b',workspaceId:'wb'},false).session,undefined);
+  const receipts=f.db.users[0].profile!.onboarding.curious!.receipts;
+  for(let i=0;i<100;i++)receipts.push({id:'control_'+i,state:'done',hash:'hash',at:record.createdAt});
+  const paused=await f.act(first,'pause');
+  assert.deepEqual(paused.session!.questionUsage,first.session!.questionUsage,'later controls cannot evict the earlier charge');
+  const archive=await f.act(paused,'restart');
+  assert.equal(archive.session!.questionUsage,undefined);assert.deepEqual(archive.history![0].questionUsage,first.session!.questionUsage);
+  assert.doesNotMatch(JSON.stringify(archive),/PRIVATE_KEY|costMicros|reservedMicros|requestId|receipts|powerLedger|modelNameSnapshot/);
+  const g=fixture();g.deps.generate=async()=>({content:'',toolCalls:[]});
+  const unknown=await g.act(await g.toActivity(),'answer',{optionId:'planning'});
+  assert.equal(unknown.session!.questionUsage![0].status,'unconfirmed');
+  assert.equal(g.db.modelUsageRecords[0].status,'needs_review');
+  const h=fixture(),start=await h.toActivity();h.db.models[0].enabled=false;
+  const missing=await h.act(start,'answer',{optionId:'daily'});
+  assert.equal(missing.session!.questionUsage![0].status,'unconfirmed');assert.equal(h.db.modelUsageRecords.length,0);
+});
+
+test('pre-existing exact presets are recoverable and a late retry cannot replace a resumed question',async()=>{
+  const f=fixture();f.fail();const old=await f.act(await f.toActivity(),'answer',{optionId:'learning'});
+  const stored=f.db.users[0].profile!.onboarding.curious!;
+  delete stored.current!.preset;delete stored.receipts.at(-1)!.followUp;
+  const legacy=curiousOnboardingView(f.db,scope,false);
+  assert.equal(legacy.session!.current!.preset,'legacy');assert.equal(stored.current!.preset,undefined);
+  assert.equal(legacy.session!.questionUsage![0].status,'not_charged');
+  f.hold();const retry=f.act(old,'retry_question');
+  for(let i=0;i<100&&f.stats().calls!==2;i++)await new Promise(resolve=>setTimeout(resolve,3));
+  const resumed=await f.act(curiousOnboardingView(f.db,scope,false),'resume');
+  assert.equal(resumed.session!.current?.preset,'resumed');assert.match(resumed.notice!,/没有重新生成/);
+  f.release();const late=await retry;
+  assert.equal(late.session!.current?.id,resumed.session!.current?.id);
+  assert.equal(late.session!.revision,resumed.session!.revision);assert.equal(f.stats().calls,2);
+});

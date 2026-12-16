@@ -121,7 +121,7 @@ function historyFixture(api: (url: string, options: RequestInit) => Promise<unkn
     setArchiveFeedback: (feedback: typeof state.feedback) => { state.feedback = feedback; },
     setTaskReview: (review: typeof state.review) => { state.review = review; },
     setConversations: (update: (rows: RecordRow[]) => RecordRow[]) => { state.rows = update(state.rows); },
-    selectThing: (id: string) => { state.selected = id; }, setThingId: (update: (id: string) => string) => { state.selected = update(state.selected); },
+    workLayer:'history', leaveIndustryPage() {}, selectThing: (id: string) => { state.selected = id; }, setThingId: (update: (id: string) => string) => { state.selected = update(state.selected); },
     setWorkLayer: (layer: string) => { state.layer = layer; }, setTaskScope() {}, setSelectedExecutionId() {}, setView() {}, setActivityExpanded() {}, setHistoryOpen() {},
     coordinator: { enabled: true, state: { boundTask: 'unrelated' }, async refresh() {} },
   };

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { Store } from "../db.js";
 import type { Database } from "../types.js";
-import { AuthorizationSessionError, AuthorizationSessions } from "./authorizationSessions.js";
+import { AuthorizationSessionError, AuthorizationSessions, getNoteAuthorizationView, getNoteExpiredMessage } from "./authorizationSessions.js";
 
 function fixture() {
   const db = { knowledgeConnections: [] } as unknown as Database;
@@ -75,4 +75,42 @@ test("an expired device authorization is removed and cannot be polled again", as
     (error: unknown) => error instanceof AuthorizationSessionError && error.code === "EXPIRED"
   );
   assert.equal(f.db.knowledgeConnections[0].authorizationSession, undefined);
+});
+
+
+test("an expired GetNote flow stays expired after a restart, and a fresh flow atomically replaces it", async () => {
+  const f = fixture();
+  const scope = { workspaceId: "wa", userId: "owner", connectorId: "getnote" as const };
+  const params = { ...scope, protocol: "device_authorization" as const, payload: { clientId: "client-a", code: "secret-device" } };
+  const first = await f.sessions.create({ ...params, expiresAt: Date.now() - 1000 });
+  const row = f.db.knowledgeConnections[0];
+  const expired = { status: "error", authorizationExpired: true, lastError: getNoteExpiredMessage };
+  assert.deepEqual(getNoteAuthorizationView(row), expired, "closing the polling tab does not leave a pending label");
+  assert.deepEqual(getNoteAuthorizationView({ ...row, authorizationSession: undefined }), expired, "legacy orphan");
+  await assert.rejects(f.sessions.poll({ ...scope, id: first.id, userId: "other", minimumDelayMs: 1 }), { code: "NOT_FOUND" });
+  assert.equal(row.authorizationSession?.id, first.id);
+  await assert.rejects(f.sessions.poll({ ...scope, id: first.id, minimumDelayMs: 1 }), { code: "EXPIRED" });
+  assert.equal(row.status, "error");assert.equal(row.lastError, getNoteExpiredMessage);
+  assert.equal(row.authorizationSession, undefined);
+  assert.deepEqual(getNoteAuthorizationView(structuredClone(row)), expired);
+  const restarted = new AuthorizationSessions(f.store), expiresAt = Date.now() + 60_000;
+  const second = await restarted.create({ ...params, expiresAt });
+  assert.equal(row.status, "pending");assert.equal(row.lastError, undefined);
+  assert.deepEqual(getNoteAuthorizationView(row), { authorizationExpiresAt: new Date(expiresAt).toISOString() });
+  await assert.rejects(restarted.poll({ ...scope, id: first.id, minimumDelayMs: 1 }), { code: "NOT_FOUND" });
+  assert.equal((await restarted.poll({ ...scope, id: second.id, minimumDelayMs: 1 })).session.id, second.id);
+  assert.deepEqual(getNoteAuthorizationView({ ...row, provider: "notion" }), {});
+  assert.deepEqual(getNoteAuthorizationView({ ...row, status: "connected", credentialExpiresAt: new Date(0).toISOString() }), expired);
+  assert.deepEqual(getNoteAuthorizationView({ ...row, status: "connected", credentialExpiresAt: "invalid-expiry" }), expired);
+  assert.deepEqual(getNoteAuthorizationView({ ...row, status: "connected", credentialExpiresAt: new Date(expiresAt).toISOString() }), {});
+});
+
+test("cleanup never changes another workspace's flow and never exposes its payload", async () => {
+  const f = fixture(), params = { userId: "u", workspaceId: "wa", connectorId: "getnote" as const, protocol: "device_authorization" as const,
+    payload: { clientId: "client", code: "secret-device" }, expiresAt: Date.now() - 1000 };
+  await f.sessions.create(params);
+  const other = structuredClone(f.db.knowledgeConnections[0]);
+  await f.sessions.create({...params, workspaceId: "wb", expiresAt: Date.now()+30_000});
+  assert.deepEqual(f.db.knowledgeConnections[0], other);
+  assert.doesNotMatch(JSON.stringify(getNoteAuthorizationView(other)), /secret-device|payload|session|client|wa|encrypted/i);
 });

@@ -10,21 +10,22 @@ import { welcomeGuideFacts } from './welcomeGuide.js';
 import { resolveAiTask } from './aiTaskConfig.js';
 import { callModelWithTools, type ModelToolMessage, type ToolChatResult } from './modelGateway.js';
 import { runBilledModel } from './modelBilling.js';
+import { curiousActivity, curiousUsageReader, type CuriousUsage } from './curiousUsage.js';
 import { uid } from './security.js';
 
 export type CuriousStage = 'name' | 'style' | 'activity' | 'context' | 'habit' | 'knowledge';
 export type CuriousOption = { id:string; label:string; reply?:string; action?:'connect'|'finish'|'change_style'|'choose_style'; personaId?:string };
-export type CuriousQuestion = { id:string; text:string; options:CuriousOption[]; allowText?:boolean };
+export type CuriousQuestion = { preset?:'fallback'|'resumed'|'retry_failed'|'legacy'; id:string; text:string; options:CuriousOption[]; allowText?:boolean };
 export type CuriousMessage = { id:string; role:'assistant'|'user'; content:string; createdAt?:string };
 export type CuriousFacts = { name?:string; activity?:{id:string;label:string}; context:string[]; habits:string[]; knowledge?:{choice:'connected'|'later';platforms:string[]} };
-type RequestReceipt = { id:string; hash:string; state:'pending'|'done'; at:string };
+type RequestReceipt = { followUp?:'context'|'habit'; retry?:boolean; id:string; hash:string; state:'pending'|'done'; at:string };
 /** Private account state. General profile projections must remove this record. */
 export type CuriousSession = { id:string; revision:number; status:'active'|'paused'|'completed'; stage:CuriousStage; current?:CuriousQuestion; messages:CuriousMessage[]; facts:CuriousFacts; startedAt:string; completedAt?:string; receipts:RequestReceipt[]; guideOperationId?:string; history?:CuriousSessionArchive[] };
 export type CuriousSessionArchive = Omit<CuriousSession,'history'>;
-export type CuriousSessionView = Omit<CuriousSession,'receipts'|'history'>;
-export type CuriousHistoryView = Pick<CuriousSession,'id'|'status'|'startedAt'|'completedAt'> & {messages:CuriousMessage[]};
+export type CuriousSessionView = Omit<CuriousSession,'receipts'|'history'> & {questionUsage?:CuriousUsage[]};
+export type CuriousHistoryView = Pick<CuriousSession,'id'|'status'|'startedAt'|'completedAt'> & {messages:CuriousMessage[];questionUsage?:CuriousUsage[]};
 export type CuriousOnboardingView = { profile:AccountProfile; session?:CuriousSessionView; history?:CuriousHistoryView[]; context:WelcomeContext; handbookOffer:OnboardingHandbookOffer; welcomeDelivery?:WelcomeDelivery; notice?:string; busy?:boolean; billingNotice:string };
-export type CuriousOnboardingInput = { action:'begin'|'restart'|'answer'|'pause'|'resume'|'finish'; requestId:string; sessionId?:string; revision?:number; optionId?:string; text?:string; personaId?:string; connectionId?:string };
+export type CuriousOnboardingInput = { action:'begin'|'restart'|'answer'|'retry_question'|'pause'|'resume'|'finish'; requestId:string; sessionId?:string; revision?:number; optionId?:string; text?:string; personaId?:string; connectionId?:string };
 type DraftQuestion = { understanding:string; question:string; options:{label:string;reply:string}[] };
 export type CuriousDependencies = { storageAvailable:boolean; verifyKey:()=>Promise<void>; generate?:(input:{model:ModelConfig;messages:ModelToolMessage[];requestId:string;tools:typeof curiousQuestionTool[]})=>Promise<ToolChatResult> };
 export const curiousSessionActive = (session?:CuriousSession) => session?.status === 'active';
@@ -59,9 +60,19 @@ function question(stage:CuriousStage,db:Database,scope:AccountScope):CuriousQues
   }
   return fallbackQuestion(stage,s?.facts??{context:[],habits:[]});
 }
-function fallbackQuestion(stage:CuriousStage,f:CuriousFacts):CuriousQuestion {
+function fallbackQuestion(stage:CuriousStage,f:CuriousFacts,preset:CuriousQuestion['preset']='resumed',id=uid('cq')):CuriousQuestion {
   const label=f.activity?.label??'日常这些事',last=f.context.at(-1);
-  return {id:uid('cq'),text:stage==='context'?`你提到「${label}」。平时更像下面哪种情况？`:`「${last??label}」我记下了。先把材料、要解决的问题和要交给谁分开，通常就更好整理。你更习惯怎么往下走？`,options:(stage==='context'?['手上有材料，常要重新整理','先有个想法，再慢慢理清','经常需要给别人讲明白','几件事交替着做']:['先给我一个简短框架','边聊边改，不用一次问全','给我几个方向，我来选','先看一个小例子再决定']).map((reply,i)=>({id:`reply_${i}`,label:reply,reply})),allowText:true};
+  return {id,preset,text:stage==='context'?`你提到「${label}」。平时更像下面哪种情况？`:`「${last??label}」我记下了。先把材料、要解决的问题和要交给谁分开，通常就更好整理。你更习惯怎么往下走？`,options:(stage==='context'?['手上有材料，常要重新整理','先有个想法，再慢慢理清','经常需要给别人讲明白','几件事交替着做']:['先给我一个简短框架','边聊边改，不用一次问全','给我几个方向，我来选','先看一个小例子再决定']).map((reply,i)=>({id:`reply_${i}`,label:reply,reply})),allowText:true};
+}
+function currentPreset(session:CuriousSession){
+  const current=session.current;
+  if(!current || !['context','habit'].includes(session.stage))return;
+  if(current.preset)return current.preset;
+  // A user may return to a preset saved before the source tag was added.
+  // Recognize only the exact server-owned question and complete option list.
+  const preset=fallbackQuestion(session.stage,session.facts,'legacy',current.id);
+  if(current.text===preset.text && current.options.length===preset.options.length &&
+    current.options.every((o,i)=>o.id===preset.options[i].id&&o.label===preset.options[i].label&&o.reply===preset.options[i].reply))return 'legacy' as const;
 }
 export const curiousQuestionTool={type:'function' as const,function:{name:'oneCuriousQuestion',description:'只返回下一句认识用户的问题和文字回复候选，不执行任何操作。',parameters:{type:'object',additionalProperties:false,required:['understanding','question','options'],properties:{understanding:{type:'string',maxLength:180},question:{type:'string',maxLength:140},options:{type:'array',minItems:3,maxItems:5,items:{type:'object',additionalProperties:false,required:['label','reply'],properties:{label:{type:'string',maxLength:24},reply:{type:'string',maxLength:100}}}}}}}};
 function parseDraft(result:ToolChatResult):DraftQuestion {
@@ -95,7 +106,7 @@ async function generateQuestion(store:Store,scope:AccountScope,session:CuriousSe
   ].join('\n')},{role:'user',content:JSON.stringify({stage:session.stage,confirmedFacts:session.facts,lastReplies:session.messages.filter(m=>m.role==='user').slice(-3).map(m=>m.content),availableCapabilities:context.features.slice(0,12).map(f=>({name:f.name,description:f.description})),knownConnectionLabels:context.platforms})}];
   await deps.verifyKey();
   const input={messages,tools:[curiousQuestionTool],taskVersion:c.version};
-  const result=await runBilledModel(store,{...scope,model:c.model,input,activity:'和 ONE 认识一下',requestId,maxOutputTokens:1200,beforeReserve:current=>{accountInScope(current,scope);const s=accountProfile(current,scope).onboarding.curious;if(s?.id!==session.id||s.revision!==session.revision||s.status!=='active')throw new BetaInputError('这一轮已变化，请刷新后继续',409);}},async model=>{await deps.verifyKey();return deps.generate?deps.generate({model,messages,requestId,tools:[curiousQuestionTool]}):callModelWithTools(model,messages,[curiousQuestionTool],requestId,{requiredTool:'oneCuriousQuestion',maxOutputTokens:1200,timeoutMs:45000});});
+  const result=await runBilledModel(store,{...scope,model:c.model,input,activity:curiousActivity,requestId,maxOutputTokens:1200,beforeReserve:current=>{accountInScope(current,scope);const s=accountProfile(current,scope).onboarding.curious;if(s?.id!==session.id||s.revision!==session.revision||s.status!=='active')throw new BetaInputError('这一轮已变化，请刷新后继续',409);}},async model=>{await deps.verifyKey();return deps.generate?deps.generate({model,messages,requestId,tools:[curiousQuestionTool]}):callModelWithTools(model,messages,[curiousQuestionTool],requestId,{requiredTool:'oneCuriousQuestion',maxOutputTokens:1200,timeoutMs:45000});});
   const parsed=parseDraft(result);
   return {id:uid('cq'),text:`${parsed.understanding}\n\n${parsed.question}`,options:parsed.options.map((o,i)=>({id:`reply_${i}`,label:o.label,reply:o.reply})),allowText:true};
 }
@@ -133,8 +144,10 @@ function finish(db:Database,scope:AccountScope,s:CuriousSession,storageAvailable
 /** GET is a projection only. It never calls a model or starts a guide job. */
 export function curiousOnboardingView(db:Database,scope:AccountScope,storageAvailable:boolean,notice?:string):CuriousOnboardingView {
   const current=resolvedOnboardingHandbookProfile(db,scope),p=current.profile,internal=p.onboarding.curious;
+  const usage=curiousUsageReader(db,scope,internal);
   let session:CuriousSessionView|undefined;
-  if(internal){const {receipts,history,...rest}=internal;session={...structuredClone(rest),messages:datedMessages(internal)};
+  if(internal){const {receipts,history,...rest}=internal;session={...structuredClone(rest),messages:datedMessages(internal),...usage(internal)};
+    if(session.current&&!session.current.preset&&currentPreset(internal)==='legacy')session.current.preset='legacy';
     // A connection callback may expose newly authorized choices, but never
     // confirms one or pretends a source was read.
     if(session.status==='active'&&session.stage==='knowledge')session.current={...question('knowledge',db,scope),id:session.current?.id??`${session.id}_knowledge`};
@@ -143,12 +156,15 @@ export function curiousOnboardingView(db:Database,scope:AccountScope,storageAvai
   // resume writes a replacement question and advances the revision; a late
   // model response is then rejected by the original revision CAS below.
   const pending=internal?.status==='active'&&(!internal.current||internal.receipts.some(r=>r.state==='pending'));
-  const history=internal?.history?.map(s=>({id:s.id,status:s.status,startedAt:s.startedAt,...(s.completedAt?{completedAt:s.completedAt}:{}),messages:datedMessages(s)}));
+  const history=internal?.history?.map(s=>({id:s.id,status:s.status,startedAt:s.startedAt,...(s.completedAt?{completedAt:s.completedAt}:{}),messages:datedMessages(s),...usage(s)}));
+  const preset=session?.current?.preset;
+  if(preset) notice=preset==='legacy'?'这轮使用预设选项，未列出的用量尚未确认。':preset==='retry_failed'?'这次重试仍没生成合适的追问，先用预设选项。'
+    :preset==='resumed'?'接着认识时先用预设选项，没有重新生成追问。':'这次没生成合适的个性化追问，先用预设选项。';
   return {profile:publicAccountProfile(p,{owner:true}),session,...(history?.length?{history}:{}),context:welcomeContext(db,scope),handbookOffer:onboardingHandbookOffer(db,storageAvailable,scope),welcomeDelivery:welcomeDelivery(db,scope),...(notice||current.notice?{notice:notice||current.notice}:{}),...(pending?{busy:true}:{}),billingNotice:p.onboarding.welcomeGiftOperationId&&!internal?.guideOperationId?'对话按正常用量；已有说明书会保留，不自动重新制作。':'对话按正常用量，首次说明书由 ONE 赠送。'};
 }
 function validateInput(input:CuriousOnboardingInput){
   if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(k=>!['action','requestId','sessionId','revision','optionId','text','personaId','connectionId'].includes(k)))throw new BetaInputError('这一轮的格式不正确');
-  if(!['begin','restart','answer','pause','resume','finish'].includes(input.action)||!clean(input.requestId,120)||!/^[A-Za-z0-9_-]{8,120}$/.test(input.requestId))throw new BetaInputError('请重新选择这一轮');
+  if(!['begin','restart','answer','retry_question','pause','resume','finish'].includes(input.action)||!clean(input.requestId,120)||!/^[A-Za-z0-9_-]{8,120}$/.test(input.requestId))throw new BetaInputError('请重新选择这一轮');
   if(input.action!=='begin'&&(!clean(input.sessionId,120)||!Number.isSafeInteger(input.revision)||input.revision! < 0))throw new BetaInputError('请刷新后接着聊',409);
 }
 /** Durable request receipts are claimed before external calls. An uncertain
@@ -183,6 +199,13 @@ export async function updateCuriousOnboarding(store:Store,scope:AccountScope,inp
         // Resuming is a new conversation event, even if the same question was
         // asked before normal chats that occurred while onboarding was paused.
         append(s,'assistant',s.current.text);
+      }else if(input.action==='retry_question'){
+        if(s.status!=='active'||!currentPreset(s)||s.receipts.some(r=>r.state==='pending')
+          ||Object.keys(input).some(k=>!['action','requestId','sessionId','revision'].includes(k)))
+          throw new BetaInputError('这条追问已经变化，请刷新后查看当前问题。',409,'CURIOUS_STALE');
+        // One explicit new attempt, same stage and facts. The earlier answer
+        // and its billing history remain untouched.
+        s.current=undefined;
       }else if(input.action==='finish'){
         if(s.status==='completed')return {duplicate:true};
         if(!s.facts.knowledge)s.facts.knowledge={choice:'later',platforms:[]};
@@ -223,16 +246,28 @@ export async function updateCuriousOnboarding(store:Store,scope:AccountScope,inp
       s.revision++;
     }
     const pending=s.status==='active'&&!s.current;
-    s.receipts.push({id:input.requestId,hash,state:pending?'pending':'done',at:new Date().toISOString()});s.receipts=s.receipts.slice(-100);
+    const followUp=pending&&(s.stage==='context'||s.stage==='habit')?s.stage:undefined;
+    s.receipts.push({id:input.requestId,hash,state:pending?'pending':'done',at:new Date().toISOString(),
+      ...(followUp?{followUp}:{}),...(input.action==='retry_question'?{retry:true}:{})});
+    // Keep the usual replay window, plus the receipt for each generated
+    // question so a long pause/resume history cannot erase earlier costs.
+    if(s.receipts.length>100)s.receipts=s.receipts.filter((r,i,all)=>r.followUp||i>=all.length-100);
     p.onboarding.curious=s;p.updatedAt=new Date().toISOString();user.profile=p;
     return {pending,session:structuredClone(s)};
   });
   if(claim.pending&&claim.session){
-    let next:CuriousQuestion,notice:string|undefined;
+    let next:CuriousQuestion;
     try {next=await generateQuestion(store,scope,claim.session,`${claim.session.id}_${input.requestId}`,deps);}
-    catch {next=fallbackQuestion(claim.session.stage,claim.session.facts);notice='这次先用简短选项接着认识；不会自动重发刚才的模型请求。';}
-    await store.mutate(db=>{const user=accountInScope(db,scope),p=accountProfile(db,scope),s=p.onboarding.curious;if(s?.id!==claim.session!.id||s.revision!==claim.session!.revision||s.status!=='active')return;const r=s.receipts.find(r=>r.id===input.requestId);if(!r||r.state!=='pending')return;r.state='done';s.current=next;append(s,'assistant',next.text);p.updatedAt=new Date().toISOString();user.profile=p;});
-    return curiousOnboardingView(await store.read(),scope,deps.storageAvailable,notice);
+    catch {next=fallbackQuestion(claim.session.stage,claim.session.facts,input.action==='retry_question'?'retry_failed':'fallback');}
+    await store.mutate(db=>{
+      const user=accountInScope(db,scope),p=accountProfile(db,scope),s=p.onboarding.curious;
+      if(s?.id!==claim.session!.id||s.revision!==claim.session!.revision||s.status!=='active')return;
+      const r=s.receipts.find(r=>r.id===input.requestId);
+      if(!r||r.state!=='pending')return;
+      r.state='done';s.current=next;
+      if(input.action!=='retry_question'||s.messages.at(-1)?.content!==next.text)append(s,'assistant',next.text);
+      p.updatedAt=new Date().toISOString();user.profile=p;
+    });
   }
   return curiousOnboardingView(await store.read(),scope,deps.storageAvailable);
 }

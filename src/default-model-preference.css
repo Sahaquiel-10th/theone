@@ -1,0 +1,33 @@
+.one-model-preference{display:grid;gap:10px;min-width:0}
+.one-model-preference fieldset{margin:0;padding:0;min-width:0;border:0}
+.one-model-preference fieldset:disabled{opacity:.75}
+.one-model-preference .settings-picker-trigger{min-height:40px;text-align:left}
+.one-model-preference .settings-picker-trigger span{white-space:normal;overflow-wrap:anywhere}
+.one-model-preference .settings-picker-trigger svg{flex:none}
+.one-model-preference p,.one-model-preference .one-model-result{
+  margin:0;font-size:13px;line-height:1.7;color:var(--fluid-muted,var(--studio-muted,#52645f));overflow-wrap:anywhere;
+}
+.one-model-preference .one-model-result{
+  display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 10px;
+  color:var(--fluid-ink,var(--studio-ink,#1c332f));font-weight:550;
+}
+.one-model-preference .one-model-result[role=alert]{
+  padding:9px 12px;border-left:3px solid var(--fluid-accent,#dbbd40);
+  background:color-mix(in srgb,currentColor 5%,transparent);
+}
+.one-model-preference .one-model-result button{
+  font:inherit;cursor:pointer;min-height:36px;border:0;background:none;
+  color:inherit;padding:2px 0;text-decoration:underline;text-underline-offset:4px;
+}
+.account-advanced-settings{scroll-margin-block:16px}
+main.one-fluid-workspace .fluid-formal-work-layer .account-panel.account-advanced-settings[open] summary{margin-bottom:0}
+.account-panel.account-advanced-settings summary{
+  display:grid;grid-template-columns:auto minmax(0,1fr) 15px;align-items:center;gap:8px;cursor:pointer;min-height:32px;
+}
+.account-advanced-settings summary::-webkit-details-marker{display:none}
+.account-advanced-settings summary .model-current{min-width:0;flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:right;font-weight:400}
+.account-advanced-settings[open] summary .model-current{visibility:hidden}
+.account-advanced-settings[open] summary svg{transform:rotate(180deg)}
+.account-panel .one-model-preference .settings-picker button.settings-picker-trigger{
+  width:100%;min-width:0;max-width:420px;justify-content:space-between;
+}

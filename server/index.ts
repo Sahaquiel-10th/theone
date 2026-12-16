@@ -87,7 +87,7 @@ import { installTeachingKnowledgeRoutes } from './teachingKnowledgeRoutes.js';
 import { installImaRoutes } from "./imaRoutes.js";
 import { installFeishuRoutes } from "./feishuRoutes.js";
 import { connectorRoutes } from "./connectorRoutes.js";
-import { AuthorizationSessionError, AuthorizationSessions } from "./connectors/authorizationSessions.js";
+import { AuthorizationSessionError, AuthorizationSessions, getNoteAuthorizationView, getNoteExpiredMessage } from "./connectors/authorizationSessions.js";
 import { appendExecutionEvent, buildExecutionCompilerMessages, executionHandoffs, saveExecutionInput, messagesThrough, publicExecutionTask, taskEvents, executionTrace, executionReceipts, saveExecutionReceipt, executionTerminal, assertLocalExecutionAvailable, ExecutionRoundChangedError } from "./executionService.js";
 import { buildDirectExecutionInstruction } from "./directExecutionInstruction.js";
 import {installExecutionReconciliationRoutes} from './executionReconciliationRoutes.js';
@@ -202,12 +202,12 @@ function requireWorkspaceOwner(req: Request, res: Response, next: () => void) {
 }
 function publicConnection(connection?: KnowledgeConnection, provider: KnowledgeConnection["provider"] = "getnote") {
   if (!connection) return { provider, status: "disconnected" };
-  return { id: connection.id, provider: connection.provider, status: connection.status, providerSpaceName: connection.providerSpaceName, credentialExpiresAt: connection.credentialExpiresAt, lastCheckedAt: connection.lastCheckedAt, lastError: connection.lastError, createdAt: connection.createdAt, updatedAt: connection.updatedAt };
+  return { id: connection.id, provider: connection.provider, status: connection.status, providerSpaceName: connection.providerSpaceName, credentialExpiresAt: connection.credentialExpiresAt, lastCheckedAt: connection.lastCheckedAt, lastError: connection.lastError, createdAt: connection.createdAt, updatedAt: connection.updatedAt, ...getNoteAuthorizationView(connection) };
 }
 function endedGetNoteAuthorization(reason: "denied" | "expired" | "consumed") {
   if (reason === "denied") return new GetNoteProviderError("GETNOTE_AUTHORIZATION_REJECTED", "得到大脑授权未完成，请重新连接。", "authorization_poll", 403, false);
   if (reason === "consumed") return new GetNoteProviderError("GETNOTE_AUTHORIZATION_CONSUMED", "这次授权已经使用，请重新连接。", "authorization_poll", 410, false);
-  return new GetNoteProviderError("GETNOTE_AUTHORIZATION_EXPIRED", "得到大脑授权已过期，请重新连接。", "authorization_poll", 410, false);
+  return new GetNoteProviderError("GETNOTE_AUTHORIZATION_EXPIRED", getNoteExpiredMessage, "authorization_poll", 410, false);
 }
 function getNoteAuditDetails(error: GetNoteProviderError) {
   return {
@@ -760,7 +760,6 @@ app.post("/api/knowledge/connections/getnote/device-flow", ...keyAuth, requireWo
     workspaceId: req.workspaceId!, userId: req.user!.id, connectorId: "getnote", protocol: "device_authorization",
     payload: { clientId, code: device.code }, expiresAt: current + device.expiresIn * 1000
   });
-  await store.mutate((db) => { const existing = db.knowledgeConnections.find((item) => item.workspaceId === req.workspaceId && item.provider === "getnote"); const timestamp = now(); if (existing) { existing.status = "pending"; existing.lastError = undefined; existing.updatedAt = timestamp; } else db.knowledgeConnections.push({ id: uid("knc"), workspaceId: req.workspaceId!, provider: "getnote", status: "pending", clientId, createdAt: timestamp, updatedAt: timestamp }); });
   res.json({ flowId: session.id, verificationUri: device.verificationUri, userCode: device.userCode, expiresIn: device.expiresIn, interval: device.interval });
 }));
 app.post("/api/knowledge/connections/getnote/device-flow/:flowId/poll", ...keyAuth, requireWorkspaceOwner, asyncRoute(async (req, res) => {

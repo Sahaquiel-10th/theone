@@ -5,7 +5,7 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {createServer} from 'vite';
 import type {IndustryWorkspaces as IndustryComponent} from './IndustryWorkspaces';
-import {exitIndustryPageNavigation,industryWorkspaceFromHref,observeWorkspaceViewport,openIndustryPageNavigation,readIndustryPageNavigation,syncIndustryPageNavigation,type IndustryNavigationBrowser} from './industryPageNavigation';
+import {openWorkspacePanel,closeWorkspacePanel,exitIndustryPageNavigation,industryWorkspaceFromHref,observeWorkspaceViewport,openIndustryPageNavigation,readIndustryPageNavigation,syncIndustryPageNavigation,type IndustryNavigationBrowser} from './industryPageNavigation';
 
 function browserAt(href='https://one.example/?task=task-a#task:task-a'){
   const entries=[{href,state:null as unknown}],storage=new Map<string,string>();let index=0;
@@ -13,6 +13,7 @@ function browserAt(href='https://one.example/?task=task-a#task:task-a'){
     location:{get href(){return entries[index].href;}},
     history:{
       get state(){return entries[index].state;},
+      get length(){return entries.length;},back(){if(index>0)index--;},
       pushState(state,_,url){entries.splice(index+1);entries.push({href:new URL(String(url),entries[index].href).href,state});index++;},
       replaceState(state,_,url){entries[index]={href:new URL(String(url),entries[index].href).href,state};}
     },
@@ -180,4 +181,49 @@ test('window and visualViewport events resize the full page without a visible ch
   assert.match(main,/observeWorkspaceViewport\(window,size=>setFluidSize/);
   assert.match(main,/if\(!canvas\|\|!fluidEnabled\)return/);
   assert.doesNotMatch(main,/if\(!canvas\|\|!fluidEnabled\|\|industryPage.open\)return/);
+});
+
+test('settings, Skills, avatars and tasks survive refresh until closed, then Back and Forward restore the right surface',()=>{
+  for(const surface of ['account','features','avatars','things'] as const){
+    const {browser,entries,back,forward}=browserAt('https://one.example/?accent=jade#keep');
+    syncIndustryPageNavigation(browser,'own');
+    openWorkspacePanel(browser,'own',surface);
+    assert.equal(syncIndustryPageNavigation(browser,'own').surface,surface);
+    assert.equal(entries.length,2);
+    back();assert.equal(syncIndustryPageNavigation(browser,'own').surface,'chat');
+    forward();assert.equal(syncIndustryPageNavigation(browser,'own').surface,surface);
+    closeWorkspacePanel(browser,'own',true);
+    assert.equal(syncIndustryPageNavigation(browser,'own').surface,'chat');
+    assert.equal(browser.location.href,'https://one.example/?accent=jade#keep');
+    openWorkspacePanel(browser,'own','account');openWorkspacePanel(browser,'own','things');
+    assert.equal(entries.length,2);
+    closeWorkspacePanel(browser,'own',true);
+    assert.equal(syncIndustryPageNavigation(browser,'own').surface,'chat');
+  }
+});
+test('closing a task link or a connector callback consumes only handled URL data, never goes back to an external referrer',()=>{
+  for(const href of ['?knowledge=notion&status=ok&task=t1&accent=jade#task:t1','?notion=ok&accent=jade','?task=t1&accent=jade#task:t1']){
+    const {browser,entries}=browserAt('https://one.example/'+href);
+    browser.history.replaceState({other:'retained'},'',browser.location.href);
+    syncIndustryPageNavigation(browser,'own');
+    openWorkspacePanel(browser,'own','things');
+    closeWorkspacePanel(browser,'own',true);
+    assert.equal(entries.length,1);assert.equal(browser.location.href,'https://one.example/?accent=jade');
+    assert.equal((browser.history.state as {other:string}).other,'retained');
+    assert.equal(syncIndustryPageNavigation(browser,'own').surface,'chat');
+  }
+});
+test('a workbench entry and a switched account cannot inherit another panel’s back link',()=>{
+  const {browser,back,forward}=browserAt('https://one.example/');
+  openWorkspacePanel(browser,'owner','features');
+  openIndustryPageNavigation(browser,'owner','teaching','features');
+  assert.equal(closeWorkspacePanel(browser,'owner',true).open,true);
+  openWorkspacePanel(browser,'owner','account');closeWorkspacePanel(browser,'owner',true);
+  assert.equal(syncIndustryPageNavigation(browser,'owner').surface,'chat');
+  back();assert.equal(syncIndustryPageNavigation(browser,'owner').workspace,'teaching');
+  forward();assert.equal(syncIndustryPageNavigation(browser,'owner').surface,'chat');
+  openWorkspacePanel(browser,'owner','avatars');
+  let popped=false;browser.history.back=()=>{popped=true;};
+  closeWorkspacePanel(browser,'different',true);
+  assert.equal(popped,false);assert.equal(syncIndustryPageNavigation(browser,'different').surface,'chat');
 });
