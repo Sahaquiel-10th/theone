@@ -28,7 +28,7 @@ function fixture(){
   const userId=randomUUID(),workspaceId=randomUUID(),reads:string[]=[],sent:CoordinatorSubmission[]=[],confirmations:string[]=[];
   const original={id:'answer',role:'assistant',text:'上文',finishReason:'length'} as const;
   const composer={content:'',attachments:[] as {id:string}[]},features={current:[] as {id:string}[]};
-  const restoreContext={userId,workspaceId,uploadingAttachments:false,composeMode:'chat',outputDestination:'notion',draftModelId:'next-model',boundTask:'next-task',pending:false};
+  const restoreContext={userId,workspaceId,topicId:"",uploadingAttachments:false,composeMode:'chat',outputDestination:'notion',draftModelId:'next-model',boundTask:'next-task',pending:false};
   const state={error:'',model:restoreContext.draftModelId,web:true,destination:restoreContext.outputDestination,task:restoreContext.boundTask as string|null,accept:true};
   const context={
     coordinatorDrafts,restoreSequence:{current:0},restoreContext,restoreContextRef:{current:{...restoreContext}},
@@ -129,4 +129,17 @@ test('no matching draft in this account offers only explicit text recovery, even
   f.state.accept=true;await f.onRestore(message);assert.match(f.confirmations[0],/只能把文字/);
   assert.deepEqual(f.reads,[]);assert.equal(f.composer.content,text);assert.equal(f.state.task,null);
   assert.equal(f.state.destination,'chat');assert.deepEqual(f.composer.attachments,[]);assert.deepEqual(f.features.current,[]);
+});
+test('a previous topic only restores plain text after explicit consent and a switch during validation cancels restore',async()=>{
+  const f=fixture();rejected(f.userId,f.workspaceId,'A');
+  f.context.restoreContext.topicId=f.context.restoreContextRef.current.topicId='new-topic';
+  f.state.accept=false;await f.onRestore(f.messages()[0]);assert.equal(f.composer.content,'');
+  f.state.accept=true;await f.onRestore(f.messages()[0]);assert.match(f.confirmations[0],/之前的话题/);
+  assert.deepEqual(f.reads,[]);assert.deepEqual(f.composer,{content:text,attachments:[]});
+  assert.equal(f.state.task,null);assert.equal(f.context.restoredCoordinatorSubmission.current,null);
+  assert.equal(f.state.destination,'chat');assert.deepEqual(f.features.current,[]);
+  const g=fixture();rejected(g.userId,g.workspaceId,'B');
+  const pending=g.onRestore(g.messages()[0]);g.context.restoreContextRef.current.topicId='new-topic';
+  await pending;assert.equal(g.composer.content,'');assert.equal(g.state.task,'next-task');
+  assert.equal(g.context.restoredCoordinatorSubmission.current,null);
 });

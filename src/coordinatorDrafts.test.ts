@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {coordinatorDrafts,coordinatorSubmissionPayload,saveCoordinatorDraft,forgetCoordinatorDraft,markCoordinatorDraft} from './coordinatorDrafts';
 import {chatSubmission,forgetChatSubmission} from './chatSubmission';
+import {coordinatorDialogue} from './coordinatorDialogue';
 import type {CoordinatorSubmission} from './useCoordinator';
 function storage(t:TestContext,blocked=false){
   const values=new Map<string,string>();const previous=new Map(['sessionStorage'].map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]));
@@ -17,6 +18,24 @@ test('a reloaded draft keeps original replay flags and references within the exa
   assert.deepEqual(coordinatorDrafts(user,'workspace-b'),[]);assert.deepEqual(coordinatorDrafts(randomUUID(),'workspace-a'),[]);
   const freshUser=randomUUID();const serialized=[...values.values()][0];values.set(`one.coordinator-drafts.v1:${JSON.stringify([freshUser,'workspace-a'])}`,serialized);
   assert.equal(coordinatorDrafts(freshUser,'workspace-a')[0].operationId,original.operationId);
+});
+test('topic conflict copy survives a fresh read of the scoped draft without trusting raw response text',t=>{
+  const values=storage(t),user=randomUUID(),workspace='workspace-a',original=draft();
+  const failure={code:'topic_changed',stage:'accepting',outcome:'not_started'};
+  const stored={...original,topicId:'old-topic',createdAt:new Date().toISOString(),state:'failed',
+    rejection:{failure:{...failure,diagnostics:'PRIVATE_RAW_ERROR'},requestId:'req-topic'}};
+  values.set('one.coordinator-drafts.v1:'+JSON.stringify([user,workspace]),JSON.stringify([stored]));
+  assert.deepEqual(coordinatorDrafts(user,'workspace-b'),[]);
+  assert.deepEqual(coordinatorDrafts(randomUUID(),workspace),[]);
+  const drafts=coordinatorDrafts(user,workspace);
+  assert.deepEqual(drafts[0].rejection?.failure,failure);
+  const display={userId:user,messages:[],drafts,outgoing:null};
+  const live=coordinatorDialogue({...display,failureReply:{scope:user,operationId:original.operationId,text:'PRIVATE_RAW_ERROR'}});
+  const restored=coordinatorDialogue({...display,failureReply:null});
+  assert.deepEqual(restored,live);assert.equal(restored.length,2);
+  assert.equal(restored[0].restoreOperationId,original.operationId);
+  assert.match(restored[1].text,/换话题.*没有发出.*放回输入框.*任务记录.*req-topic/);
+  assert.doesNotMatch(restored[1].text,/PRIVATE_RAW_ERROR|没能正确提交/);
 });
 test('storage uses a whitelist and cannot acquire credentials, bodies or extra approval fields',t=>{
   const values=storage(t),user=randomUUID();const input={...draft(),apiKey:'SECRET_SENTINEL',body:'FILE_BODY_SENTINEL',featureApprovals:[{id:'feature-a',releaseId:'release-a',version:1,multiplier:3,token:'APPROVAL_TOKEN_SENTINEL'}]};

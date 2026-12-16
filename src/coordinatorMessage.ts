@@ -9,6 +9,8 @@ export function privateImageUrl(value: unknown): string | undefined {
 export function coordinatorMessage(message: StoredMessage): Message {
  return {
   id: message.id!, role: message.role === 'user' ? 'user' : 'assistant', text: message.content,
+  ...(message.role==='assistant'&&'kind' in message&&message.kind==='topic'?{kind:'topic' as const}:{}),
+  ...('topicId' in message&&typeof message.topicId==='string'?{topicId:message.topicId}:{}),
   ...(message.role==='assistant'&&message.id?.startsWith('report_')?{kind:'result' as const}:{}),
   requestId: message.requestId, finishReason: message.finishReason, createdAt: message.createdAt,
   imageUrl: privateImageUrl(message.imageUrl),

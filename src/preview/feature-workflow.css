@@ -191,3 +191,10 @@ main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .feature-
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .feature-shelf :is(.tool-connections-toolbar>button,.tool-credential-actions>button){display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:none;width:auto;min-height:32px;padding:5px 9px;border:1px solid var(--feature-control-edge);border-radius:9px;background:var(--fluid-input);color:var(--fluid-ink);font:inherit;font-size:12px;line-height:1.5;}
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .feature-shelf .feature-launch-workspace>[hidden]{display:none;}
 @container feature-detail (max-width:480px){.feature-information-layout{grid-template-columns:minmax(0,1fr);gap:20px;}.feature-information-facts{grid-template-columns:repeat(auto-fit,minmax(150px,1fr));padding:16px 0 0;border-left:0;border-top:1px solid var(--fluid-line);}.feature-create-entry{align-items:flex-start;}}
+
+.feature-run-history .feature-run-empty{padding:20px 0 12px;color:var(--fluid-ink,#26352c);font-size:14px;line-height:1.6}
+.feature-run-history .feature-run-empty p{margin:6px 0 14px;max-width:36em;color:var(--fluid-muted,#56635b);font-size:13px;line-height:1.7}
+.feature-run-history .feature-run-empty>div{display:flex;gap:8px;flex-wrap:wrap}
+.feature-run-history .feature-run-empty button{width:auto;min-height:40px;padding:7px 12px;border-radius:12px;border:1px solid var(--fluid-line,#ced6cb);background:transparent;color:inherit;font:inherit;font-size:13px;cursor:pointer}
+.feature-run-history .feature-run-empty button:first-child{background:var(--fluid-input,#eef2ea)}
+.feature-run-history .feature-run-empty button:is(:hover,:focus-visible){background:var(--fluid-selection,#edf0e8)}

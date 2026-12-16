@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {Children,isValidElement,type ReactElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {FeatureShelfCard} from './preview/FeatureShelfCard';
+import {FeatureRunHistoryEmpty} from './FeatureRunHistoryEmpty';
 import type {FeatureChoice} from './preview/FeatureShelf';
 
 const feature:FeatureChoice={id:'office',name:'办公助手',description:'整理信息，写邮件、清单和计划。',author:'ONE',access:'purchased',purchaseLabel:'已购买',usageMultiplier:.6};
@@ -11,6 +12,17 @@ function buttons(node:ReactElement):ReactElement<any>[] {
  const visit=(element:ReactElement<any>)=>{if(element.type==='button')found.push(element);Children.forEach(element.props.children,child=>{if(isValidElement(child))visit(child);});};
  visit(node);return found;
 }
+test('empty Skills history distinguishes conversational replies from standalone runs and offers reachable destinations',()=>{
+ const visits:string[]=[];
+ const node=FeatureRunHistoryEmpty({onTasks:()=>visits.push('tasks'),onBrowse:()=>visits.push('browse')});
+ const html=renderToStaticMarkup(node);
+ assert.match(html,/单独运行/);assert.match(html,/原对话中/);assert.doesNotMatch(html,/功能详情中创建/);
+ const actions=buttons(node);
+ assert.deepEqual(actions.map(action=>action.props.children),['查看任务记录','浏览可用 Skills']);
+ assert.deepEqual(visits,[]);
+ actions.forEach(action=>{assert.equal(action.props.type,'button');action.props.onClick();});
+ assert.deepEqual(visits,['tasks','browse']);
+});
 test('compact card keeps inspection separate from selection and hands over the actual source control',()=>{
  let inspected=0;const choices:Array<{feature:FeatureChoice;source:HTMLElement}>=[],source={} as HTMLElement;
  const node=FeatureShelfCard({feature,selected:false,inspecting:false,onInspect:()=>inspected++,onChoose:(choice,element)=>choices.push({feature:choice,source:element})});

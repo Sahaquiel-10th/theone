@@ -316,11 +316,53 @@ export function pendingConversationTaskResults(db: Database, scope: TaskResultSc
   return bounded(currentTaskResultReceipts(db,scope,limits).filter(result=>!result.reported&&Date.parse(result.createdAt)>=since).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||b.id.localeCompare(a.id)),limits);
 }
 /** Notification bubbles describe the current attempt, not every historical failure. */
-export function visibleTaskResultReceipts(db:Database,scope:TaskResultScope,limits:TaskResultLimits={}){
+export function taskInboxSnapshot(db:Database,scope:TaskResultScope,limits:TaskResultLimits={}){
   authorize(db,scope);
-  const main=reportMain(db,scope);if(!main)return [];
-  const since=Date.parse(initialReportSince(main,new Date().toISOString()));
-  return bounded(currentTaskResultReceipts(db,scope,limits).filter(result=>(!result.reported||!result.reviewed)&&Date.parse(result.createdAt)>=since),limits);
+  const main=reportMain(db,scope);
+  const since=main?Date.parse(initialReportSince(main,new Date().toISOString())):Infinity;
+  const current=currentTaskResultReceipts(db,scope,limits).filter(result=>Date.parse(result.createdAt)>=since);
+  const notices=bounded(current.filter(result=>!result.reported||!result.reviewed),limits);
+  // Independent of the unread badge, notice pagination and dispatcher capture.
+  // The active attempt filter also excludes old failures while a successor is running.
+  const followUps=current.flatMap(result=>{
+    if(!['needs_input','partial','failed','interrupted'].includes(result.outcome))return [];
+    const task=ownedTask(db,scope,result.taskId)!;
+    const preference=task.taskFollowUp;
+    const disposition=preference?.receiptId===result.id?preference.disposition:'active' as const;
+    if(disposition==='closed')return [];
+    const source=result.source==='cloud'
+      ? db.chatOperations?.find(o=>own(o,scope)&&o.id===result.sourceId)?.workRun
+      : db.executionTasks?.find(t=>own(t,scope)&&t.id===result.sourceId);
+    const reportMessageId=marker(db,scope,result.id)?.assistantMessageId??(result.reported?source?.reportMessageId:undefined);
+    return [{id:result.id,taskId:result.taskId,title:result.title,state:result.outcome,
+      read:result.reviewed,reported:result.reported,updatedAt:result.createdAt,reportMessageId,disposition}];
+  }).reverse();
+  return {notices,followUps};
+}
+
+export function visibleTaskResultReceipts(db:Database,scope:TaskResultScope,limits:TaskResultLimits={}){
+  return taskInboxSnapshot(db,scope,limits).notices;
+}
+
+/** Inside a store mutation only. Never end work, approve a write, or resolve an
+ * ambiguous external outcome by changing a notification preference. */
+export function setTaskFollowUp(db:Database,scope:TaskResultScope,taskId:string,input:unknown){
+  authorize(db,scope);
+  const task=ownedTask(db,scope,taskId);
+  if(!task)throw new TaskResultInboxError('任务不可用，请返回任务记录查看。',404);
+  const {receiptId,disposition}=(input??{}) as {receiptId?:unknown;disposition?:unknown};
+  if(typeof receiptId!=='string'||!receiptId||typeof disposition!=='string'||
+      !['active','shelved','closed'].includes(disposition)||Object.keys(input as object).sort().join(',')!=='disposition,receiptId')
+    throw new TaskResultInboxError('请在原任务上选择如何跟进。',400);
+  const result=currentTaskResultReceipts(db,scope,{summaryChars:100}).find(r=>r.taskId===taskId&&r.id===receiptId);
+  if(!result||!['needs_input','partial','failed','interrupted'].includes(result.outcome))
+    throw new TaskResultInboxError('这件事有新进展，请打开任务查看。',409);
+  if(disposition==='active')delete task.taskFollowUp;
+  else {
+    task.taskFollowUp={receiptId,disposition:disposition==='closed'?'closed':'shelved'};
+    acknowledgeTaskResults(db,scope,[receiptId]);
+  }
+  return {ok:true,receiptId,disposition};
 }
 /** The review badge persists after a result was reported in the main conversation. */
 export function unreviewedTaskResults(db: Database, scope: TaskResultScope, limits: TaskResultLimits = {}) {
@@ -451,7 +493,12 @@ export function appendTaskResultReport(db: Database, scope: TaskResultScope, inp
   const messageId = input.assistantMessageId ?? `report_${results[0].id}`, timestamp = input.timestamp ?? new Date().toISOString();
   if (!main.messages.some(m => m.id === messageId)) {
     const singleImage = results.length === 1 && results[0].imageUrl;
+    // Late or mixed reports are still delivered. Only a single-topic report
+    // belongs in that topic's model history, regardless of arrival time.
+    const topics = new Set(results.map(r => db.conversations.find(c => own(c, scope) && c.id === r.taskId)?.topicId));
+    const topicId = topics.size === 1 ? [...topics][0] : undefined;
     const message: Message = { id: messageId, role: 'assistant', createdAt: timestamp,
+      ...(topicId ? { topicId } : {}),
       content: input.content ?? taskResultReportContent(results),
       ...(singleImage ? { imageUrl: results[0].imageUrl, attachments: results[0].attachments }
         : { attachments: results.flatMap(result => result.attachments.filter(file => file.welcomeGuide||file.visualDocument)) }) };

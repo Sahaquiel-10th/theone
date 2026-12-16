@@ -519,8 +519,8 @@ main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .studi
   overflow: hidden;
 }
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-skin { display: none; }
-main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-compact-toggle { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; order: -4; min-height: 48px; padding: 7px 0; }
-main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-compact-toggle button { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 7px 12px; border: 1px solid color-mix(in srgb,var(--fluid-frame-ink) 45%,transparent); border-radius: 24px; background: transparent; color: var(--fluid-frame-ink); font: inherit; font-size: 12px; cursor: pointer; }
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-compact-toggle { display: flex; flex: 0 0 auto; align-items: center; flex-wrap: wrap; gap: 6px; order: -4; min-height: 48px; padding: 7px 0; }
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-compact-toggle button { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 7px clamp(7px, 2.5vw, 12px); border: 1px solid color-mix(in srgb,var(--fluid-frame-ink) 45%,transparent); border-radius: 24px; background: transparent; color: var(--fluid-frame-ink); font: inherit; font-size: 12px; cursor: pointer; }
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-compact-toggle button[aria-expanded="true"] { background: var(--fluid-accent); border-color: transparent; color: var(--fluid-on-accent); }
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"][data-fluid-scene="graphite"] .fluid-compact-toggle button:not([aria-expanded="true"]) { background: #ffffff09; border-color: #ffffff26; color: #e4e9ec; }
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-canvas > .studio-assistant {
@@ -548,6 +548,7 @@ main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-canvas .studio-presence-copy h2 { font-size: 17px; }
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-canvas > .studio-assistant > .studio-presence { min-height: 32px; }
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-canvas .studio-assistant > .coordinator-conversation { flex: 1 1 0; min-height: 0; }
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .coordinator-messages > [data-task-progress-anchor] { min-width: 0; max-width: 100%; }
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-canvas .composer-row { flex-wrap: wrap; min-height: 66px; padding: 12px; border-radius: 20px; }
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-canvas .composer-row textarea { flex-basis: calc(100% - 52px); min-height: 38px; max-height: 120px; font-size: 16px; }
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-canvas .composer-execute { margin-left: auto; }
@@ -555,15 +556,17 @@ main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .studi
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] :is(.fluid-activity-panel,.fluid-local-panel) {
   position: relative;
   inset: auto;
-  flex: 0 1 auto;
+  flex: none;
+  box-sizing: border-box;
+  gap: 6px;
   order: -3;
   width: 100%;
   height: auto;
-  max-height: 35dvh;
+  max-height: min(46dvh, 350px);
   min-height: 0;
   margin: 0 0 10px;
-  padding: 12px 14px;
-  overflow: auto;
+  padding: 8px 12px 12px;
+  overflow: hidden;
   border: 1px solid var(--fluid-line);
   border-radius: 18px;
   background: var(--studio-surface);
@@ -572,8 +575,67 @@ main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] :is(.f
 }
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-local-panel { order: -2; }
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] :is(.fluid-activity-panel,.fluid-local-panel)[data-open="false"] { display: none; }
-main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] :is(.fluid-activity-panel,.fluid-local-panel) > header { min-height: 28px; }
+/* The desktop heading sits over the material. Compact panels need a real
+   heading row above the scrollable list, even for a single notice. */
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] :is(.fluid-activity-panel,.fluid-local-panel) > .fluid-panel-heading {
+  position: static;
+  inset: auto;
+  min-height: 40px;
+}
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] :is(.fluid-activity-panel,.fluid-local-panel) > .fluid-panel-heading > h2 { font-size: 15px; }
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] :is(.fluid-activity-panel,.fluid-local-panel) > .fluid-panel-heading > button {
+  width: 40px;
+  height: 40px;
+  border: 0;
+  background: transparent;
+}
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-activity-panel .task-transfer-rail { overflow: visible; flex-shrink: 0; }
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-activity-panel .task-rail-clarity .task-transfer-row :is(strong, small, .task-workflow-feed-copy > span) {
+  display: block;
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: unset;
+}
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-activity-panel .task-rail-clarity .task-workflow-feed > li { height: auto; min-height: 44px; }
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-activity-panel .task-rail-clarity .task-transfer-row strong { font-size: 13px; }
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-activity-panel .task-rail-clarity .task-transfer-row small { font-size: 12px; }
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-activity-panel .task-rail-clarity :is(.task-transfer-actions > button.task-transfer-more, .task-read-all-button, button.task-transfer-heading, .task-workflow-feed > li > button) {
+  min-width: 38px;
+  min-height: 38px;
+  font-size: 12px;
+  white-space: normal;
+}
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-activity-panel :is(.one-onboarding-handbook-notice, .welcome-delivery) { flex-wrap: wrap; overflow-wrap: anywhere; }
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-activity-panel .welcome-delivery > div:first-of-type { flex-basis: 75%; }
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-activity-panel :is(.one-onboarding-handbook-notice, .welcome-delivery) button { min-height: 38px; min-width: 38px; }
+@media (max-width: 720px) {
+  /* Keep the list mounted for scroll position and drafts. Use the full
+     reading width for either the list or its detail, never both at once. */
+  main.one-fluid-workspace.one-shell.one-studio .one-settings-dialog.fluid-work-layer.fluid-formal-work-layer:is(.fluid-work-layer-things,.fluid-work-layer-features) { width: calc(100vw - 32px); }
+  main.one-fluid-workspace.one-shell.one-studio .one-settings-dialog.fluid-work-layer.fluid-formal-work-layer:is(.fluid-work-layer-things,.fluid-work-layer-features).is-maximized { width: calc(100vw - 12px); }
+  main.one-fluid-workspace.one-shell.one-studio .one-settings-dialog.fluid-work-layer.fluid-work-layer-things:not(.is-maximized) { height: calc(100dvh - 48px); max-height: calc(100dvh - 48px); }
+  main.one-fluid-workspace.one-shell.one-studio .one-settings-dialog.fluid-work-layer.fluid-work-layer-things > header { gap: 6px; padding-inline: 10px; }
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer.fluid-work-layer-features .feature-run-view details > summary { flex-direction: row; justify-content: space-between; align-items: center; min-height: 40px; }
+  .one-fluid-workspace :is(.things-task-split, .feature-workflow-split:not(:has(.sharing-workspace-split))) > .fluid-split-material,
+  .one-fluid-workspace :is(.things-task-split, .feature-workflow-split:not(:has(.sharing-workspace-split)))[data-split-open="false"] > .fluid-split-secondary,
+  .one-fluid-workspace :is(.things-task-split, .feature-workflow-split:not(:has(.sharing-workspace-split)))[data-split-open="true"]:has(> .fluid-split-secondary[aria-hidden="false"]) > .fluid-split-primary { display: none; }
+  .one-fluid-workspace :is(.things-task-split, .feature-workflow-split:not(:has(.sharing-workspace-split))) > :is(.fluid-split-primary, .fluid-split-secondary) {
+    left: 2px;
+    width: calc(100% - 4px);
+    background: var(--fluid-split-fill);
+  }
+}
+@media (max-height: 540px) {
+  /* A landscape screen or an open keyboard leaves little room above chat. */
+  main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] :is(.fluid-activity-panel,.fluid-local-panel) {
+    position: absolute;
+    inset: 58px 14px auto;
+    width: auto;
+    max-height: max(126px, calc(100% - 202px));
+    pointer-events: auto;
+  }
+}
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"]:has(:is(.fluid-activity-panel,.fluid-local-panel)[data-open="true"]) .studio-suggestions { display: none; }
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-canvas .composer-row { flex-wrap: nowrap; min-height: 68px; }
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-canvas .composer-row textarea { flex: 1 1 0; height: auto!important; min-width: 0; min-height: 40px; max-height: 120px; }

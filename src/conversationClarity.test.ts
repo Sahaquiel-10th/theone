@@ -51,3 +51,23 @@ test('the latest task return uses its actual recovery action while older records
  const merged=renderToStaticMarkup(createElement(CoordinatorConversation,{messages:[{id:'ordinary-with-task',role:'assistant',text:'这次回答和任务结果一起返回。',taskId:'task_a'}],tasks:[],pending:false,onOpen:()=>{},renderTaskRecovery:recovery}));
  assert.match(merged,/当前任务恢复进展/);assert.match(merged,/继续这件事/);assert.match(merged,/这次回答和任务结果一起返回/);
 });
+test('only the current unresolved report keeps its inline action while talking about other things',()=>{
+ const older={...report,id:'report_other'},later={id:'other',role:'assistant' as const,text:'另一个话题'};
+ const render=(disposition:'active'|'shelved')=>renderToStaticMarkup(createElement(CoordinatorConversation,{
+   messages:[older,report,later],tasks:[],pending:false,onOpen:()=>{},
+   followUps:[{taskId:'task_a',id:'receipt',reportMessageId:report.id,title:'周计划',state:'needs_input',updatedAt:'t',read:true,reported:true,disposition}],
+   renderTaskRecovery:(_,id)=>({label:'补充',content:createElement('button',{},'确认日期 '+id)})}));
+ const visible=render('active');
+ assert.equal((visible.match(/确认日期/g)||[]).length,1);
+ assert.match(visible,/确认日期 report_work-a/);
+ assert.doesNotMatch(render('shelved'),/确认日期/);
+});
+test('a topic marker preserves history and only the current topic can continue a truncated reply',()=>{
+ const marker=coordinatorMessage({id:'marker',role:'assistant',kind:'topic',topicId:'new',content:'分隔',createdAt:'t'});
+ assert.equal(coordinatorMessage({role:'user',kind:'topic',content:'分隔',createdAt:'t'}).kind,undefined);
+ const cut={id:'cut',role:'assistant' as const,text:'原回复',finishReason:'length' as const};
+ const render=(topicId:string)=>renderToStaticMarkup(createElement(CoordinatorConversation,{
+  topicId:'new',messages:[marker,{...cut,topicId}],tasks:[],pending:false,onOpen:()=>{},onContinue:()=>{}}));
+ assert.match(render('old'),/one-topic-marker/);assert.match(render('old'),/原回复/);
+ assert.doesNotMatch(render('old'),/继续生成/);assert.match(render('new'),/继续生成/);
+});

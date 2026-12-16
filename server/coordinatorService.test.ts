@@ -5735,3 +5735,212 @@ for(const change of ['account','date','new_material'] as const)test(`a no-read c
   assert.deepEqual(db.chatOperations!.find(operation=>operation.id===f.originalId)!.workRun!.steps!.find(checkpoint=>checkpoint.key===f.read.key),f.read);
  }finally{f.cleanup();}
 });
+
+test('topic marker survives relational reload, has scoped idempotency, and leaves display history available',async()=>{
+  const f=fixture(),request={operationId:'topic_marker_0000001',expectedTopicId:''};
+  await f.service.dispatch(a,input('topic_old_message_01','你好'),key);
+  const before=await f.store.read();
+  await assert.rejects(f.service.changeTopic(a,request,async()=>{throw new Error('key offline');}),/key offline/);
+  await assert.rejects(f.service.changeTopic({...a,workspaceId:b.workspaceId},request,key));
+  await assert.rejects(f.service.changeTopic(a,{...request,operationId:''},key),{code:'TOPIC_INVALID'});
+  const [receipt,replay]=await Promise.all([f.service.changeTopic(a,request,key),f.service.changeTopic(a,request,key)]);
+  assert.deepEqual(replay,receipt);
+  const other=await f.service.changeTopic(b,request,key);
+  assert.notEqual(other.topicId,receipt.topicId);
+  await assert.rejects(f.service.dispatch(a,{...input('topic_bad_workspace_01','你好'),topicId:other.topicId},key),{code:'TOPIC_CHANGED'});
+  assert.equal(f.calls.length,1);
+  const after=await f.store.read();
+  assert.deepEqual(after.powerLedger,before.powerLedger);assert.deepEqual(after.chatOperations,before.chatOperations);
+  const {restoreConversationMessages}=await import('./conversationAttachments.js');
+  await f.store.mutate(db=>{for(const c of db.conversations)c.messages=restoreConversationMessages(c,db.messages,db.attachments);});
+  const state=await f.service.state(a),history=await f.service.history(a,receipt.messageId);
+  assert.equal(state.topicId,receipt.topicId);assert.equal(history.topicId,receipt.topicId);
+  assert.deepEqual(history.messages.map(m=>m.content),['你好','我在。']);
+  assert.deepEqual(state.conversation?.messages.map(m=>m.topicId),['','',receipt.topicId]);
+  assert.equal(state.conversation?.messages.at(-1)?.kind,'topic');
+  assert.deepEqual(await f.service.changeTopic(a,request,key),receipt);
+  const outcomes=await Promise.allSettled(['A','B'].map(id=>f.service.changeTopic(a,{operationId:'switch_topic_contender_'+id,expectedTopicId:receipt.topicId},key)));
+  assert.equal(outcomes.filter(r=>r.status==='fulfilled').length,1);
+  assert.ok(outcomes.some(r=>r.status==='rejected'&&r.reason.code==='TOPIC_CHANGED'));
+  await assert.rejects(f.service.changeTopic(a,request,key),{code:'TOPIC_CHANGED'});
+  assert.equal((await f.service.state(b)).topicId,other.topicId);
+});
+
+test('topic compare-and-set is checked at claim and pending chat blocks switches until stopped',async()=>{
+  const f=fixture(),request={operationId:'topic_at_claim_race_01',expectedTopicId:''};
+  let commits=0;
+  const racing:Store={read:f.store.read,mutate:async fn=>{
+    if(++commits===2)await f.service.changeTopic(a,request,key);
+    return f.store.mutate(fn);
+  }};
+  const paused=new CoordinatorService(racing,{recallWithDiagnostics:async()=>({chunks:[],failures:[],status:'no_match'})},{modelCall:async()=>assert.fail('stale submission bought a model call')});
+  await assert.rejects(paused.dispatch(a,input('stale_before_claim_001','你好'),key),{code:'TOPIC_CHANGED'});
+  const topicId=(await f.service.state(a)).topicId;
+  assert.equal((await f.store.read()).chatOperations?.length??0,0);
+  let release!:(result:ToolChatResult)=>void;
+  const gate=new Promise<ToolChatResult>(resolve=>release=resolve);
+  const live=new CoordinatorService(f.store,{recallWithDiagnostics:async()=>({chunks:[],failures:[],status:'no_match'})},{modelCall:async()=>gate});
+  const operationId='pending_topic_reply_001',next={operationId:'topic_after_stop_001',expectedTopicId:topicId};
+  const running=live.dispatch(a,{...input(operationId,'你好'),topicId},key);
+  const stopped=assert.rejects(running);
+  await waitFor(async()=>live.currentProgress(a,operationId)?.phase==='正在等待模型回答');
+  await assert.rejects(live.changeTopic(a,next,key),{code:'TOPIC_BUSY'});
+  await live.cancel(a,operationId,key);
+  const switched=await live.changeTopic(a,next,key);
+  release(answer('LATE_STOPPED_ANSWER'));await stopped;
+  const state=await live.state(a);
+  assert.equal(state.conversation?.messages.at(-1)?.id,switched.messageId);
+  assert.doesNotMatch(JSON.stringify(state.conversation),/LATE_STOPPED_ANSWER/);
+});
+
+for(const contextMode of ['legacy','adaptive'] as const)test('topic isolates '+contextMode+' prompts, attachments, task tools and receipts but preserves companion preferences and explicit selection',async()=>{
+  const f=fixture(),stamp=new Date().toISOString();
+  await f.store.mutate(db=>{
+    updateAccountProfile(db,a,{displayName:'同一位用户',companion:{persona:'strategist',intensity:'normal',custom:'PERSISTENT_STYLE'}});
+    db.attachments.push({...a,id:'old-upload',kind:'text',mimeType:'text/plain',originalName:'SECRET_OLD_ATTACHMENT.txt',storagePath:'/fixture-only',size:20,extractedText:'SECRET_OLD_FILE_BODY',status:'ready',createdAt:stamp});
+  });
+  const first=await f.service.dispatch(a,{...input('topic_seed_task_0001','UI 设计 SECRET_OLD_BRIEF'),attachmentIds:['old-upload']},key);
+  const old=first.taskId!;
+  await f.store.mutate(db=>{db.messages.push({...a,id:'execution_receipt_prior',conversationId:old,role:'assistant',createdAt:stamp,content:'SECRET_OLD_RECEIPT'});});
+  const {topicId}=await f.service.changeTopic(a,{operationId:'topic_isolate_0001',expectedTopicId:''},key);
+  await assert.rejects(f.service.dispatch(a,{...input('topic_old_upload_001','分析附件'),topicId,attachmentIds:['old-upload']},key),/附件不存在/);
+  const attempts:[string,unknown][]=[['search_tasks',{query:'UI'}],['read_task',{taskId:old}]];
+  if(contextMode==='adaptive')attempts.push(['read_context',{query:'UI'}],['read_context',{taskId:old,query:''}]);
+  const captures:ModelToolMessage[][]=[];
+  const service=new CoordinatorService(f.store,{recallWithDiagnostics:async()=>({chunks:[],failures:[],status:'no_match'})},{contextMode,modelCall:async(_model,messages)=>{
+    captures.push(structuredClone(messages));
+    const call=attempts[captures.length-1];
+    if(!call)return answer('这次没有找到对应的任务。');
+    return {...answer(''),toolCalls:[{id:'topic-tool-'+captures.length,type:'function',function:{name:call[0],arguments:JSON.stringify(call[1])}}]};
+  }});
+  await service.dispatch(a,{...input('topic_context_read_01','只回答，刚才那个任务的回执在哪里？'),topicId},key);
+  assert.equal(captures.length,attempts.length+1);
+  assert.match(JSON.stringify(captures[0]),/PERSISTENT_STYLE/);
+  assert.doesNotMatch(JSON.stringify(captures[0]),new RegExp(old+'|UI 设计'));
+  for(const messages of captures){
+    assert.doesNotMatch(JSON.stringify(messages),/SECRET_OLD|已换个话题/);
+  }
+  const results=captures.at(-1)!.filter(m=>m.role==='tool').map(m=>m.content);
+  assert.match(JSON.stringify(results),/not_found/);
+  const fresh=await f.service.dispatch(a,{...input('topic_new_task_0001','UI 做一个新设计'),topicId},key);
+  assert.ok(fresh.taskId&&fresh.taskId!==old);
+  const again=await f.service.dispatch(a,{...input('topic_new_task_0002','UI 改一版'),topicId},key);
+  assert.equal(again.taskId,fresh.taskId);
+  const selected=await f.service.dispatch(a,{...input('topic_bound_old_001','UI 再做一次调整'),topicId,boundTaskId:old},key);
+  assert.equal(selected.taskId,old);
+  assert.equal((await f.service.task(a,old)).conversation.topicId,undefined);
+  assert.equal((await f.service.task(a,fresh.taskId)).conversation.topicId,topicId);
+  await assert.rejects(f.service.dispatch(b,{...input('topic_foreign_task_001','UI'),boundTaskId:old},key));
+});
+
+test('topic allows late results through the inbox once, including during a reply, without merging them into new model history',async()=>{
+  const f=await activeModelProjectionFixture();
+  const {topicId}=await f.service.changeTopic(a,{operationId:'switch_while_worker_001',expectedTopicId:''},key);
+  let release!:(result:ToolChatResult)=>void,enter!:()=>void;
+  const gate=new Promise<ToolChatResult>(resolve=>release=resolve),entered=new Promise<void>(resolve=>enter=resolve);
+  const captures:ModelToolMessage[][]=[];
+  const service=new CoordinatorService(f.store,{recallWithDiagnostics:async()=>({chunks:[],failures:[],status:'no_match'})},{modelCall:async(_model,messages)=>{
+    captures.push(structuredClone(messages));enter();
+    return captures.length===1?gate:answer('继续当前话题。');
+  }});
+  const pending=service.dispatch(a,{...input('topic_busy_answer_001','只聊聊天气。不要联网。'),topicId},key);
+  await entered;
+  f.release(answer(JSON.stringify({outcome:'completed',content:'SECRET_LATE_RESULT 独立短文。',summary:'SECRET_LATE_RESULT 文章已返回。'})));
+  await waitFor(async()=>(await f.service.task(a,f.taskId)).jobs[0].state==='completed');
+  release(answer('这是新话题的回复。'));
+  const result=await pending;
+  assert.equal(result.message.content,'这是新话题的回复。');
+  const state=await service.state(a);
+  const reports=state.conversation!.messages.filter(m=>m.content.includes(f.taskId));
+  assert.equal(reports.length,1);assert.notEqual(reports[0].topicId,topicId);
+  assert.ok(state.notices.some(n=>n.taskId===f.taskId&&n.reported&&!n.read));
+  assert.ok(state.links.some(link=>link.taskId===f.taskId&&link.messageId===reports[0].id));
+  await service.dispatch(a,{...input('topic_busy_followup_001','刚才说的是什么？只回答。'),topicId},key);
+  assert.doesNotMatch(JSON.stringify(captures),/SECRET_LATE_RESULT|运行中的合成写作|合成材料写一篇短文/);
+  assert.match(JSON.stringify(captures[1]),/这是新话题的回复/);
+  assert.equal((await service.state(a)).conversation!.messages.filter(m=>m.content.includes(f.taskId)).length,1);
+});
+
+test('topic prevents implicit continuation across a boundary but the original selected task still recovers',async()=>{
+  const f=await connectionFailureFixture('key');
+  try{
+    await f.restore();
+    const {topicId}=await f.service.changeTopic(a,{operationId:'switch_before_retry_01',expectedTopicId:''},key);
+    const chat=new CoordinatorService(f.store,{recallWithDiagnostics:async()=>assert.fail('no retrieval')},{modelCall:async()=>answer('你想接着做什么？')});
+    const reply=await chat.dispatch(a,{...input('topic_retry_implicit_01','继续'),topicId},key);
+    assert.equal(reply.taskId,undefined);assert.equal(f.counts.create,0);
+    assert.equal((await f.service.task(a,f.taskId)).jobs[0].state,'failed');
+    await f.service.dispatch(a,{operationId:'topic_retry_explicit_01',text:'继续',topicId,boundTaskId:f.taskId,budget:f.failed.workRun!.budget},key);
+    await waitFor(async()=>(await f.service.task(a,f.taskId)).jobs[0].state==='completed');
+    assert.equal(f.counts.create,1);assert.equal(f.counts.draft,1);
+  }finally{f.cleanup();}
+});
+
+test('topic prevents saving an old main reply to Notion without a new source, preserving the writing grant',async()=>{
+  const f=await lateSaveFixture({fromMain:true});
+  const before=(await f.store.read()).knowledgeConnections;
+  const {topicId}=await f.service.changeTopic(a,{operationId:'switch_before_save_001',expectedTopicId:''},key);
+  const result=await f.service.dispatch(a,{...input('topic_implicit_save_01','把刚才那篇原文保存到Notion。'),topicId,outputDestination:'chat'},key);
+  assert.equal(result.taskId,undefined);assert.equal(f.counts().writes,0);
+  const db=await f.store.read();
+  assert.deepEqual(db.knowledgeConnections,before);
+  assert.equal(db.chatOperations!.filter(op=>op.workRun?.notionArticleSource).length,0);
+});
+
+test('topic switch after a stop during Key verification cannot release an old worker or attach it to the stopped message',async()=>{
+  const f=await connectionFailureFixture('key');
+  try {
+    await f.restore();
+    const operationId='topic_stopped_recovery_01';
+    let verifications=0,release!:()=>void;
+    const checking=new Promise<void>(resolve=>release=resolve);
+    const turn=f.service.dispatch(a,{operationId,text:'继续',boundTaskId:f.taskId,budget:f.failed.workRun!.budget},async()=>{
+      if(++verifications===3)await checking;
+    });
+    const rejected=assert.rejects(turn);
+    await waitFor(async()=>verifications===3);
+    await f.service.cancel(a,operationId,key);
+    const switched=await f.service.changeTopic(a,{operationId:'topic_switched_after_stop_01',expectedTopicId:''},key);
+    release();await rejected;
+    const db=await f.store.read();
+    assert.equal(db.chatOperations!.find(o=>o.operationId===operationId)?.dispatchedTaskId,undefined);
+    assert.equal(db.chatOperations!.find(o=>o.id===f.failed.id)?.workRun?.state,'failed');
+    assert.equal(f.counts.create,0);assert.equal(f.counts.draft,1);
+    assert.equal(db.conversations.find(c=>c.coordinatorMain)?.topicId,switched.topicId);
+  } finally {f.cleanup();}
+});
+
+test('topic keeps the old worker attachment intact without handing it to a similarly named new task',async()=>{
+  const f=fixture();
+  await f.store.mutate(db=>db.attachments.push({...a,id:'earlier-upload',kind:'text',mimeType:'text/plain',originalName:'earlier.txt',storagePath:'/fixture-only',size:24,extractedText:'EARLIER_FILE_CONTENT',status:'ready',createdAt:new Date().toISOString()}));
+  const earlier=await f.service.dispatch(a,{...input('topic_file_older_001','UI 研究 EARLIER_TEXT'),attachmentIds:['earlier-upload']},key);
+  const {topicId}=await f.service.changeTopic(a,{operationId:'topic_file_switch_01',expectedTopicId:''},key);
+  const later=await f.service.dispatch(a,{...input('topic_file_newer_001','UI 研究 LATER_TEXT'),topicId},key);
+  assert.notEqual(later.taskId,earlier.taskId);
+  await f.service.resume(a,key);
+  await waitFor(async()=>(await f.store.read()).chatOperations!.filter(o=>o.workRun?.state==='completed').length===2);
+  const workers=f.calls.filter(call=>call.modelId==='worker').map(call=>JSON.stringify(call.messages));
+  assert.ok(workers.some(prompt=>prompt.includes('EARLIER_TEXT')&&prompt.includes('EARLIER_FILE_CONTENT')));
+  const latest=workers.find(prompt=>prompt.includes('LATER_TEXT'));
+  assert.ok(latest);assert.doesNotMatch(latest,/EARLIER_|earlier.txt/);
+  const file=(await f.store.read()).attachments.find(item=>item.id==='earlier-upload')!;
+  assert.ok(file.sharedConversationIds?.includes(earlier.taskId!));assert.ok(!file.sharedConversationIds?.includes(later.taskId!));
+});
+
+test('topic clears old local confirmations and preserves legacy embedded history on the first switch',async()=>{
+  const f=fixture(),time=new Date().toISOString();
+  await f.store.mutate(db=>{
+    db.conversations.push({...a,id:'old-main',modelId:'worker',title:'ONE',coordinatorMain:true,archived:false,createdAt:time,updatedAt:time,messages:[
+      {id:'original',role:'user',content:'帮我看看myspace的项目，背景能不能改成橙色',createdAt:time},
+      {id:'clarification',role:'assistant',content:'你说的是当前工作文件夹里的 myspace 项目吗？确认后我就检查背景能不能改成橙色。',createdAt:time},
+    ]});
+    (db.chatOperations??=[]).push({...a,id:'previous',operationId:'local_confirmation_001',payloadHash:'hash',requestId:'coord_previous',conversationId:'old-main',assistantMessageId:'clarification',status:'completed',createdAt:time,updatedAt:time});
+  });
+  const {topicId}=await f.service.changeTopic(a,{operationId:'topic_local_switch_01',expectedTopicId:''},key);
+  let probes=0;
+  f.setRoute(()=>answer('你说的是哪一项？'));
+  await f.service.dispatch(a,{...input('topic_local_confirm_001','对，就是他'),topicId},key,undefined,undefined,undefined,async()=>{probes++;return readyLocalProbe();});
+  assert.equal(probes,0);assert.doesNotMatch(JSON.stringify(f.calls),/myspace/);
+  const records=(await f.store.read()).messages.filter(m=>m.conversationId==='old-main');
+  assert.deepEqual(records.slice(0,2).map(m=>m.id),['original','clarification']);
+});

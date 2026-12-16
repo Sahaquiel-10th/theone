@@ -63,6 +63,36 @@ function fixture(overrides: Partial<FluidPanelInputs> = {}) {
   return { clock, controller, attention, collapsed, changes, update };
 }
 
+test('compact workspace never opens an empty rail, including after onboarding and the last dismissal', () => {
+  const f = fixture({compact:true,hasActivity:false,activitySignal:'guide:unavailable'});
+  f.controller.open('activity');
+  f.controller.toggle('activity');
+  assert.equal(f.controller.snapshot().activityOpen,false);
+  assert.deepEqual(f.attention,[]);
+  f.update({activitySignal:'task:needs_input',hasActivity:true,activityProtected:true});
+  assert.equal(f.controller.snapshot().activityOpen,true);
+  f.update({activitySignal:'',hasActivity:false,activityReported:true});
+  assert.equal(f.controller.snapshot().activityOpen,false);
+  assert.deepEqual(f.collapsed,['activity']);
+  f.update({compact:false});
+  f.controller.toggle('activity');
+  assert.equal(f.controller.snapshot().activityOpen,true);
+});
+
+test('compact panels share one reading area and new progress does not interrupt a local task', () => {
+  const f = fixture({activitySignal:'task:running',localSignal:'local:running',localProtected:true});
+  assert.deepEqual(f.controller.snapshot(),{activityOpen:true,localOpen:true});
+  f.update({compact:true,hasActivity:true});
+  assert.deepEqual(f.controller.snapshot(),{activityOpen:false,localOpen:true});
+  f.update({activitySignal:'task:completed'});
+  assert.deepEqual(f.controller.snapshot(),{activityOpen:false,localOpen:true});
+  f.controller.toggle('activity');
+  assert.deepEqual(f.controller.snapshot(),{activityOpen:true,localOpen:false});
+  f.controller.open('local');
+  assert.deepEqual(f.controller.snapshot(),{activityOpen:false,localOpen:true});
+  assert.deepEqual(f.collapsed,['activity','local','activity']);
+});
+
 test('initial nonempty signal reveals once; unchanged inputs neither steal attention nor postpone the deadline', () => {
   const f = fixture({ activitySignal: 'task-1:running' });
   assert.deepEqual(f.controller.snapshot(), { activityOpen: true, localOpen: false });

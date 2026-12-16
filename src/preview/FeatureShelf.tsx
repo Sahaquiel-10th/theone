@@ -8,9 +8,9 @@ import {featureCategories} from '../../server/featureCategories';
 import {FeatureShelfCard} from './FeatureShelfCard';
 import './feature-workflow.css';
 export type FeatureChoice={usageMultiplier?:number;id:string;name:string;description:string;knowledgeMode?:string;category?:string;author?:string;access?:'purchased'|'free'|'enterprise'|'locked';purchaseLabel?:string;usageLabel?:string};
-type ShelfProps={active?:boolean;maxSelected?:number;api:typeof Api;models:{id:string;name:string;kind:string}[];selected:string[];onChoose:(feature:FeatureChoice,source?:HTMLElement)=>void;onDone?:()=>void;initialOperationId?:string;initialOpenRequest?:number;onRunStarted?:(run:FeatureRunSummary)=>void;onRunStatus?:(run:FeatureRunSummary)=>void;onOperationChange?:(operationId:string|undefined)=>void};
+type ShelfProps={active?:boolean;maxSelected?:number;api:typeof Api;models:{id:string;name:string;kind:string}[];selected:string[];onChoose:(feature:FeatureChoice,source?:HTMLElement)=>void;onDone?:()=>void;onTasks:()=>void;initialOperationId?:string;initialOpenRequest?:number;onRunStarted?:(run:FeatureRunSummary)=>void;onRunStatus?:(run:FeatureRunSummary)=>void;onOperationChange?:(operationId:string|undefined)=>void};
 /** The list remains a spatial anchor while a feature's working surface splits beside it. */
-export function FeatureShelf({active=true,maxSelected=8,api,selected,onChoose,onDone,initialOperationId,initialOpenRequest,onRunStarted,onRunStatus,onOperationChange}:ShelfProps) {
+export function FeatureShelf({active=true,maxSelected=8,api,selected,onChoose,onDone,onTasks,initialOperationId,initialOpenRequest,onRunStarted,onRunStatus,onOperationChange}:ShelfProps) {
  const [query,setQuery]=useState(''),[page,setPage]=useState(1),[category,setCategory]=useState('all');
  const [error,setError]=useState(''),[loading,setLoading]=useState(true),[refresh,setRefresh]=useState(0),[detail,setDetail]=useState<FeatureChoice|null>(null),[operation,setOperation]=useState(initialOperationId);
  const [utility,setUtility]=useState<'history'|'credentials'|null>(null),[list,setList]=useState<{items:FeatureChoice[];total:number}>({items:[],total:0});
@@ -18,7 +18,7 @@ export function FeatureShelf({active=true,maxSelected=8,api,selected,onChoose,on
  const detailHeading=useRef<HTMLHeadingElement>(null),operationChange=useRef(onOperationChange);operationChange.current=onOperationChange;
  useEffect(()=>{operationChange.current?.(active?operation:undefined);},[active,operation]);
  useEffect(()=>()=>operationChange.current?.(undefined),[]);
- useEffect(()=>{if(initialOperationId){setOperation(initialOperationId);setDetail(null);setUtility('history');}},[initialOperationId,initialOpenRequest]);
+ useEffect(()=>{if(initialOperationId){setOperation(initialOperationId);setDetail(null);setUtility('history');}else if(initialOpenRequest)showAvailable();},[initialOperationId,initialOpenRequest]);
  useEffect(()=>{if(active&&(detail||operation))detailHeading.current?.focus({preventScroll:true});},[detail,operation,active]);
  useEffect(()=>{if(utility)return;let live=true;setLoading(true);setError('');void api<typeof list>(`/api/features?q=${encodeURIComponent(query)}&category=${encodeURIComponent(category)}&page=${page}`).then(data=>{if(live)setList(data);}).catch(e=>{if(live){setList({items:[],total:0});setError(e.message);}}).finally(()=>{if(live)setLoading(false);});return()=>{live=false;};},[api,query,category,page,refresh,utility]);
  function showAvailable(){setUtility(null);closeDetail();}
@@ -36,7 +36,7 @@ export function FeatureShelf({active=true,maxSelected=8,api,selected,onChoose,on
  </section>:null;
  const primary=<div className="feature-shelf-list-anchor">
   <div className="feature-workflow-navigation"><nav className="feature-shelf-tabs" aria-label="Skills 范围"><button type="button" aria-pressed={!utility} onClick={showAvailable}>可用 Skills</button></nav><nav className="feature-workflow-utilities" aria-label="Skills 管理"><button type="button" aria-pressed={utility==='history'} onClick={()=>changeUtility('history')}><Clock3 size={14}/>运行记录</button><button type="button" aria-pressed={utility==='credentials'} onClick={()=>changeUtility('credentials')}><KeyRound size={14}/>工具连接</button></nav></div>
-  {utility==='history'?<FeatureRunHistory api={api} active={active} onOpen={run=>{setDetail(null);setOperation(run.operationId);}}/>:utility==='credentials'?<section className="feature-workflow-connections"><h3>工具连接</h3><p className="feature-selection-hint">查看、更新或撤销你本人的接口凭证。</p><MyToolCredentials api={api} inline/></section>:<>
+  {utility==='history'?<FeatureRunHistory api={api} active={active} onTasks={onTasks} onBrowse={showAvailable} onOpen={run=>{setDetail(null);setOperation(run.operationId);}}/>:utility==='credentials'?<section className="feature-workflow-connections"><h3>工具连接</h3><p className="feature-selection-hint">查看、更新或撤销你本人的接口凭证。</p><MyToolCredentials api={api} inline/></section>:<>
    <div className="feature-shelf-toolbar"><label className="feature-shelf-search"><Search size={15}/><input aria-label="搜索 Skills" placeholder="搜索 Skill 名称或用途" value={query} onChange={event=>{setQuery(event.target.value);setPage(1);}}/></label>{!loading&&!error?<span className="feature-shelf-total">共 {list.total} 项</span>:null}</div>
    <nav className="feature-shelf-categories" aria-label="Skills 分类">{[{id:'all',name:'全部'},...featureCategories].map(item=><button key={item.id} type="button" aria-pressed={category===item.id} onClick={()=>{setCategory(item.id);setPage(1);}}>{item.name}</button>)}</nav>
    {loading?<p role="status">正在读取 Skills…</p>:error?<div role="alert"><p>{error}</p><button type="button" onClick={()=>setRefresh(value=>value+1)}>重新加载</button></div>:<>

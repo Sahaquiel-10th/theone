@@ -52,7 +52,10 @@ type Notice = {
   outcome?: string;
   notionReceipt?:import('./taskRecovery').NotionReceiptView;
 };
+import type {TaskFollowUp, FollowUpChoice} from './taskFollowUp';
 type Snapshot = {
+  topicId?:string;
+  followUps?:TaskFollowUp[];
   clientScope?: string;
   history?: {hasMore:boolean;before?:string;total:number};
   enabled: boolean;
@@ -91,6 +94,7 @@ type Job = {
 };
 type Detail = { conversation: Conversation; jobs: Job[]; recovery?: import('./taskRecovery').TaskRecovery };
 export type CoordinatorSubmission = {
+  topicId?:string;
   outputDestination?: 'chat' | 'notion' | 'local';
   featureApprovals?: import('../server/featurePricing').FeatureApproval[];
   localExecution?: boolean;
@@ -120,8 +124,6 @@ export function useCoordinator(
     [outgoing, setOutgoing] = useCoordinatorScopedState<{id:string;text:string;createdAt?:string;priorIds:string[];failed?:boolean;notStarted?:boolean} | null>(scope,null),
     [progress, setProgress] = useCoordinatorScopedState<{phase:string;startedAt:string} | null>(scope,null),
     [details, setDetails] = useCoordinatorScopedState<Record<string, Detail>>(scope,{}),
-    [selected, setSelected] = useCoordinatorScopedState<string | null>(scope,null),
-    [bound, setBound] = useCoordinatorScopedState<string | null>(scope,null),
     [localPending, setPending] = useCoordinatorScopedState<string | null>(scope,null),
     [error, setError] = useCoordinatorScopedState(scope,""),
     [readIssues,setReadIssues] = useCoordinatorScopedState<CoordinatorReadIssues>(scope,{}),
@@ -129,6 +131,11 @@ export function useCoordinator(
     [settlement, setSettlement] = useCoordinatorScopedState<{operationId:string;status:string;taskId?:string;taskIds?:string[]} | null>(scope,null),
     [page, setPage] = useCoordinatorScopedState(scope,1);
   const snapshot=storedSnapshot?.clientScope===userId?storedSnapshot:null;
+  // Drop the old target synchronously when another tab changes topic. A late
+  // async restore cannot bind an old task to the newly rendered composer.
+  const topicScope=useMemo(()=>({scope,topicId:snapshot?.topicId??''}),[scope,snapshot?.topicId??'']);
+  const [selected,setSelected]=useCoordinatorScopedState<string|null>(topicScope,null);
+  const [bound,setBound]=useCoordinatorScopedState<string|null>(topicScope,null);
   const scopeRef=useRef(scope);scopeRef.current=scope;
   const live = useRef(true),
     sending = useRef<string|null>(null),
@@ -139,6 +146,8 @@ export function useCoordinator(
     pageRef = useRef(1),
     submissionError = useRef(""),
     resumeKey = useRef("");
+  const topicRequest=useMemo(()=>({current:false}),[scope]);
+  const [changingTopic,setChangingTopic]=useCoordinatorScopedState(scope,false);
   const settledReceipts=useMemo(()=>new Map<string,CoordinatorReceipt>(),[scope]);
   const receivedReceipts=useMemo(()=>new Map<string,CoordinatorReceipt>(),[scope]);
   const missingReceipts=useMemo(()=>new Set<string>(),[scope]);
@@ -407,8 +416,12 @@ export function useCoordinator(
     }catch(e){if(isCurrent())setHistoryError(e instanceof Error?e.message:'更早的记录暂时没打开，可以再试一次');}
     finally{if(isCurrent())setLoadingHistory(false);}
   }
-  async function submit(input: CoordinatorSubmission) {
+  async function submit(input: CoordinatorSubmission, onQueued?:()=>void) {
     assertCoordinatorInput(input.text);
+    if(topicRequest.current)throw Error('正在换话题，请稍等一下再发送。');
+    // Bind to the topic displayed when the user submitted. Do not silently
+    // retarget a turn after an asynchronous confirmation or another tab's switch.
+    input={...input,topicId:input.topicId??snapshot?.topicId};
     if (
       sending.current ||
       pendingRef.current ||
@@ -424,6 +437,7 @@ export function useCoordinator(
     setError("");
     saveCoordinatorDraft(userId,workspaceId,input);
     try {
+      onQueued?.();
       const provisional=input.operationId,payload=coordinatorSubmissionPayload(input);
       input={...payload,operationId:await chatSubmission(submissionScope,payload)};
       if(!isCurrent())throw new ApiError('登录账号已切换，旧页面的操作已取消',undefined,409,'SESSION_CHANGED');
@@ -444,6 +458,7 @@ export function useCoordinator(
       return input.operationId;
     } catch (e) {
       if(!isCurrent()||e instanceof ApiError&&e.code==='SESSION_CHANGED')throw e;
+      if(e instanceof ApiError&&['TOPIC_CHANGED','TOPIC_BUSY'].includes(e.code??''))void refresh();
       const known=receivedReceipts.get(input.operationId),rejected=unacceptedCoordinatorFailure(e);
       if(rejected&&!known){
         acceptReceipt(input.operationId,{status:'failed',failure:rejected,error:e instanceof Error?e.message:coordinatorRecoveryCopy(rejected)});
@@ -546,14 +561,58 @@ export function useCoordinator(
     if(!isCurrent())return;
     setSnapshot((old) =>
       old
-        ? { ...old, notices: applyReviewedReceipts(old.notices,ids) }
+        ? { ...old, notices:applyReviewedReceipts(old.notices,ids),
+            followUps:old.followUps?.map(item=>ids.includes(item.id)?{...item,read:true}:item) }
         : old,
     );
+  }
+  async function changeTopic(expectedTopicId:string,operationId:string,onAccepted?:(topicId:string)=>void){
+    if(!isCurrent()||sending.current||pendingRef.current||topicRequest.current)
+      throw Error('先等当前回复结束，再换话题。');
+    topicRequest.current=true;
+    setChangingTopic(true);
+    try{
+      const result=await boundedApi<{topicId:string;messageId:string}>('/api/coordinator/topic',{
+        method:'POST',body:JSON.stringify({operationId,expectedTopicId}),
+      });
+      if(!isCurrent())return false;
+      if(!result?.topicId||!result.messageId)throw Error('还没确认话题是否切换，请再核对一次。');
+      onAccepted?.(result.topicId);
+      await refresh().catch(()=>{});
+      if(!isCurrent())return false;
+      // An acknowledged boundary survives a transient failure of the next poll.
+      // Keep any newer topic already received from another tab.
+      setSnapshot(old=>old&&(old.topicId??'')===expectedTopicId?{...old,topicId:result.topicId}:old);
+      setBound(null);setSelected(null);setOutgoing(null);setFailureReply(null);
+      return true;
+    }catch(e){
+      if(isCurrent())void refresh().catch(()=>{});
+      if(e instanceof ApiError&&e.status&&e.status<500)throw e;
+      throw Error('还没确认是否切换。再点一次可核对原请求，聊天记录会保留。');
+    }finally{
+      topicRequest.current=false;
+      if(isCurrent())setChangingTopic(false);
+    }
+  }
+  async function setFollowUp(item:Pick<TaskFollowUp,'taskId'|'id'>,disposition:FollowUpChoice){
+    try{
+      const result=await boundedApi<{ok:boolean;receiptId:string;disposition:FollowUpChoice}>(
+        '/api/coordinator/tasks/'+encodeURIComponent(item.taskId)+'/follow-up',
+        {method:'POST',body:JSON.stringify({receiptId:item.id,disposition})});
+      if(!isCurrent())return;
+      if(!result?.ok||result.receiptId!==item.id||result.disposition!==disposition)throw Error('还没确认这次调整，请重新查看任务记录。');
+      setSnapshot(old=>old?{...old,
+        followUps:old.followUps?.flatMap(row=>row.id!==item.id||row.taskId!==item.taskId?[row]
+          :disposition==='closed'?[]:[{...row,disposition,read:true}]),
+        notices:applyReviewedReceipts(old.notices,[item.id]),
+      }:old);
+    }finally{if(isCurrent())void refresh().catch(()=>{});}
   }
   async function readAll() {
     const result=await api<{ids:string[];count:number}>("/api/coordinator/notices/read-all",{method:"POST",body:"{}"});
     if(!isCurrent())return;
-    setSnapshot(old=>old?{...old,notices:applyReviewedReceipts(old.notices,result.ids)}:old);
+    setSnapshot(old=>old?{...old,notices:applyReviewedReceipts(old.notices,result.ids),
+      followUps:old.followUps?.map(item=>result.ids.includes(item.id)?{...item,read:true}:item)}:old);
     await refresh();
   }
   async function resumeTask(id: string, latestOnly = false) {
@@ -660,6 +719,7 @@ export function useCoordinator(
     refresh,
     acknowledge,
     readAll,
+    changingTopic,changeTopic,setFollowUp,
     report: async (ids: string[]) => { const result=await api<{deferred?:boolean}>("/api/coordinator/reports", { method: "POST", body: JSON.stringify({ ids }) }); await refresh(); return !result.deferred; },
     resumeTask,
     retryTask,

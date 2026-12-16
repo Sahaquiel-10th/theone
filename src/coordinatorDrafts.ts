@@ -10,7 +10,7 @@ const ids=(value:unknown)=>Array.isArray(value)&&value.length<=100&&value.every(
 
 /** Copy only replay semantics and references, never files, tokens or arbitrary fields. */
 export function coordinatorSubmissionPayload(input:CoordinatorSubmission):Omit<CoordinatorSubmission,'operationId'> {
-  return {text:input.text,modelId:input.modelId,boundTaskId:input.boundTaskId,outputDestination:input.outputDestination,localExecution:input.localExecution,
+  return {...(input.topicId?{topicId:input.topicId}:{}),text:input.text,modelId:input.modelId,boundTaskId:input.boundTaskId,outputDestination:input.outputDestination,localExecution:input.localExecution,
     featureIds:input.featureIds?[...input.featureIds]:undefined,attachmentIds:input.attachmentIds?[...input.attachmentIds]:undefined,
     featureApprovals:input.featureApprovals?.map(({id,releaseId,version,multiplier})=>({id,releaseId,version,multiplier})),confirmedExternal:input.confirmedExternal,webSearch:input.webSearch};
 }
@@ -21,7 +21,7 @@ function clean(value:unknown,now:number):CoordinatorDraft|undefined {
   const age=now-Date.parse(draft.createdAt);
   if(typeof draft.operationId!=='string'||!draft.operationId||draft.operationId.length>300||typeof draft.text!=='string'||draft.text.length>200000||!Number.isFinite(age)||age<0||age>MAX_AGE||!['pending','failed','missing','review'].includes(draft.state))return;
   if(draft.attachmentIds!==undefined&&!ids(draft.attachmentIds)||draft.featureIds!==undefined&&!ids(draft.featureIds))return;
-  if(['modelId','boundTaskId'].some(key=>draft[key as 'modelId']!==undefined&&typeof draft[key as 'modelId']!=='string'))return;
+  if(['topicId','modelId','boundTaskId'].some(key=>draft[key as 'modelId']!==undefined&&typeof draft[key as 'modelId']!=='string'))return;
   if(draft.outputDestination!==undefined&&!['chat','notion','local'].includes(draft.outputDestination))return;
   if(['localExecution','confirmedExternal','webSearch'].some(key=>draft[key as 'localExecution']!==undefined&&typeof draft[key as 'localExecution']!=='boolean'))return;
   if(draft.featureApprovals!==undefined&&(!Array.isArray(draft.featureApprovals)||draft.featureApprovals.length>100||draft.featureApprovals.some(item=>!item||typeof item.id!=='string'||typeof item.releaseId!=='string'||!Number.isFinite(item.version)||!Number.isFinite(item.multiplier))))return;

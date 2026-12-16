@@ -13,6 +13,7 @@ import {MessageSources,type MessageSourceDetails} from './MessageSources';
 import {MessageAttachments} from './MessageAttachments';
 import type {MessageAttachment} from './preview/dispatchPreviewState';
 import {FluidSplitWorkspace} from './fluid/FluidSplitWorkspace';
+import {taskEntryCategory} from './taskAttention';
 
 type Thing = {
   id: string;
@@ -60,7 +61,7 @@ export function ThingsPanel({
   onSelect: (id: string) => void;
   onSend: (id: string, text: string) => void | Promise<void>;
   onWorkbench: (id: string) => void;
-  workbenchLabel?: string;
+  workbenchLabel?: string | null;
   onRemove?: (id:string)=>Promise<void>;
   taskNotice?: ReactNode;
   /** Already-created work shares the normal reading pane, never the compact
@@ -85,11 +86,14 @@ export function ThingsPanel({
     [errors, setErrors] = useState<Record<string,string>>({});
   const inFlight = useRef(new Set<string>());
   const [query, setQuery] = useState("");
-  const [category,setCategory]=useState<'active'|'review'|'ended'|'history'>('active');
+  const [selectedCategory,setCategory]=useState(()=>taskEntryCategory(items,selectedId));
+  const category=selectedCategory||'active';
   const [page, setPage] = useState(1);
   const selected = items.find((item) => item.id === selectedId && !item.archived);
   // Opening a task from chat should reveal its category, not an unrelated empty tab.
   useEffect(() => { if(selected){setCategory(selected.taskState || 'history');setPage(1);setQuery('');} }, [selected?.id,selected?.taskState]);
+  // Wait for the first page once. A refresh must not override an explicit tab choice.
+  useEffect(()=>{if(!selectedCategory&&!selected)setCategory(taskEntryCategory(items));},[items,selectedCategory,selected]);
   const reviewUnread=items.filter(item=>!item.archived&&item.taskState==='review'&&item.unread).length;
   const found = items.filter((item) =>
     !item.archived && item.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()) && (item.taskState||'history')===category,
@@ -182,10 +186,10 @@ export function ThingsPanel({
             <header className="things-thread-header">
               <div className="things-thread-title"><h2 title={selected.title}>{selected.title}</h2></div>
               <div className="things-thread-actions">
-              {fluid&&onCloseDetail?<button type="button" className="things-detail-return" aria-label="收起任务详情" title="收起任务详情" onClick={onCloseDetail}><ArrowLeft size={14} aria-hidden="true"/></button>:null}
-              <button type="button" className="task-continue-button" onClick={() => onWorkbench(selected.id)}>
+              {fluid&&onCloseDetail?<button type="button" className="things-detail-return" aria-label="返回任务列表" title="收起任务详情" onClick={onCloseDetail}><ArrowLeft size={14} aria-hidden="true"/><span>任务列表</span></button>:null}
+              {workbenchLabel?<button type="button" className="task-continue-button" onClick={() => onWorkbench(selected.id)}>
                 {workbenchLabel}
-              </button>
+              </button>:null}
               {onRemove?<ActionMenu label="更多任务操作"><button type="button" onClick={()=>{if(confirm('删除任务并停止待办？历史保留，可恢复；已发生的操作不会撤销。'))void onRemove(selected.id).catch(e=>setErrors(old=>({...old,[selected.id]:e.message})));}}>删除任务</button></ActionMenu>:null}
               </div>
             </header>

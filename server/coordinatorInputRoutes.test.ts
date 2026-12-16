@@ -46,3 +46,33 @@ test('a different owner using the same operation ID does not hide this owner len
  assert.equal(body.accepted,false);assert.equal(body.failure.outcome,'not_started');assert.equal(f.db.auditLogs.length,1);assert.equal(f.db.auditLogs[0].workspaceId,'wa');assert.equal(f.db.auditLogs[0].actorUserId,'ua');
  assert.equal(f.db.chatOperations!.length,1);assert.equal(f.calls,0);
 });
+
+test('topic HTTP switch is scoped and idempotent, stale tabs never append refusals to the new topic',async t=>{
+ const f=await fixture(t),stamp=new Date().toISOString();
+ f.db.conversations.push({...owner,id:'main',modelId:'none',coordinatorMain:true,title:'ONE',archived:false,messages:[],createdAt:stamp,updatedAt:stamp});
+ const request={operationId:'switch_topic_http_001',expectedTopicId:'',workspaceId:'wb',userId:'ub'};
+ const first=await f.post('/topic',request),receipt=await first.json();
+ assert.equal(first.status,200);assert.ok(receipt.topicId);assert.ok(receipt.messageId);
+ assert.deepEqual(await (await f.post('/topic',request)).json(),receipt);
+ assert.equal(f.db.messages.length,1);assert.equal(f.db.messages[0].kind,'topic');
+ assert.equal(f.db.messages[0].workspaceId,'wa');assert.equal(f.db.messages[0].userId,'ua');
+ const stale={operationId:'stale_tab_submission_01',text:'STALE_PRIVATE_DRAFT'};
+ f.db.chatOperations!.push({workspaceId:'wb',userId:'ub',id:'other-owner',operationId:stale.operationId,status:'completed'} as ChatOperation);
+ for(const draft of [stale,{...stale,topicId:''}]){
+  const response=await f.post('/messages',draft),body=await response.json();
+  assert.equal(response.status,409);assert.equal(body.code,'TOPIC_CHANGED');
+  assert.equal(body.accepted,false);assert.equal(body.historySaved,false);
+  assert.deepEqual(body.failure,{code:'topic_changed',stage:'accepting',outcome:'not_started'});
+  assert.match(body.error,/换话题.*没有发出.*放回输入框.*任务记录/);
+  assert.doesNotMatch(JSON.stringify(body),/STALE_PRIVATE_DRAFT/);
+ }
+ const staleSwitch=await (await f.post('/topic',{...request,operationId:'switch_stale_http_001'})).json();
+ assert.equal(staleSwitch.code,'TOPIC_CHANGED');assert.doesNotMatch(staleSwitch.error,/放回输入框/);
+ f.db.chatOperations!.push({...owner,id:'op',operationId:stale.operationId,requestId:'coord_receipt',conversationId:'main',status:'pending'} as ChatOperation);
+ const duplicate=await (await f.post('/messages',stale)).json();
+ assert.equal(duplicate.accepted,true);assert.equal(duplicate.failure.outcome,'unknown');
+ assert.match(duplicate.error,/请刷新.*先不要重复发送/);assert.doesNotMatch(duplicate.error,/没有发出|放回输入框/);
+ const conflict=await f.post('/topic',{operationId:'switch_topic_http_002',expectedTopicId:receipt.topicId});
+ assert.equal(conflict.status,409);assert.equal((await conflict.json()).code,'TOPIC_BUSY');
+ assert.equal(f.db.messages.length,1);assert.equal(f.calls,0);assert.equal(f.db.powerLedger.length,0);
+});

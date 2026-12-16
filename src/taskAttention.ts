@@ -21,3 +21,9 @@ export function taskEntrySelection(items:readonly {id:string;archived?:boolean;t
   const priority:Record<TaskCategory,number>={active:0,review:1,ended:2,history:3};
   return [...visible].sort((a,b)=>priority[a.taskState||'history']-priority[b.taskState||'history']||b.updatedAt.localeCompare(a.updatedAt))[0]?.id||'';
 }
+
+/** Compact view opens on the same category as desktop without selecting or reading a task. */
+export function taskEntryCategory(items:Parameters<typeof taskEntrySelection>[0],preferredId=''):TaskCategory|undefined {
+  const id=taskEntrySelection(items,preferredId);
+  return id ? items.find(item=>item.id===id)?.taskState||'history' : undefined;
+}

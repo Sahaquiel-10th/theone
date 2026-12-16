@@ -106,7 +106,7 @@ main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-b
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-thread-actions {display:flex;flex:0 0 auto;align-items:center;flex-wrap:nowrap;gap:5px;max-width:100%;}
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-thread-actions>button,
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-thread-actions .one-action-more>summary {display:inline-flex;align-items:center;justify-content:center;gap:4px;box-sizing:border-box;width:auto;min-height:32px;padding:5px 8px;border:1px solid var(--fluid-line);border-radius:8px;background:transparent;font-size:11px;line-height:1.4;white-space:nowrap;}
-main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-thread-actions>.things-detail-return {width:32px;min-width:32px;padding:6px;color:var(--fluid-muted);}
+main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-thread-actions>.things-detail-return {min-width:32px;padding:6px 9px;color:var(--fluid-muted);}
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-task-notice {flex:none;min-height:0;max-height:28%;margin:5px 0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;}
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-thread-messages {flex:1 1 0;min-height:0;padding:12px 2px 8px;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--fluid-line) transparent;font-size:14px;line-height:1.75;}
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-thread-messages article {padding:2px 0 8px;margin:0 0 12px;}
@@ -140,3 +140,23 @@ main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-d
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-density .things-thread-messages .welcome-guide-card strong {font-size:14px;line-height:1.5;}
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-density .things-thread-messages .welcome-guide-card small {font-size:11px;line-height:1.5;margin-top:2px;}
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-density .things-thread-messages .welcome-guide-card button {min-height:32px;padding:5px 9px;font-size:12px;}
+
+@media(max-width:720px) {
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-thread>.things-thread-header {flex-wrap:wrap;gap:4px;}
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-thread-title {flex:1 1 100%;}
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-thread-title>h2 {white-space:normal;overflow-wrap:anywhere;font-size:15px;max-height:4.35em;overflow-y:auto;}
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-thread-actions {width:100%;flex-wrap:wrap;}
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-thread-actions>.one-action-more {margin-left:auto;}
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-compose-toolbar {display:flex;flex-wrap:wrap;}
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-compose-actions {margin-left:auto;}
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-compose>textarea {font-size:16px;}
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-thread :is(.things-compose-actions>button,.things-compose-destination .destination-trigger,.things-thread-actions>button,.things-thread-actions .one-action-more>summary) {flex-direction:row;min-height:38px;min-width:38px;font-size:12px;}
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-list .things-task-label {white-space:normal;overflow-wrap:anywhere;}
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-list .things-list-items>button {height:auto;flex-basis:auto;}
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-list .task-category-tabs {flex-wrap:wrap;}
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-list .task-category-tabs>button {flex:1 0 auto;min-height:36px;}
+}
+@media(max-width:720px) and (max-height:580px) {
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-task-split>.fluid-split-secondary {overflow-y:auto;}
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-task-split .things-thread {min-height:420px;}
+}

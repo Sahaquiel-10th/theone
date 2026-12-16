@@ -662,9 +662,38 @@ test('budget recovery actions are not labeled as requested content',()=>{
   assert.match(brief,/可用电力或本次使用上限/);assert.match(brief,/调整本次预算/);
   assert.doesNotMatch(brief,/你可以先补充|开始处理最新要求/);
 });
+test('history pages preserve archived task links by assistant message without exposing their content or other owners', async () => {
+  const db = fixture(), main = db.conversations.find(c => c.id === 'main-a')!;
+  const archived = conversation('archived'), otherUser = conversation('other-user', { ...a, userId: 'b' });
+  const otherSpace = conversation('other-space', { ...a, workspaceId: 'wb' });
+  archived.archived = true;
+  archived.title = '私有归档标题';
+  archived.messages.push({ id: 'private', role: 'assistant', content: '私有归档正文', createdAt: timestamp });
+  db.conversations.push(archived, otherSpace, otherUser, conversation('unrelated'));
+  for (let i = 0; i <= 40; i++) main.messages.push({ id: 'm' + i, role: i === 1 ? 'user' : 'assistant', content: '合成消息', createdAt: timestamp });
+  const operation = { ...a, id: 'dispatch', operationId: 'dispatch', requestId: 'coord_dispatch', payloadHash: '', status: 'completed' as const,
+    conversationId: main.id, assistantMessageId: 'm40', dispatchedTaskId: archived.id, createdAt: timestamp, updatedAt: timestamp };
+  db.chatOperations!.push(
+    { ...operation, dispatchedTaskIds: [archived.id, otherUser.id, otherSpace.id, 'missing', main.id] },
+    { ...operation, id: 'old', assistantMessageId: 'm0' },
+    { ...operation, id: 'wrong-role', assistantMessageId: 'm1' },
+    { ...operation, id: 'wrong-parent', conversationId: archived.id, dispatchedTaskId: 'unrelated' },
+    { ...operation, id: 'wrong-owner', userId: 'b', dispatchedTaskId: 'unrelated' },
+    { ...operation, id: 'wrong-space', workspaceId: 'wb', dispatchedTaskId: 'unrelated' },
+  );
+  const coordinator = service(db), snapshot = await coordinator.state(a);
+  const earlier = await coordinator.history(a, snapshot.history.before);
+  assert.deepEqual(snapshot.links, [{ messageId: 'm40', taskId: archived.id }]);
+  assert.deepEqual(earlier.links, [{ messageId: 'm0', taskId: archived.id }]);
+  assert.equal(snapshot.tasks.length, 0);
+  assert.doesNotMatch(JSON.stringify([snapshot, earlier]), /私有归档|other-space|other-user|unrelated/);
+  assert.deepEqual((await coordinator.state(b)).links, []);
+});
+
 test('coordinator snapshot keeps reported but unreviewed results, correct badge count and all batch links', async () => {
   const db = fixture(), own = cloud(db, 'one', a, { text: '第一任务结果' }), second = cloud(db, 'two', a, { text: '第二任务结果' });
   cloud(db, 'other', b, { text: 'foreign secret' });
+  db.conversations.find(c => c.id === 'main-a')!.messages.push({ id: 'accepted', role: 'assistant', content: '已开始处理', createdAt: timestamp });
   db.chatOperations!.push({ ...a, id: 'batch-accept', operationId: 'batch-accept', payloadHash: '', requestId: 'coord_batch', status: 'completed',
     assistantMessageId: 'accepted', conversationId: 'main-a', dispatchedTaskId: own.task.id, dispatchedTaskIds: [own.task.id, second.task.id, 'foreign-task'], createdAt: timestamp, updatedAt: timestamp });
   const coordinator = service(db);
@@ -793,4 +822,73 @@ test('an owned captured old local round reports from immutable evidence without 
   assert.deepEqual(pendingTaskResults(db,a).map(result=>result.id),['same-local_1']);
   assert.deepEqual(unreviewedTaskResults(db,a).map(result=>result.id),['same-local_1']);
   assert.equal(other.reportedToCoordinatorAt,undefined);
+});
+
+test('reading a report keeps its follow-up, shelving survives reload, closing never changes work or delivery',async()=>{
+  const db=fixture(),{operation,task}=cloud(db,'receipt-one',a,{state:'failed',outcome:'needs_input',text:'请补充人数'});
+  const svc=service(db);
+  const report=appendTaskResultReport(db,a,{ids:[operation.id]});
+  await svc.acknowledgeAll(a,async()=>{});
+  const first=await svc.state(a);
+  assert.equal(first.notices.length,0);
+  assert.equal(first.followUps.length,1);
+  assert.equal(first.followUps[0].reportMessageId,report.messageId);
+  assert.equal(first.followUps[0].read,true);
+  assert.equal(first.followUps[0].disposition,'active');
+  const history=structuredClone(task.messages);
+  const set=(disposition:string)=>svc.followUp(a,task.id,{receiptId:operation.id,disposition},async()=>{});
+  await set('shelved');
+  assert.equal((await service(db).state(a)).followUps[0].disposition,'shelved');
+  await set('active');
+  assert.equal((await svc.state(a)).followUps[0].disposition,'active');
+  await set('closed');await set('closed');
+  assert.equal((await svc.state(a)).followUps.length,0);
+  assert.equal(operation.workRun!.state,'failed');
+  assert.equal(operation.workRun!.resultOutcome,'needs_input');
+  assert.deepEqual(task.messages,history);
+  assert.equal(db.chatOperations!.filter(o=>o.workRun).length,1);
+  operation.workRun!.reportRevision=2;
+  const next=await svc.state(a);
+  assert.equal(next.followUps[0].id,'receipt-one_r2');
+  assert.equal(next.followUps[0].disposition,'active');
+  await assert.rejects(set('closed'),/新进展/);
+});
+
+test('new work supersedes recovery controls and another owner or workspace cannot change a receipt',async()=>{
+  const db=fixture(),{operation,task}=cloud(db,'attempt-a',a,{state:'failed',outcome:'partial',text:'已保存初稿'});
+  const svc=service(db);
+  const body={receiptId:operation.id,disposition:'closed'};
+  const other={userId:'b',workspaceId:'wa'};
+  db.workspaceMembers.push({...db.workspaceMembers[0],...other});
+  for(const s of [b,other]){
+    assert.deepEqual((await svc.state(s)).followUps,[]);
+    await assert.rejects(svc.followUp(s,task.id,body,async()=>{}));
+  }
+  await assert.rejects(svc.followUp(a,task.id,{...body,workspaceId:'wa'},async()=>{}));
+  await assert.rejects(svc.followUp(a,task.id,body,async()=>{throw Error('key removed')}));
+  assert.equal(task.taskFollowUp,undefined);
+  assert.equal((await svc.state(a)).followUps[0].state,'partial');
+  db.chatOperations!.push({...operation,id:'attempt-b',createdAt:'2026-10-14T01:00:01.000Z',status:'pending',
+    workRun:{...operation.workRun!,state:'queued'}});
+  assert.deepEqual((await svc.state(a)).followUps,[]);
+  await assert.rejects(svc.followUp(a,task.id,body,async()=>{}),/新进展/);
+});
+
+test('local receipt round and history origin govern follow-ups, independent of the notice cap',async()=>{
+  const db=fixture(),item=local(db,'local-review');
+  item.status='failed';item.finalResponse='执行未完成';
+  const svc=service(db);
+  const first=(await svc.state(a)).followUps[0];
+  assert.equal(first.taskId,item.conversationId);
+  await svc.followUp(a,item.conversationId,{receiptId:first.id,disposition:'shelved'},async()=>{});
+  item.reportRound=1;
+  const next=(await svc.state(a)).followUps[0];
+  assert.notEqual(first.id,next.id);assert.equal(next.disposition,'active');
+  db.conversations.find(c=>c.id===item.conversationId)!.archived=true;
+  const old=cloud(db,'old-notice',a,{state:'failed'});
+  old.operation.updatedAt='2026-01-01T00:00:00Z';
+  for(let i=0;i<51;i++)cloud(db,'follow-'+i,a,{state:'failed',text:'失败'});
+  const result=await svc.state(a);
+  assert.equal(result.followUps.length,51);
+  assert.ok(result.followUps.every(item=>item.id.startsWith('follow-')));
 });

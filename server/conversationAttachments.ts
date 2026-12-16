@@ -30,6 +30,8 @@ export function restoreConversationMessages(conversation: Pick<Conversation, "id
     .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
     .map(message => ({
       id: message.id, role: message.role, content: message.content, imageUrl: message.imageUrl,
+      ...(message.topicId ? {topicId: message.topicId} : {}),
+      ...(message.kind ? {kind: message.kind} : {}),
       finishReason: message.finishReason,
       rejectedSubmission: message.rejectedSubmission,
       sources: message.sources, modelId: message.modelId, createdAt: message.createdAt,

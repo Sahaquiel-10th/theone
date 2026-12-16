@@ -10,7 +10,7 @@ test('current recovery evidence wins over a generic failure label in task activi
  assert.equal(transferRecoveryAction({...base,recovery:{kind:'reconciling',message:'自动核对'}}).label,'查看进展');
  assert.equal(transferRecoveryAction({...base,recovery:{kind:'connection',message:'恢复连接后继续'}}).label,'查看并处理');
 });
-import {taskCategory,taskUiOutcome,taskEntrySelection} from './taskAttention';
+import {taskCategory,taskUiOutcome,taskEntrySelection,taskEntryCategory} from './taskAttention';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {TaskTransferRail,dismissibleReceiptIds} from './TaskTransferRail';
@@ -127,5 +127,12 @@ test('task overview arrives at one useful detail without losing a remembered sel
  assert.equal(taskEntrySelection(items,'archived'),'active');
  assert.equal(taskEntrySelection(items.filter(item=>item.id!=='active')),'result');
  assert.equal(taskEntrySelection([]),'');
+ assert.equal(taskEntryCategory([]),undefined);
+ assert.equal(taskEntryCategory(items),'active');
+ assert.equal(taskEntryCategory(items,'result'),'review');
+ assert.equal(taskEntryCategory(items,'old'),'history');
+ assert.equal(taskEntryCategory([{...items[1],unread:false},items[3]]),'review');
+ assert.equal(taskEntryCategory([{...items[0],taskState:'ended'}]),'ended');
+ assert.equal(taskEntryCategory([{id:'chat',updatedAt:'today'}]),'history');
  assert.deepEqual(items,before);
 });

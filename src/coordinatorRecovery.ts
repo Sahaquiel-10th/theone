@@ -6,7 +6,7 @@ export const coordinatorFailureCodes = [
   'tool_parameters_failed','input_template_required','tool_configuration_unavailable','tool_effect_unconfirmed',
   'feature_unavailable','model_unconfigured','power_insufficient','budget_exceeded','billing_unavailable',
   'key_required','source_authorization','source_unavailable','source_context_unavailable','notion_authorization','notion_unconfirmed',
-  'local_unavailable','account_unavailable','submission_invalid','input_too_long','material_limit','conversation_busy','task_not_found','queue_full',
+  'local_unavailable','account_unavailable','submission_invalid','input_too_long','material_limit','conversation_busy','topic_changed','task_not_found','queue_full',
   'local_device_offline','local_folder_missing','local_folder_denied','local_folder_unavailable','local_executor_unready',
   'local_busy','local_attachments_unsupported','local_tool_unavailable','local_readiness_unknown','local_tool_invalid',
   'local_binding_changed','local_execution_unconfirmed','local_workflow_unsupported',
@@ -76,6 +76,7 @@ const failureCopy:Record<CoordinatorFailureCode,string>={
   material_limit:'喵，已选原始材料最多 8 份、合计 256,000 个字符。这次还没开始新的处理，原文都会保留。请减少材料，或明确告诉我“只用本轮材料”，再继续；我不会自行丢掉旧材料。',
   submission_invalid:'这条要求没能正确提交。请刷新页面，确认文字、附件和所选功能，再发送一次。',
   conversation_busy:'前一条要求还在处理中。先等它返回，或点“停止回复”结束等待，再发送新的要求。',
+  topic_changed:'主对话已换话题，还没确认这条消息的处理结果。请刷新查看原消息和「任务记录」，先不要重复发送。',
   task_not_found:'这件任务暂时找不到了。请到任务列表确认它是否还在；需要新做一件事时，直接说明新的要求就好。',
   queue_full:'手头待处理的任务有点多，暂时接不下新的一件。请先完成或停止一些任务，再把这条要求交给我。',
   dispatch_not_started:'我这轮没把任务交出去，还没有新的任务开始。不是让你重新配置电脑；可以重新发送要做的这一步，若仍卡住请联系管理员核对。',
@@ -111,6 +112,7 @@ export function coordinatorRecoveryCopy(reason:string|CoordinatorFailure,interru
   if(interrupted)return failureCopy.stopped;
   const failure=typeof reason==='string'?legacyFailure(reason):parseCoordinatorFailure(reason)??legacyFailure('');
   const copy=failureCopy[failure.code];
+  if(failure.code==='topic_changed'&&failure.outcome==='not_started')return '主对话已换话题，这条消息没有发出。要在当前话题发送，请点原消息下方的「放回输入框」，核对内容后再发送。要继续原任务，请从「任务记录」打开它。';
   if(failure.code==='tool_invalid'&&failure.stage==='planning'&&failure.outcome==='not_started')return '喵，执行步骤没安排对，这次还没开工。原要求已经保留；稍后重试这条消息，若仍卡住，请联系管理员核对。';
   if(['model_unavailable','model_timeout','model_rate_limited','model_auth','model_request_rejected','model_empty','model_invalid_response'].includes(failure.code)&&failure.outcome!=='not_started'){
     const cause=copy.split('。')[0]+'。';

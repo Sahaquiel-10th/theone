@@ -5,6 +5,24 @@ import test from 'node:test';
 const css = readFileSync(new URL('./fluid-workspace.css', import.meta.url),'utf8');
 const scenes = readFileSync(new URL('./fluid-scenes.css', import.meta.url),'utf8');
 
+test('compact task headings take up real space above the scrolling body and leave room for stop controls', () => {
+  const compact = css.split('[data-fluid-desktop="false"] :is(.fluid-activity-panel,.fluid-local-panel) {')[1]?.split('}')[0];
+  assert.match(compact, /flex:\s*none/);
+  assert.match(compact, /overflow:\s*hidden/);
+  const heading = css.split('[data-fluid-desktop="false"] :is(.fluid-activity-panel,.fluid-local-panel) > .fluid-panel-heading {')[1]?.split('}')[0];
+  assert.match(heading, /position:\s*static/);
+  assert.match(heading, /min-height:\s*40px/);
+  assert.match(css, /\[data-task-progress-anchor\] \{[^}]*max-width:\s*100%/);
+  assert.match(css, /\.task-transfer-row :is\(strong, small,[^}]*-webkit-line-clamp:\s*unset/);
+});
+
+test('phone Skills and task details can use the whole pane without unmounting their lists', () => {
+  const phone = css.split('@media (max-width: 720px) {')[1]?.split('@media')[0];
+  assert.match(phone,/\.things-task-split, \.feature-workflow-split/);
+  assert.match(phone,/\[data-split-open="true"\].*\.fluid-split-primary \{ display: none/);
+  assert.match(phone,/\.fluid-split-secondary\) \{[^}]*width: calc\(100% - 4px\)/);
+});
+
 function luminance(block: string, token: string) {
   const hex = block.match(new RegExp('--fluid-' + token + ':\\s*#([\\da-f]{6});','i'))?.[1];
   assert.ok(hex, token + ' should be opaque');

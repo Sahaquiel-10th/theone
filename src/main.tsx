@@ -1,3 +1,4 @@
+import {confirmAction} from './ConfirmAction';
 import {coordinatorInputFeedback,coordinatorInputHint} from './coordinatorInput';
 import {OneEye,type OneEyeMood} from './OneEye';
 import {OneFluidSurface,getFluidLayout,type FluidFrame as FluidProgress} from "./fluid/OneFluidSurface";
@@ -61,6 +62,9 @@ import {runtimeNoticeSeen, rememberRuntimeNotice} from './runtimeNoticeMemory';
 import {executionNeedsReview} from './executionReview';
 import {executionCanContinue,executionContinuationRequest,executionCancellationRequest,executionForHandoff,executionRecovery,executionResumeInstruction} from './executionRecovery';
 import {ExecutionReconcileStop} from './ExecutionReconcileStop';
+import {withTaskFollowUps} from './taskFollowUp';
+import {FollowUpList,TopicControl} from './TaskRecordControls';
+import './task-record-controls.css';
 import {TaskTransferRail, dismissibleReceiptIds, visibleTransfers, transferSettled, type Transfer} from './TaskTransferRail';
 import {taskCategory,taskUiOutcome,taskEntrySelection} from './taskAttention';
 import {taskRetryScope} from './taskRetryScope';
@@ -68,8 +72,8 @@ import {notionReceiptForReview,notionWorkflowNeedsReview,unstartedLocalInput} fr
 import {taskConversationView} from './taskConversationView';
 import {friendlyExecutionProgress,readCapturedNotices} from './friendlyTaskStatus';
 import {internalTaskId} from './taskLink';
-import {claimInitialTaskLink,settleInitialTaskLink,coordinatorTaskConversation} from './coordinatorTaskView';
-import { ConversationHistoryRow } from './ConversationHistoryRow';
+import {claimInitialTaskLink,settleInitialTaskLink,coordinatorTaskConversation,mergeHistoryPage,readTaskLink,rememberHistoryRecord,saveArchiveState,type TaskLinkReview} from './coordinatorTaskView';
+import { ConversationHistoryRow, TaskLinkDialog } from './ConversationHistoryRow';
 import {TaskWorkflowProgress} from './TaskWorkflowProgress';
 import {TaskAvailableResults} from './TaskAvailableResults';
 import {TaskRecoveryGuidance} from './TaskRecoveryGuidance';
@@ -768,7 +772,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
   const conversationPageSize = 30;
   const [models, setModels] = useState<Model[]>([]);
   const [storedConversations, setConversations] = useState<Conversation[]>([]);
-  const listedConversations: Conversation[] = demo.enabled ? demo.state.tasks.map(task => ({id: task.id, title: task.title, userId: user.id, modelId: 'preview-model', archived: false, messagesLoaded: true, createdAt: user.createdAt, updatedAt: user.createdAt, messages: task.messages.map(message => ({id:message.id,role:message.role,content:message.text,createdAt:user.createdAt}))})) : coordinator.enabled ? [...coordinator.state.tasks.map(task=>{const detail=coordinator.details[task.id]?.conversation,old=storedConversations.find(c=>c.id===task.id),meta=coordinator.snapshot?.tasks.find(c=>c.id===task.id);return detail?{...detail,messagesLoaded:true}:old||{id:task.id,title:task.title,userId:user.id,modelId:models.find(m=>m.isDefault)?.id||models[0]?.id||'',archived:false,messagesLoaded:false,messages:[],createdAt:user.createdAt,updatedAt:meta?.updatedAt||user.createdAt};}),...storedConversations.filter(c=>!coordinator.state.tasks.some(t=>t.id===c.id)&&!(c as Conversation&{coordinatorMain?:boolean}).coordinatorMain)] : storedConversations;
+  const listedConversations: Conversation[] = demo.enabled ? demo.state.tasks.map(task => ({id: task.id, title: task.title, userId: user.id, modelId: 'preview-model', archived: false, messagesLoaded: true, createdAt: user.createdAt, updatedAt: user.createdAt, messages: task.messages.map(message => ({id:message.id,role:message.role,content:message.text,createdAt:user.createdAt}))})) : coordinator.enabled ? [...coordinator.state.tasks.map(task=>{const old=storedConversations.find(c=>c.id===task.id),meta=coordinator.snapshot?.tasks.find(c=>c.id===task.id);return old||{id:task.id,title:task.title,userId:user.id,modelId:models.find(m=>m.isDefault)?.id||models[0]?.id||'',archived:false,messagesLoaded:false,messages:[],createdAt:user.createdAt,updatedAt:meta?.updatedAt||user.createdAt};}),...storedConversations.filter(c=>!coordinator.state.tasks.some(t=>t.id===c.id)&&!(c as Conversation&{coordinatorMain?:boolean}).coordinatorMain)] : storedConversations;
   const conversations=coordinator.enabled?listedConversations.map(item=>coordinatorTaskConversation(item,coordinator.details)):listedConversations;
   const [conversationPage, setConversationPage] = useState(1);
   const [hasMoreConversations, setHasMoreConversations] = useState(false);
@@ -848,6 +852,24 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [pendingAttachments, setPendingAttachments] = useState<AttachmentSummary[]>([]);
   const [uploadingAttachments, setUploadingAttachments] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [shelvedReminder,setShelvedReminder]=useState('');
+  useEffect(()=>{
+    if(!shelvedReminder)return;
+    const timer=window.setTimeout(()=>setShelvedReminder(''),8000);
+    return ()=>window.clearTimeout(timer);
+  },[shelvedReminder]);
+  const [archiveFeedback, setArchiveFeedback] = useState<Pick<Conversation, 'title' | 'archived'> | null>(null);
+  useEffect(() => {
+    if (!archiveFeedback) return;
+    const timer = window.setTimeout(() => setArchiveFeedback(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [archiveFeedback]);
+  const [taskReview, setTaskReview] = useState<TaskLinkReview<Conversation> | null>(null);
+  const taskLinkRequest = useRef<{ id: string } | null>(null);
+  const historyPageRequest = useRef(0);
+  const historySelection = useRef({ activeId, thingId });
+  historySelection.current = { activeId, thingId };
+  const historyOwner = { userId: user.id, workspaceId: user.access?.workspaceId ?? user.defaultWorkspaceId };
   const [historyQuery, setHistoryQuery] = useState("");
   const [knowledgeConnection, setKnowledgeConnection] = useState<KnowledgeConnection>({
     provider: "getnote",
@@ -914,11 +936,22 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
   composeKeyRef.current = preview.enabled || composeNew || !activeId ? "new" : activeId;
   const currentDraftRef = useRef({ content, attachments: pendingAttachments });
   const restoreSequence=useRef(0);
-  const restoreContext={userId:user.id,workspaceId:user.access?.workspaceId??user.defaultWorkspaceId,
+  const restoreContext={topicId:coordinator.snapshot?.topicId??'',userId:user.id,workspaceId:user.access?.workspaceId??user.defaultWorkspaceId,
     uploadingAttachments,composeMode,outputDestination,draftModelId,boundTask:coordinator.state.boundTask,pending:Boolean(coordinator.state.pending)};
   const restoreContextRef=useRef(restoreContext);
   restoreContextRef.current=restoreContext;
   const restoredCoordinatorSubmission=useRef<CoordinatorSubmission|null>(null);
+  const lastTopic=useRef<string|undefined>(undefined);
+  const acceptedTopic=useRef<string|undefined>(undefined);
+  const reviewTopicDraft=useRef(false);
+  useEffect(()=>{
+    const topic=coordinator.enabled?restoreContext.topicId:undefined;
+    if(lastTopic.current!==undefined&&topic!==undefined&&lastTopic.current!==topic){
+      restoredCoordinatorSubmission.current=null;
+      reviewTopicDraft.current=acceptedTopic.current!==topic&&!!(currentDraftRef.current.content.trim()||currentDraftRef.current.attachments.length||selectedFeaturesRef.current.length);
+    }
+    lastTopic.current=topic;
+  },[coordinator.enabled,restoreContext.topicId]);
   currentDraftRef.current = { content, attachments: pendingAttachments };
   useEffect(()=>{
     const receive=(event:Event)=>{
@@ -972,7 +1005,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
   // execution lock. Confirmation and result reconciliation must not flash white.
   const executionAppearance = useExecutionAppearance({userId:user.id,workspaceId:user.access?.workspaceId??user.defaultWorkspaceId},executionTasks);
   const activeExecutionMode = executionAppearance.active;
-  const targetLoading = preview.enabled ? Boolean(preview.state.pending) || Boolean(loadingByConversation[activeLoadingKey]) : !composeNew && activeLoading;
+  const targetLoading = preview.enabled ? Boolean(preview.state.pending) || coordinator.changingTopic || Boolean(loadingByConversation[activeLoadingKey]) : !composeNew && activeLoading;
   const studioIdle = view === "chat" && !activeId && (!preview.enabled || previewHome);
   const taskScroll = useFollowLatest<HTMLElement>(activeId, workspaceContentMounted && view === 'chat' && Boolean(active));
   const activePreparing = preparingExecution && preparingConversationId === activeId;
@@ -993,11 +1026,14 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
   const lampTasks = preview.enabled ? preview.state.tasks.filter(task=>task.unread && !dismissedResults.includes(`${task.id}:${task.messages.filter(message=>message.role==='assistant').at(-1)?.id}`)) : [];
   const lampKey=lampTasks.map(task=>`${task.id}:${task.messages.filter(message=>message.role==='assistant').at(-1)?.id}`).join('|');
   const coordinatorMetas = coordinator.snapshot?.transfers || coordinator.snapshot?.tasks || [];
-  const transfers: Transfer[] = [...coordinatorMetas.filter(t => t.running || t.queued || t.reconciling || t.state==='reconciling' || t.localPrepared || t.state==='prepared_local').map(t => ({id:`work:${t.id}`,taskId:t.id,title:t.title,phase:t.phase,state:t.state||(t.running?'running':t.reconciling?'reconciling':t.paused?'paused':t.localPrepared?'prepared_local':'queued'),reportable:false})),
+  const baseTransfers: Transfer[] = [...coordinatorMetas.filter(t => t.running || t.queued || t.reconciling || t.state==='reconciling' || t.localPrepared || t.state==='prepared_local').map(t => ({id:`work:${t.id}`,taskId:t.id,title:t.title,phase:t.phase,state:t.state||(t.running?'running':t.reconciling?'reconciling':t.paused?'paused':t.localPrepared?'prepared_local':'queued'),reportable:false})),
     ...(coordinator.snapshot?.notices ?? []).map(n => ({id:n.id,taskId:n.taskId,title:n.title||conversations.find(c=>c.id===n.taskId)?.title||'这件事',state:n.state,reported:n.reported,read:n.read,outcome:n.outcome,reportable:true})),
     ...executionTasks.filter(t=>isExecutionRunning(t)).map(t=>({id:t.id,taskId:t.conversationId,title:conversations.find(c=>c.id===t.conversationId)?.title||'本机任务',state:t.status,local:true,reportable:false}))];
+  const archivedTaskIds=new Set(conversations.filter(c=>c.archived).map(c=>c.id));
+  const followUps=(coordinator.snapshot?.followUps??[]).filter(item=>!archivedTaskIds.has(item.taskId));
+  const transfers=withTaskFollowUps(baseTransfers,followUps);
   const unviewedResultCount=new Set((coordinator.snapshot?.notices||[]).filter(n=>!n.read).map(n=>n.taskId)).size;
-  const uniqueTransfers = [...new Map(transfers.map(t=>[t.id,t])).values()].map(task=>({...task,recovery:coordinator.snapshot?.transfers?.find(t=>t.id===task.taskId)?.recovery||coordinator.snapshot?.tasks.find(t=>t.id===task.taskId)?.recovery,workflow:coordinatorMetas.find(t=>t.id===task.taskId)?.workflow,updatedAt:
+  const uniqueTransfers = [...new Map(transfers.map(t=>[t.id,t])).values()].map(task=>({...task,recovery:task.recovery||coordinator.snapshot?.transfers?.find(t=>t.id===task.taskId)?.recovery||coordinator.snapshot?.tasks.find(t=>t.id===task.taskId)?.recovery,workflow:task.workflow||coordinatorMetas.find(t=>t.id===task.taskId)?.workflow,updatedAt:task.updatedAt||
     coordinator.snapshot?.notices.find(n=>n.id===task.id)?.updatedAt
     || executionTasks.find(t=>t.id===task.id)?.updatedAt
     || coordinatorMetas.find(t=>t.id===task.taskId)?.updatedAt}));
@@ -1016,13 +1052,20 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
     setFluidAttention(old=>({target:owner,version:old.version+1}));
   }
   const fluidFeedback = visibleTransfers(uniqueTransfers);
+  const waitingCount=fluidFeedback.filter(task=>task.followUp).length;
   const fluidReminderCount=unviewedResultCount+attentionCount+featureRuns.filter(run=>run.status!=='pending').length;
   const fluidLocalTask = runningExecutions.find(task=>task.id===takeoverTaskId) || runningExecutions[0] || executionTasks.find(task=>task.id===executionAppearance.waiting?.id) || executionTasks.find(task=>task.id===takeoverTaskId) || executionTask;
-  const fluidActivitySignal = [...fluidFeedback.map(task=>`${task.id}:${task.state}:${task.outcome||''}`),...featureRuns.map(run=>`feature:${run.operationId}:${run.status}`),...(attentionCount?[`attention:${attentionCount}`]:[]),...(delivery&&delivery.operationId!==dismissedDelivery?[`guide:${delivery.operationId}:${delivery.state}`]:[])].sort().join('|');
+  const fluidDesktop = fluidSize.viewportWidth>=1100 && fluidSize.viewportHeight>=584;
+  const visiblePractice = !curiousVisible&&view==='chat'&&workLayer!=='guide'&&storyHidden&&profile.onboarding.journey?.experience===5&&profile.onboarding.journey.stage==='ready' ? profile.onboarding.journey : undefined;
+  const visibleDelivery = !curiousVisible&&delivery&&delivery.operationId!==dismissedDelivery&&view==='chat'&&(storyHidden||profile.onboarding.journey?.stage==='complete') ? delivery : undefined;
+  const visibleHandbookNotice = !curiousVisible&&!delivery&&handbookNotice&&view==='chat';
+  const fluidActivitySignal = [...(coordinator.enabled?fluidFeedback:[]).filter(task=>!task.followUp||!task.read).map(task=>`${task.id}:${task.state}:${task.outcome||''}`),...featureRuns.map(run=>`feature:${run.operationId}:${run.status}`),...(attentionCount?[`attention:${attentionCount}`]:[]),...(visibleDelivery?[`guide:${visibleDelivery.operationId}:${visibleDelivery.state}`]:[])].sort().join('|');
   const runtimeNotice=Boolean(runtimeUpdate?.available||runtimeUpdate&&runtimeUpdateConfirmed(runtimeUpdate)&&runtimeUpdate.confirmation?.requestId!==dismissedRuntimeReceipt);
   const localTaskSignal = preparingExecution || awaitingExecutionOperationId ? `preparing:${awaitingExecutionOperationId||preparingConversationId}` : fluidLocalTask && (isExecutionRunning(fluidLocalTask)||fluidLocalTask.id===takeoverTaskId||fluidLocalTask.id===executionAppearance.waiting?.id) ? `${fluidLocalTask.id}:${fluidLocalTask.status}` : '';
   const fluidLocalSignal=[localTaskSignal,runtimeNotice?`runtime:${runtimeUpdate?.latestVersion||runtimeUpdate?.current?.version}:${runtimeUpdate?.progress?.status||'ready'}`:''].filter(Boolean).join('|');
+  const hasActivity = Boolean(waitingCount||fluidActivitySignal||visiblePractice||visibleHandbookNotice||featureRunIssue);
   const fluidPanels = useFluidPanels({enabled:fluidEnabled,activitySignal:fluidActivitySignal,localSignal:fluidLocalSignal,
+    compact:!fluidDesktop,hasActivity,
     activityReported:Boolean(coordinator.snapshot?.recentReportedReceiptIds?.length||coordinator.snapshot?.notices.some(notice=>notice.reported)),
     activityProtected:featureRuns.some(run=>run.status==='pending') || fluidFeedback.some(task=>!transferSettled(task.state)) || fluidFeedback.some(task=>['needs_input','partial','failed','interrupted'].includes(task.outcome||task.state)),
     localProtected:preparingExecution || Boolean(awaitingExecutionOperationId) || activeExecutionMode,
@@ -1034,7 +1077,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
     const measure=()=>{const rect=canvas.getBoundingClientRect();if(!rect.width||!rect.height)return;setFluidSize(old=>old.width===rect.width&&old.height===rect.height?old:{...old,width:rect.width,height:rect.height});};
     measure();const observer=new ResizeObserver(measure);observer.observe(canvas);return()=>observer.disconnect();
   },[fluidEnabled]);
-  useEffect(()=>{if(fluidEnabled&&activeId)fluidPanels.open('activity');},[fluidEnabled,activeId]);
+  useEffect(()=>{if(fluidEnabled&&fluidDesktop&&activeId)fluidPanels.open('activity');},[fluidEnabled,fluidDesktop,activeId]);
   const [fluidAccent,setFluidAccent]=useState<'solar'|'iris'|'jade'>(()=>{const value=new URLSearchParams(window.location.search).get('accent');return value==='iris'||value==='jade'?value:'solar';});
   useEffect(()=>{const update=()=>{const value=new URLSearchParams(window.location.search).get('accent');setFluidAccent(value==='iris'||value==='jade'?value:'solar');};window.addEventListener('one-fluid-accent-preview',update);return()=>window.removeEventListener('one-fluid-accent-preview',update);},[]);
   const [scenePreview,setScenePreview]=useState<'silver'|'graphite'|null>(()=>{const value=import.meta.env.DEV?new URLSearchParams(window.location.search).get('scene'):null;return value==='silver'||value==='graphite'?value:null;});
@@ -1042,7 +1085,6 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
   useEffect(()=>{if(!import.meta.env.DEV)return;const update=()=>{const value=new URLSearchParams(window.location.search).get('scene');setScenePreview(value==='silver'||value==='graphite'?value:null);};window.addEventListener('one-fluid-scene-preview',update);return()=>window.removeEventListener('one-fluid-scene-preview',update);},[]);
   const fluidMaterialQuery = new URLSearchParams(window.location.search).get('material');
   const fluidMaterial = fluidMaterialQuery==='titanium'||fluidMaterialQuery==='mist'||fluidMaterialQuery==='smoke'||fluidMaterialQuery==='glass'?fluidMaterialQuery:'optical';
-  const fluidDesktop = fluidSize.viewportWidth>=1100 && fluidSize.viewportHeight>=584;
   const activityContentHeight=useFluidActivityHeight(fluidCanvasRef,{enabled:fluidEnabled&&fluidDesktop,canvasHeight:Math.max(560,fluidSize.height)});
   const fluidSizing = {activityHeight:activityContentHeight,localHeight:runtimeNotice?320:fluidLocalTask?264:224,paired:fluidPanels.activityOpen&&fluidPanels.localOpen};
   const fluidLayout = getFluidLayout(Math.max(1000,fluidSize.width),Math.max(560,fluidSize.height),fluidSizing);
@@ -1084,7 +1126,9 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
   },[fluidEnabled,fluidDesktop,fluidPanels.activityOpen,fluidPanels.localOpen]);
   function restoreFluidFocus(kind:'activity'|'local'){
     const canvas=fluidCanvasRef.current,panel=canvas?.querySelector<HTMLElement>(`.fluid-${kind}-panel`);
-    if(panel?.contains(document.activeElement))canvas?.querySelector<HTMLButtonElement>(`[data-fluid-trigger="${kind}"]`)?.focus();
+    if(!panel?.contains(document.activeElement))return;
+    const trigger=fluidDesktop?`[data-fluid-trigger="${kind}"]`:`.fluid-compact-toggle [data-fluid-trigger="${kind}"]`;
+    (canvas?.querySelector<HTMLButtonElement>(trigger)??canvas?.querySelector<HTMLButtonElement>('[data-task-records]'))?.focus({preventScroll:true});
   }
   function toggleFluidPanel(kind:'activity'|'local'){
     if(kind==='activity'?fluidPanels.activityOpen:fluidPanels.localOpen)restoreFluidFocus(kind);
@@ -1170,17 +1214,26 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
     finally{setConnectionResuming(old=>old.filter(item=>item!==id));}
   }
   function focusTaskSupplement(id:string){
-    if(currentDraftRef.current.content.trim()||currentDraftRef.current.attachments.length){setError('输入框里已有草稿和附件，请先保留或发送它们，再为这件事补充资料。');return;}
+    if(currentDraftRef.current.content.trim()||currentDraftRef.current.attachments.length||selectedFeaturesRef.current.length||uploadingAttachments||coordinator.state.pending||composeMode!=='chat'||outputDestination!=='chat'){
+      void openLinkedTask(id).then(opened=>{
+        if(opened)requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('.things-thread textarea')?.focus());
+      });
+      return;
+    }
     featurePicker.close();closeWorkLayer();setView('chat');setPreviewHome(false);setActiveId('');setFocusedTask(false);
     preview.dispatch({type:'select',taskId:null});coordinator.dispatch({type:'bind',taskId:id});
     requestAnimationFrame(()=>document.getElementById('one-studio-input')?.focus());
   }
-  function renderCoordinatorRecovery(id:string){
+  function renderCoordinatorRecovery(id:string,messageId?:string){
+    const follow=followUps.find(item=>item.taskId===id);
+    // Never attach the newest round's actions to an earlier answer.
+    if(follow&&(follow.disposition==='shelved'||follow.reportMessageId!==messageId))return;
+    if(!follow&&coordinator.snapshot?.followUps&&!coordinatorMetas.some(t=>t.id===id&&(t.running||t.reconciling||t.localPrepared)))return;
     const meta=coordinator.snapshot?.transfers?.find(item=>item.id===id)||coordinator.snapshot?.tasks.find(item=>item.id===id);
-    const detail=coordinator.details[id],recovery=meta?.recovery??detail?.recovery;
+    const detail=coordinator.details[id],recovery=follow?.recovery??meta?.recovery??detail?.recovery;
     if(!recovery||!['connection','input','support','reconciling','review_notion'].includes(recovery.kind))return;
     const workflow=meta?.workflow??detail?.jobs.at(-1)?.workflow,guide=recoveryGuidance({recovery,workflow});
-    return {label:guide.statusLabel,content:<><TaskRecoveryGuidance recovery={recovery} workflow={workflow} compact/>{recovery.kind==='connection'?<button type="button" className="coordinator-task-link" disabled={connectionResuming.includes(id)} onClick={()=>void continueFromRecovery(id)}>{connectionResuming.includes(id)?'正在检查连接…':'继续这件事'}</button>:recovery.kind==='input'?<button type="button" className="coordinator-task-link" onClick={()=>focusTaskSupplement(id)}>补充所需资料</button>:null}</>};
+    return {label:guide.statusLabel,content:<><TaskRecoveryGuidance recovery={recovery} workflow={workflow} compact/>{recovery.kind==='connection'?<button type="button" className="coordinator-task-link" disabled={connectionResuming.includes(id)} onClick={()=>void continueFromRecovery(id)}>{connectionResuming.includes(id)?'正在检查连接…':'继续这件事'}</button>:recovery.kind==='input'?<button type="button" className="coordinator-task-link one-action-primary" onClick={()=>focusTaskSupplement(id)}>补充所需资料</button>:null}</>};
   }
   function taskPauseNotice(id:string) {
     const task=coordinator.snapshot?.tasks.find(t=>t.id===id);
@@ -1316,12 +1369,13 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
   }, [revealExecutionId, executionTask?.id, view, workspaceContentMounted]);
 
   async function refresh() {
+    const pageRequest = ++historyPageRequest.current;
     const keep = <T,>(fallback: T) => (error: Error) => { setError(error.message); return fallback; };
     const [modelResult, conversationResult, workspaceResult, agentResult, capabilityResult, knowledgeResult, notionResult, yinxiangResult, flowusResult, flomoResult, imaResult] = await Promise.all([
       api<{ models: Model[]; defaultModelId: string }>("/api/models").catch(keep({ models, defaultModelId })),
       api<{ conversations: Conversation[]; pagination: { page: number; hasMore: boolean } }>(
         `/api/conversations?summary=1&page=1&pageSize=${conversationPageSize}&archived=${showArchived}`
-      ).catch(keep({ conversations, pagination: { page: conversationPage, hasMore: hasMoreConversations } })),
+      ).catch(keep(null)),
       api<{ folders: ConversationFolder[] }>("/api/folders").catch(keep({ folders })),
       api<{ agents: Agent[] }>("/api/agents").catch(keep({ agents })),
       api<AppCapabilities>("/api/capabilities").catch(keep(capabilities)),
@@ -1334,20 +1388,13 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
     ]);
     setModels(modelResult.models);
     setDefaultModelId(modelResult.defaultModelId);
-    setConversations((current) => {
-      const firstPage = conversationResult.conversations.map((summary) => {
-        const loaded = current.find((item) => item.id === summary.id && item.messagesLoaded);
-        return loaded
-          ? { ...summary, messages: loaded.messages, messagesLoaded: true }
-          : { ...summary, messagesLoaded: false };
-      });
-      const retained = current.filter(item => item.messagesLoaded &&
-        (item.id === activeId || item.id.startsWith("tmp_") || loadingByConversation[item.id]) &&
-        !firstPage.some(summary => summary.id === item.id));
-      return [...retained, ...firstPage];
-    });
-    setConversationPage(1);
-    setHasMoreConversations(conversationResult.pagination.hasMore);
+    if (conversationResult && pageRequest === historyPageRequest.current) {
+      const selected = historySelection.current;
+      setConversations(current => mergeHistoryPage(current, conversationResult.conversations, showArchived,
+        item => item.id === selected.thingId || item.id === selected.activeId || item.id.startsWith("tmp_") || Boolean(loadingByConversation[item.id])));
+      setConversationPage(1);
+      setHasMoreConversations(conversationResult.pagination.hasMore);
+    }
     setFolders(workspaceResult.folders);
     setAgents(agentResult.agents);
     setCapabilities(capabilityResult);
@@ -1635,7 +1682,14 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
       pulseFeatureComposer(document.querySelector<HTMLElement>('.studio-composer .composer-energy-shell'));
     }
   }
+  async function dismissTaskReminder(task:Transfer){
+    if(!task.followUp)return coordinator.acknowledge(task.taskId,dismissibleReceiptIds(uniqueTransfers,task.taskId));
+    await coordinator.setFollowUp(task,'shelved');
+    setShelvedReminder(task.id);
+  }
   function openHistory(){
+    setShelvedReminder('');
+    setShowArchived(false);setHistoryQuery('');setArchiveFeedback(null);
     if(industryPageRef.current.open)leaveIndustryPage('chat');
     if(preview.enabled){setWorkLayer('history');setView('chat');setHistoryOpen(false);}
     else setHistoryOpen(value=>!value);
@@ -1653,7 +1707,8 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
       if(next==='knowledge')setAccountSection('knowledge');
       if(next==='things'){
         setTaskScope('tasks');
-        const selected=taskEntrySelection(thingItems(),taskId||thingId);
+        // Compact detail replaces the list. An explicit task link still opens its detail.
+        const selected=taskId||fluidDesktop?taskEntrySelection(thingItems(),taskId||thingId):'';
         // Select before mounting the work layer so it has one split destination.
         // Merely opening the task overview never consumes unread receipts.
         if(selected)void selectThing(selected,Boolean(taskId&&selected===taskId));else setThingId('');
@@ -1674,21 +1729,17 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
   }
 
   async function loadMoreConversations() {
-    if(coordinator.enabled && (coordinator.snapshot?.total??0)>coordinator.state.tasks.length)await coordinator.loadMore();
-    if (loadingMoreConversations || !hasMoreConversations) return;
+    const pageRequest = historyPageRequest.current;
+    if(!showArchived && coordinator.enabled && (coordinator.snapshot?.total??0)>coordinator.state.tasks.length)await coordinator.loadMore();
+    if (pageRequest !== historyPageRequest.current || loadingMoreConversations || !hasMoreConversations) return;
     const nextPage = conversationPage + 1;
     setLoadingMoreConversations(true);
     try {
       const result = await api<{ conversations: Conversation[]; pagination: { page: number; hasMore: boolean } }>(
         `/api/conversations?summary=1&page=${nextPage}&pageSize=${conversationPageSize}&archived=${showArchived}`
       );
-      setConversations((current) => {
-        const byId = new Map(current.map((item) => [item.id, item]));
-        for (const summary of result.conversations) {
-          if (!byId.has(summary.id)) byId.set(summary.id, { ...summary, messagesLoaded: false });
-        }
-        return [...byId.values()];
-      });
+      if (pageRequest !== historyPageRequest.current) return;
+      setConversations(current => mergeHistoryPage(current, result.conversations, showArchived, () => false, true));
       setConversationPage(result.pagination.page);
       setHasMoreConversations(result.pagination.hasMore);
     } catch (err) {
@@ -1699,6 +1750,10 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
   }
 
   async function openConversation(conversation: Conversation, selectedTaskId = "") {
+    if (conversation.archived) {
+      setTaskReview({ status: 'archived', id: conversation.id, conversation });
+      return;
+    }
     if(industryPageRef.current.open)leaveIndustryPage(preview.enabled?'things':'chat');
     if (preview.enabled) { setTaskScope('tasks');setSelectedExecutionId(selectedTaskId);void selectThing(conversation.id);setWorkLayer('things');setView('chat');setActivityExpanded(false);setHistoryOpen(false);return; }
     switchDraft(conversation.id);
@@ -1730,27 +1785,50 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
     }
   }
 
-  async function openLinkedTask(id:string) {
-    try {
-      const current=conversations.find(c=>c.id===id);
-      const conversation=current||((coordinator.enabled?await coordinator.load(id):await api<{conversation:Conversation}>(`/api/conversations/${encodeURIComponent(id)}`)).conversation);
-      if(!current)setConversations(old=>[{...conversation,messagesLoaded:true},...old.filter(c=>c.id!==id)]);
-      await openConversation(conversation);
+  function closeTaskReview() {
+    taskLinkRequest.current = null;
+    setTaskReview(null);
+  }
+
+  async function openLinkedTask(id: string, selectedTaskId = '') {
+    taskLinkRequest.current = null;
+    if (demo.enabled || id.startsWith('tmp_')) {
+      const local = conversations.find(item => item.id === id);
+      if (!local) { setTaskReview({ status: 'unavailable', id }); return false; }
+      setTaskReview(null);
+      await openConversation(local, selectedTaskId);
       return true;
-    } catch(e) {setError(e instanceof Error?e.message:'无法打开此任务，请从任务列表查看');return false;}
+    }
+    const request = { id };
+    taskLinkRequest.current = request;
+    const loading = window.setTimeout(() => {
+      if (request === taskLinkRequest.current) setTaskReview({ status: 'opening', id });
+    }, 250);
+    try {
+      const result = await readTaskLink<Conversation>(api, id, historyOwner);
+      if (request !== taskLinkRequest.current) return false;
+      if (!result || result.status !== 'active' && result.status !== 'archived') {
+        setTaskReview(result);
+        return false;
+      }
+      setConversations(items => rememberHistoryRecord(items, result.conversation));
+      if (result.status === 'archived') {
+        setTaskReview(result);
+        return true;
+      }
+      setTaskReview(null);
+      await openConversation({ ...result.conversation, messagesLoaded: true }, selectedTaskId);
+      return true;
+    } finally {
+      if (taskLinkRequest.current === request) taskLinkRequest.current = null;
+      window.clearTimeout(loading);
+    }
   }
 
   async function openExecution(task: ExecutionTask) {
     setExpandedExecutionId(task.id);
     setRevealExecutionId(task.id);
-    const conversation = conversations.find(item => item.id === task.conversationId);
-    if (conversation) { await openConversation(conversation, task.id); return; }
-    try {
-      const result = await api<{ conversation: Conversation }>(`/api/conversations/${encodeURIComponent(task.conversationId)}`);
-      const loaded = { ...result.conversation, messagesLoaded: true };
-      setConversations(items => [loaded, ...items.filter(item => item.id !== loaded.id)]);
-      await openConversation(loaded, task.id);
-    } catch (err) { setError(err instanceof Error ? err.message : "暂时无法打开这件事"); }
+    await openLinkedTask(task.conversationId, task.id);
   }
 
   function startNewChat() {
@@ -1903,23 +1981,30 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
       const inputError=coordinatorInputFeedback(rawText);
       if(inputError){setError(inputError);return false;}
       if(uploadingAttachments||pendingAttachments.some(a=>a.status&&a.status!=='ready')){setError('请等待附件解析完成');return;}
-      if(coordinator.state.pending||(!rawText.trim()&&!pendingAttachments.length))return;
+      if(coordinator.changingTopic||coordinator.state.pending||(!rawText.trim()&&!pendingAttachments.length))return;
       const text=rawText.trim()||(pendingAttachments.length?'请分析上传的附件。':''),files=[...pendingAttachments],features=[...featureForNext];
       try{
+        if(reviewTopicDraft.current){
+          if(!await confirmAction({title:'另一个页面换了话题',message:'草稿还在。之前选中的任务已解除关联，请核对文字、附件和所选功能。',cancelLabel:'先检查草稿',confirmLabel:'在当前话题发送'}))return false;
+          reviewTopicDraft.current=false;
+        }
         let confirmedExternal=false;
         if(features.length){const details=await Promise.all(features.map(f=>api<{name:string;usageMultiplier:number;destinations:string[]}>(`/api/features/${encodeURIComponent(f.id)}`)));confirmedExternal=confirm(`使用 ${details.map(f=>`${f.name}（${f.usageMultiplier??.6} 倍）`).join('、')}。\n${details.flatMap(f=>f.destinations).length?'任务所需内容将发送至：'+[...new Set(details.flatMap(f=>f.destinations))].join('、'):'按需使用你已连接的知识来源'}\n各功能按实际用量分别扣除 ONE 额度，再相加。是否继续？`);if(!confirmedExternal)return false;}
         const featureApprovals=features.length||coordinator.state.boundTask?await approveFeaturePrices(api,features.map(f=>f.id),coordinator.state.boundTask||undefined):[];
         if(localExecution&&executionPreparationRef.current?.cancelled)return false;
-        setError('');setPreviewHome(false);setHasSubmittedChat(true);
-        if (!localExecution) executionOriginRef.current = pointFromElement(document.getElementById('one-studio-send'));
-        // Capture the sent content now; a new draft must never be cleared by a late receipt.
-        if(currentDraftRef.current.content===rawText)setContent('');
-        setPendingAttachments(old=>old.filter(file=>!files.some(sent=>sent.id===file.id)));setFeatureForNext(old=>old.filter(feature=>!features.some(sent=>sent.id===feature.id)));
-        if(localExecution&&executionPreparationRef.current?.cancelled)return false;
+        if(restoreContextRef.current.topicId!==restoreContext.topicId||restoreContextRef.current.boundTask!==restoreContext.boundTask){
+          setError('话题或发送对象已变化，草稿已保留。请确认发送到哪里后再试。');return false;
+        }
         const submissionId=crypto.randomUUID();
         if(localExecution&&executionPreparationRef.current){executionPreparationRef.current.operationId=submissionId;executionPreparationRef.current.coordinator=true;}
-        const operationId = await coordinator.submit({operationId:submissionId,text,localExecution,outputDestination:localExecution?undefined:outputDestination,modelId:draftModelId,attachmentIds:files.map(f=>f.id),featureIds:features.map(f=>f.id),featureApprovals,confirmedExternal,webSearch:canSearch,boundTaskId:coordinator.state.boundTask||undefined});
-        restoredCoordinatorSubmission.current=null;
+        const operationId = await coordinator.submit({operationId:submissionId,text,localExecution,outputDestination:localExecution?undefined:outputDestination,modelId:draftModelId,attachmentIds:files.map(f=>f.id),featureIds:features.map(f=>f.id),featureApprovals,confirmedExternal,webSearch:canSearch,boundTaskId:coordinator.state.boundTask||undefined},()=>{
+          setError('');setPreviewHome(false);setHasSubmittedChat(true);
+          if (!localExecution) executionOriginRef.current = pointFromElement(document.getElementById('one-studio-send'));
+          // Clear only after the hook accepted and saved this exact draft.
+          if(currentDraftRef.current.content===rawText)setContent('');
+          setPendingAttachments(old=>old.filter(file=>!files.some(sent=>sent.id===file.id)));setFeatureForNext(old=>old.filter(feature=>!features.some(sent=>sent.id===feature.id)));
+          restoredCoordinatorSubmission.current=null;
+        });
         if (localExecution && !executionPreparationRef.current?.cancelled) setAwaitingExecutionOperationId(operationId);
         return true;
       }catch(err){setError(err instanceof Error?err.message:'暂时无法确认，请检查状态；不会重复执行');if(localExecution)throw err;}return false;
@@ -2065,7 +2150,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
     // execute every follow-up question. Only the explicit execute button sets
     // localExecution (or an exact user-restored retry); the coordinator
     // classifies ordinary messages server-side.
-    if(restoredCoordinatorSubmission.current&&coordinatorRestoredLocalIntent(restoredCoordinatorSubmission.current,{text:content,outputDestination,modelId:draftModelId,boundTaskId:coordinator.state.boundTask||undefined,attachmentIds:pendingAttachments.map(file=>file.id),featureIds:featureForNext.map(feature=>feature.id),webSearch:canSearch})){
+    if(restoredCoordinatorSubmission.current&&coordinatorRestoredLocalIntent(restoredCoordinatorSubmission.current,{topicId:restoreContext.topicId,text:content,outputDestination,modelId:draftModelId,boundTaskId:coordinator.state.boundTask||undefined,attachmentIds:pendingAttachments.map(file=>file.id),featureIds:featureForNext.map(feature=>feature.id),webSearch:canSearch})){
       if(!localDevice.canRequestExecution){setError(localDeviceDescription);return;}
       await executeDraft(content,document.getElementById('one-studio-send')!,coordinator.enabled?undefined:targetConversation?.id);return;
     }
@@ -2118,12 +2203,20 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
 
   async function archiveConversation(conversation: Conversation) {
     if (conversation.id.startsWith("tmp_")) return;
-    const result = await api<{ conversation: Conversation }>(`/api/conversations/${conversation.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ archived: !conversation.archived })
-    });
-    setConversations((items) => items.map((item) => (item.id === conversation.id ? result.conversation : item)));
-    if (activeId === conversation.id && !showArchived) { switchDraft("new"); setActiveId(""); setComposeNew(true); }
+    const saved = await saveArchiveState(api, conversation, historyOwner);
+    // A title click may still be reading the state from before this PATCH.
+    if (taskLinkRequest.current?.id === saved.id) closeTaskReview();
+    historyPageRequest.current++;
+    setConversations(items => rememberHistoryRecord(items, saved));
+    setArchiveFeedback({ title: saved.title, archived: saved.archived });
+    if (coordinator.enabled) {
+      if (saved.archived && coordinator.state.boundTask === saved.id) coordinator.dispatch({ type: 'bind', taskId: null });
+      void coordinator.refresh().catch(() => {});
+    }
+    if (saved.archived) {
+      setThingId(id => id === saved.id ? '' : id);
+      if (!preview.enabled && activeId === saved.id) { switchDraft("new"); setActiveId(""); setComposeNew(true); }
+    }
   }
 
   async function deleteConversation(conversation: Conversation) {
@@ -2203,11 +2296,12 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
     }
   }
 
-  async function executeDraft(rawText: string, source: HTMLElement, conversationId?: string) {
+  async function executeDraft(rawText: string, source: HTMLElement, conversationId?: string, inputOwner:'main'|'task'='main') {
     if (!rawText.trim() || preparingExecution || executionBusy || !localDevice.canRequestExecution) return;
-    // Only the coordinator chat path carries attachment IDs into the local
-    // handoff. Legacy/task continuations cannot silently drop attached files.
-    if(uploadingAttachments||pendingAttachments.some(file=>file.status!=='ready')||pendingAttachments.length>0&&(!coordinator.enabled||composeMode!=='chat'||Boolean(conversationId)))return;
+    // The task layer can sit over the main composer. It owns a separate,
+    // text-only draft. A legacy main composer can also have a conversation ID.
+    if(inputOwner==='task'&&!conversationId)throw new Error('请重新打开这件任务，原话已保留。');
+    if(inputOwner==='main'&&(uploadingAttachments||pendingAttachments.some(file=>file.status!=='ready')||pendingAttachments.length>0&&(!coordinator.enabled||composeMode!=='chat'||Boolean(conversationId))))return;
     executionOriginRef.current = pointFromElement(source);
     const preparation={cancelled:false,operationId:undefined as string|undefined,coordinator:false};executionPreparationRef.current=preparation;
     if (!conversationId && coordinator.enabled) {
@@ -2222,7 +2316,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
       return;
     }
     if (!conversationId) { setError('请先打开一件事情，或启用持续对话调度后执行'); return; }
-    setPreparingExecution(true); setPreparingConversationId(conversationId); setError(''); setTakeoverTaskId('');
+    setPreparingExecution(true); setPreparingConversationId(conversationId); if(inputOwner==='main')setError(''); setTakeoverTaskId('');
     transitionExecutionMode(true, executionOriginRef.current);
     try {
       const operationId = await chatSubmission(`execution-input:${user.id}`, { conversationId, content: rawText.trim() });
@@ -2231,10 +2325,14 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
       if(preparation.cancelled)return;
       stoppedExecutionIdsRef.current.delete(result.task.id);
       rememberExecution(result.task,result.events); setTakeoverTaskId(result.task.id); setSelectedExecutionId(result.task.id);
-      if (view === 'things') { setThingDrafts(old => ({...old,[conversationId]:old[conversationId] === rawText ? '' : old[conversationId]})); }
+      if (inputOwner==='task') { setThingDrafts(old => old[conversationId]===rawText ? {...old,[conversationId]:''} : old); }
       else if (currentDraftRef.current.content === rawText) setContent('');
       await loadThingMessages(conversationId, true);
-    } catch (e) { transitionExecutionMode(false, executionOriginRef.current); setError(e instanceof Error ? e.message : '执行未确认，原话保留'); if (view === 'things') throw e; }
+    } catch (e) {
+      transitionExecutionMode(false, executionOriginRef.current);
+      if(inputOwner==='task')throw e; // ThingsPanel displays the error next to the originating task.
+      setError(e instanceof Error ? e.message : '执行未确认，原话保留');
+    }
     finally { setPreparingExecution(false); setPreparingConversationId(''); }
   }
 
@@ -2330,19 +2428,13 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
     const task = row.taskId && executionTasks.find(item => item.id === row.taskId);
     const hasNewReply = taskNotices.some(item => item.conversationId === row.conversationId && item.outcome === "reply");
     if (task && row.status !== "thinking" && !failedTaskIds.has(row.conversationId) && (row.status === "running" || !hasNewReply)) await openExecution(task);
-    else {
-      const conversation = conversations.find(item => item.id === row.conversationId);
-      if (conversation) await openConversation(conversation);
-    }
+    else await openLinkedTask(row.conversationId);
   }
 
   async function openReceipt(receipt: TaskNotice) {
     const task = receipt.taskId && executionTasks.find(item => item.id === receipt.taskId);
     if (task) await openExecution(task);
-    else {
-      const conversation = conversations.find(item => item.id === receipt.conversationId);
-      if (conversation) await openConversation(conversation);
-    }
+    else await openLinkedTask(receipt.conversationId);
   }
 
   function renderActivityRow(row: TaskActivityRow) {
@@ -2360,14 +2452,14 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
     </>;}
 
   function renderGuideDelivery(){return <>
-        {!curiousVisible&&view==='chat'&&workLayer!=='guide'&&storyHidden&&profile.onboarding.journey?.experience===5&&profile.onboarding.journey.stage==='ready'?<PracticeResume key={profile.onboarding.journey.id} request={api} refreshKey={coordinator.state.tasks.map(task=>`${task.id}:${task.status}`).join('|')} onResume={()=>void startLegacyStory()} onOpenTask={id=>void openLinkedTask(id)}/>:null}
-        {!curiousVisible&&delivery&&delivery.operationId!==dismissedDelivery&&view==='chat'&&(storyHidden||profile.onboarding.journey?.stage==='complete')?<WelcomeDelivery delivery={delivery} busy={deliveryBusy} error={deliveryError} onOpen={id=>void api<{conversation:Conversation}>(`/api/conversations/${encodeURIComponent(id)}`).then(result=>openConversation(result.conversation)).catch(e=>setDeliveryError(e.message))} onCheck={()=>void checkWelcome()} onRetry={()=>void retryWelcome()} onDismiss={dismissWelcome}/>:null}
-        {!curiousVisible&&!delivery&&handbookNotice && view==='chat' ? <p className="one-onboarding-handbook-notice" role="status">{handbookNotice}{storyTaskId?<button type="button" onClick={()=>void api<{conversation:Conversation}>(`/api/conversations/${encodeURIComponent(storyTaskId)}`).then(result=>openConversation(result.conversation)).catch(e=>setError(e.message))}>查看任务 ↗</button>:null}<button type="button" onClick={()=>setHandbookNotice('')} aria-label="收起说明">知道了</button></p> : null}
+        {visiblePractice?<PracticeResume key={visiblePractice.id} request={api} refreshKey={coordinator.state.tasks.map(task=>`${task.id}:${task.status}`).join('|')} onResume={()=>void startLegacyStory()} onOpenTask={id=>void openLinkedTask(id)}/>:null}
+        {visibleDelivery?<WelcomeDelivery delivery={visibleDelivery} busy={deliveryBusy} error={deliveryError} onOpen={id=>void api<{conversation:Conversation}>(`/api/conversations/${encodeURIComponent(id)}`).then(result=>openConversation(result.conversation)).catch(e=>setDeliveryError(e.message))} onCheck={()=>void checkWelcome()} onRetry={()=>void retryWelcome()} onDismiss={dismissWelcome}/>:null}
+        {visibleHandbookNotice ? <p className="one-onboarding-handbook-notice" role="status">{handbookNotice}{storyTaskId?<button type="button" onClick={()=>void api<{conversation:Conversation}>(`/api/conversations/${encodeURIComponent(storyTaskId)}`).then(result=>openConversation(result.conversation)).catch(e=>setError(e.message))}>查看任务 ↗</button>:null}<button type="button" onClick={()=>setHandbookNotice('')} aria-label="收起说明">知道了</button></p> : null}
     </>;}
 
-  function renderMainConversation(inlineEntries:ConversationInlineEntry[]=[]){return <CoordinatorConversation renderTaskRecovery={renderCoordinatorRecovery} renderAssistantActions={message=><BetaFeedbackControls messageId={message.id} requestId={message.requestId} leading={<button type="button" title="复制回答" onClick={()=>void copyMarkdown(message.text)}><Copy size={14}/>复制</button>} onSave={async input=>(await api<{feedback:import('./Onboarding').OwnBetaFeedback}>('/api/me/feedback',{method:'POST',body:JSON.stringify(input)})).feedback}/>}
+  function renderMainConversation(inlineEntries:ConversationInlineEntry[]=[]){return <CoordinatorConversation topicId={coordinator.snapshot?.topicId} followUps={coordinator.snapshot?.followUps} renderTaskRecovery={renderCoordinatorRecovery} renderAssistantActions={message=><BetaFeedbackControls messageId={message.id} requestId={message.requestId} leading={<button type="button" title="复制回答" onClick={()=>void copyMarkdown(message.text)}><Copy size={14}/>复制</button>} onSave={async input=>(await api<{feedback:import('./Onboarding').OwnBetaFeedback}>('/api/me/feedback',{method:'POST',body:JSON.stringify(input)})).feedback}/>}
         onContinue={coordinator.enabled?async message=>{
-          if(coordinator.state.pending||message.finishReason!=='length')return;
+          if(coordinator.state.pending||coordinator.changingTopic||message.finishReason!=='length'||(message.topicId??'')!==(coordinator.snapshot?.topicId??''))return;
           if(!confirm('继续生成会使用新的额度。输入框里的草稿、附件和所选功能会保留。是否继续？'))return;
           setError('');
           try{
@@ -2394,7 +2486,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
               setError('已保留输入框里的草稿。发送或移走已有内容和所选功能后，可再点「放回输入框」。');
               return false;
             }
-            if(latest.pending||latest.composeMode!=='chat'||latest.boundTask!==restoreContext.boundTask||latest.outputDestination!==restoreContext.outputDestination||latest.draftModelId!==restoreContext.draftModelId){
+            if(latest.topicId!==restoreContext.topicId||latest.pending||latest.composeMode!=='chat'||latest.boundTask!==restoreContext.boundTask||latest.outputDestination!==restoreContext.outputDestination||latest.draftModelId!==restoreContext.draftModelId){
               setError('输入状态已变化。请回到主对话，等当前发送完成后再点「放回输入框」。');
               return false;
             }
@@ -2402,10 +2494,13 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
           }
           if(!composerAvailable())return;
           try{
-            const draft=coordinatorDrafts(userId,workspaceId).find(item=>item.operationId===message.restoreOperationId);
+            let draft=coordinatorDrafts(userId,workspaceId).find(item=>item.operationId===message.restoreOperationId);
             if(draft?.state==='review'||draft?.state==='pending')throw new Error('这件事已有提交记录，请打开原任务核对进展，避免从头重做。');
             if(draft&&draft.text!==message.text)throw new Error('原消息与本地草稿不一致，请复制原文并重新选择附件。');
-            if(!draft&&!confirm('这条消息的本地草稿已失效。只能把文字放回主对话，原附件、功能和任务需重新选择。继续吗？'))return;
+            if(draft&&(draft.topicId??'')!==(restoreContext.topicId??'')){
+              if(!confirm('这条草稿来自之前的话题。只把文字放回输入框，附件、功能、原任务和本机执行都需重新选择。继续吗？'))return;
+              draft=undefined;
+            }else if(!draft&&!confirm('这条消息的本地草稿已失效。只能把文字放回主对话，原附件、功能和任务需重新选择。继续吗？'))return;
             // Revalidate the exact references in this account. Apply only after
             // every read succeeds and the composer is still available.
             const [files,features]=await Promise.all([
@@ -2423,7 +2518,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
             coordinator.dispatch({type:'bind',taskId:draft?.boundTaskId??null});
             requestAnimationFrame(()=>document.getElementById('one-studio-input')?.focus());
           }catch(error){if(current())setError(error instanceof Error?error.message:'原话仍保留，请检查连接后再点「放回输入框」。');}
-        }} onOpen={id=>void openConversation(conversations.find(item=>item.id===id)!)}/>;}
+        }} onOpen={id=>void openLinkedTask(id)}/>;}
 
   function renderStory(){
     if(!guideEffectPreview&&(curiousEntered||!legacyGuidePending))return <CuriousOnboarding key={curiousSeed?.key??0} initialView={curiousSeed?.view} renderConversation={preview.enabled?renderMainConversation:undefined} request={api} refreshKey={workLayer??view} profile={profile} onProfile={next=>{setProfile(next);setCuriousEntered(true);}} onActiveChange={setCuriousActive} onContinueChat={text=>{setCuriousActive(false);setStoryHidden(true);setStoryOpen(false);returnToMainChat(text);}} onKnowledge={sessionId=>{storyRequested.current=true;if(sessionId)saveCuriousReturn(sessionStorage,user.id,user.access?.workspaceId??user.defaultWorkspaceId,sessionId);openSurface('knowledge');}} onComplete={()=>{clearCuriousReturn(sessionStorage,user.id,user.access?.workspaceId??user.defaultWorkspaceId);storyRequested.current=false;setStoryHidden(true);setStoryOpen(false);setCuriousActive(false);void checkWelcome();void coordinator.refresh().catch(()=>{});}} onOpenTask={id=>{setStoryHidden(true);setStoryOpen(false);void openLinkedTask(id);}}/>;
@@ -2458,34 +2553,74 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
     </>;
   }
 
-  function renderHistory() { return (
+  function returnToMain(){
+    if(!coordinator.enabled){startNewChat();return;}
+    closeWorkLayer();setView('chat');setHistoryOpen(false);setFocusedTask(false);
+    setActiveId('');setPreviewHome(false);setShowArchived(false);setHistoryQuery('');
+    coordinator.dispatch({type:'select',taskId:null});
+    coordinator.dispatch({type:'bind',taskId:null});
+    requestAnimationFrame(()=>document.getElementById('one-studio-input')?.focus());
+  }
+  function renderTopicControl(){
+    if(!coordinator.enabled||!coordinator.snapshot?.conversation?.messages.length||
+      coordinator.snapshot.conversation.messages.at(-1)?.kind==='topic')return null;
+    return <TopicControl key={coordinator.snapshot?.topicId??''} topicId={coordinator.snapshot?.topicId??''} busy={coordinator.changingTopic}
+                hasDraft={!!(content.trim()||pendingAttachments.length||featureForNext.length)}
+                onChange={async(expected,operation)=>{
+                  if(await coordinator.changeTopic(expected,operation,id=>{acceptedTopic.current=id;})){
+                    restoredCoordinatorSubmission.current=null;
+                    returnToMain();
+                  }
+                }}/>;
+  }
+  function renderHistory() {
+    const waiting=showArchived?[]:followUps.filter(item=>item.title.toLocaleLowerCase().includes(historyQuery.trim().toLocaleLowerCase()));
+    const pendingIds=new Set(waiting.map(item=>item.taskId));
+    const records=visibleConversations.filter(c=>!pendingIds.has(c.id)&&!c.coordinatorMain);
+    return (
           <section className="one-history-popover fluid-history-content">
             <div className="one-popover-heading">
-              <div><h3>{showArchived ? "已归档对话" : "历史对话"}</h3></div>
-              <button type="button" onClick={startNewChat}><Plus size={16} />新对话</button>
+              {coordinator.enabled?<><div className="one-chat-location"><button className="one-back-to-main" type="button" onClick={returnToMain}>回到主对话 ↗</button><span>向上翻看之前的聊天</span></div>
+              {renderTopicControl()}</>:<><div><h3>{showArchived ? "已归档对话" : "历史对话"}</h3></div>
+              <button type="button" onClick={startNewChat}><Plus size={16} />新对话</button></>}
             </div>
-            <input className="one-history-search" type="search" aria-label="搜索已加载的历史对话" placeholder="搜索历史对话" value={historyQuery} onChange={e=>setHistoryQuery(e.target.value)}/>
+            <input className="one-history-search" type="search" aria-label={coordinator.enabled?"搜索已加载的任务记录":"搜索已加载的历史对话"} placeholder={coordinator.enabled?"搜索任务记录":"搜索历史对话"} value={historyQuery} onChange={e=>setHistoryQuery(e.target.value)}/>
+            {archiveFeedback && archiveFeedback.archived !== showArchived ? <p className="one-history-hint" role="status" style={{ overflowWrap: 'anywhere' }}>
+              「{archiveFeedback.title}」{archiveFeedback.archived ? '已归档' : '已取消归档'}。{' '}
+              <button type="button" style={{ border: 0, background: 'transparent', color: 'inherit', textDecoration: 'underline', cursor: 'pointer' }}
+                onClick={() => { setHistoryQuery(''); setShowArchived(archiveFeedback.archived); setArchiveFeedback(null); }}>
+                {archiveFeedback.archived ? '查看归档' : '查看任务记录'}
+              </button>
+            </p> : null}
+            {coordinator.enabled&&!showArchived?<FollowUpList items={waiting} onOpen={id=>void openLinkedTask(id)} onChange={coordinator.setFollowUp}
+              archiveFor={id=>{
+                const c=visibleConversations.find(item=>item.id===id);
+                return c ? ()=>archiveConversation(c) : undefined;
+              }}/>:null}
             <div className="one-popover-list">
-              {visibleConversations.length ? visibleConversations.map((conversation) => (
+              {records.length ? records.map((conversation) => (
                 <ConversationHistoryRow key={conversation.id} title={conversation.title} date={dateTime(conversation.updatedAt)}
                   active={conversation.id === activeId} archived={conversation.archived}
                   loading={conversation.id.startsWith("tmp_") || Boolean(loadingByConversation[conversation.id])}
                   meta={coordinatorMetas.find(task => task.id === conversation.id)}
                   localRunning={runningExecutions.some(task => task.conversationId === conversation.id)}
-                  onOpen={() => openConversation(conversation)} onArchive={() => archiveConversation(conversation)} />
-              )) : <div className="one-popover-empty">{historyQuery?"已加载的对话中没有匹配结果，可继续加载更早记录。":"还没有对话，从一句话开始吧。"}</div>}
+                  onOpen={() => void openLinkedTask(conversation.id)} onArchive={() => archiveConversation(conversation)} />
+              )) : waiting.length?null:<div className="one-popover-empty">{historyQuery?"已加载的对话中没有匹配结果，可继续加载更早记录。":showArchived?"还没有归档记录。":coordinator.enabled?"交给 ONE 的任务会留在这里。":"还没有对话，从一句话开始吧。"}</div>}
             </div>
             {hasMoreConversations ? <button className="one-load-more" type="button" disabled={loadingMoreConversations} onClick={loadMoreConversations}>{loadingMoreConversations ? "加载中…" : "加载更多"}</button> : null}
             <footer className="one-popover-footer">
-              <button type="button" onClick={() => setShowArchived(!showArchived)}>{showArchived ? "返回历史对话" : "查看归档"}</button>
+              <button type="button" onClick={() => { setHistoryQuery(''); setArchiveFeedback(null); setShowArchived(!showArchived); }}>{showArchived ? (coordinator.enabled?"返回任务记录":"返回历史对话") : "查看归档"}</button>
             </footer>
           </section>
   ); }
 
   function thingItems() {
-    return conversations.filter(c=>!coordinator.snapshot?.conversation||c.id!==coordinator.snapshot.conversation.id).map(c=>{const task=coordinatorMetas.find(t=>t.id===c.id)||coordinator.snapshot?.tasks.find(t=>t.id===c.id);const local=executionTasks.find(t=>t.conversationId===c.id);const notices=coordinator.snapshot?.notices.filter(n=>n.taskId===c.id)||[];const notice=notices.at(-1);const reconciling=!task?.running&&Boolean(task?.reconciling||task?.state==='reconciling');const paused=!reconciling&&(task?.paused||c.workPaused);const unread=notices.some(n=>!n.read);const outcome=reconciling?'reconciling':taskUiOutcome({paused,localStatus:local?.status,receiptOutcome:notice?.outcome,receiptState:notice?.state});return {...c,messages:taskConversationView(c.messages,coordinator.details[c.id]?.jobs),outcome,unread,taskState:taskCategory({paused,active:Boolean(reconciling||task?.running||task?.queued||task?.localPrepared||local&&isExecutionRunning(local)),unread,outcome,isTask:Boolean(task||local||c.executorProfileId)})};});
+    return conversations.filter(c=>!coordinator.snapshot?.conversation||c.id!==coordinator.snapshot.conversation.id).map(c=>{const task=coordinatorMetas.find(t=>t.id===c.id)||coordinator.snapshot?.tasks.find(t=>t.id===c.id);const local=executionTasks.find(t=>t.conversationId===c.id);const notices=coordinator.snapshot?.notices.filter(n=>n.taskId===c.id)||[];const notice=notices.at(-1);const followUp=followUps.find(item=>item.taskId===c.id);const reconciling=!task?.running&&Boolean(task?.reconciling||task?.state==='reconciling');const paused=!reconciling&&(task?.paused||c.workPaused);const unread=notices.some(n=>!n.read);const outcome=reconciling?'reconciling':taskUiOutcome({paused,localStatus:local?.status,receiptOutcome:followUp?.state??notice?.outcome,receiptState:notice?.state});return {...c,messages:taskConversationView(c.messages,coordinator.details[c.id]?.jobs),outcome,unread,taskState:taskCategory({paused,active:Boolean(reconciling||task?.running||task?.queued||task?.localPrepared||local&&isExecutionRunning(local)),unread,outcome,isTask:Boolean(task||local||c.executorProfileId)})};});
   }
 
+  function browseAvailableSkills(){
+    setFeatureOperationId('');setFeatureOpenRequest(value=>value+1);openSurface('features');
+  }
   function renderThings() {
     const thingDestination=thingDestinations[thingId]||'chat';
     const workflow=coordinator.details[thingId]?.jobs.at(-1)?.workflow;
@@ -2495,15 +2630,15 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
         one={undefined}
         fluid={preview.enabled}
         onCloseDetail={()=>setThingId('')}
-        workbenchLabel={preview.enabled?'回到主对话':'在工作台继续 ↗'}
+        workbenchLabel={workLayer==='things'?null:preview.enabled?'回到主对话':'在工作台继续 ↗'}
         items={thingItems()} selectedId={thingId} drafts={thingDrafts}
         onReadAll={readAllTaskMessages} unreadCount={unviewedResultCount || unreadNotices.length}
         onDraftChange={(id,text)=>setThingDrafts(previous=>({...previous,[id]:text}))}
-        onExecuteDraft={thingDestination === 'notion' ? undefined : (id,text,source)=>executeDraft(text,source,id)}
+        onExecuteDraft={thingDestination === 'notion' ? undefined : (id,text,source)=>executeDraft(text,source,id,'task')}
         sendLabel={thingDestination === 'notion' ? '写到 Notion' : thingDestination === 'local' ? '本机执行' : '发送'}
         destinationPicker={!demo.enabled ? <>{coordinator.details[thingId]?.recovery?.kind!=='review_notion'?<NotionReceiptNotice key={thingId} api={api} taskId={thingId} {...notionRecoveryProps(thingId)} reviewWorkflow={notionWorkflowNeedsReview(coordinator.details[thingId]?.jobs||[])} onRefresh={()=>coordinator.load(thingId,true)} />:null}<DocumentDestinationPicker api={api} value={thingDestination} onChange={destination=>setThingDestinations(old=>({...old,[thingId]:destination}))} localDisabled={!localDevice.canRequestExecution || executionBusy || preparingExecution} localDisabledHint={preparingExecution?'正在准备本机执行，请稍候':executionBusy?'本机任务结束后可保存':!localDevice.canRequestExecution?localDeviceDescription:undefined} onLocalSettings={()=>{setAccountSection('device');openSurface('account');}} onSettings={() => openSurface('knowledge')} /></> : undefined}
         onSelect={id=>void selectThing(id)} onSend={continueThing}
-        onWorkbench={id=>{if(preview.enabled)closeWorkLayer();else void openConversation(conversations.find(item=>item.id===id)!);setResultLampOpen(false);}}
+        onWorkbench={id=>{if(preview.enabled)closeWorkLayer();else void openLinkedTask(id);setResultLampOpen(false);}}
         onRemove={coordinator.enabled?removeCoordinatorTask:undefined}
         taskNotice={workflow?<><TaskWorkflowProgress key={thingId} workflow={workflow}/>{pauseNotice}</>:pauseNotice}
         availableContent={availableResults?.length?<TaskAvailableResults results={availableResults}/>:undefined}
@@ -2524,11 +2659,11 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
           onCheck={()=>{if(thingExecutionTask)void loadLatestExecution(thingExecutionTask.conversationId,thingExecutionTask.id,true);}} /> : null}
         hasMore={hasMoreConversations||(coordinator.enabled&&(coordinator.snapshot?.total??0)>coordinator.state.tasks.length)}
         onMore={()=>void loadMoreConversations()} loadingMore={loadingMoreConversations}/>;
-    return preview.enabled?<div className="fluid-things-shell"><nav className="fluid-task-scope" aria-label="任务范围"><button type="button" aria-pressed={taskScope==='tasks'} onClick={()=>setTaskScope('tasks')}>任务与对话</button><button type="button" aria-pressed={taskScope==='features'} onClick={()=>setTaskScope('features')}>Skills 运行记录</button></nav>{taskScope==='features'?<div className="fluid-task-feature-history"><FeatureRunHistory api={api} active={workLayer==='things'} onOpen={run=>openFeatureRun(run.operationId)}/></div>:panel}</div>:panel;
+    return preview.enabled?<div className="fluid-things-shell"><nav className="fluid-task-scope" aria-label="任务范围"><button type="button" aria-pressed={taskScope==='tasks'} onClick={()=>setTaskScope('tasks')}>任务与对话</button><button type="button" aria-pressed={taskScope==='features'} onClick={()=>setTaskScope('features')}>Skills 运行记录</button></nav>{taskScope==='features'?<div className="fluid-task-feature-history"><FeatureRunHistory api={api} onTasks={openHistory} onBrowse={browseAvailableSkills} active={workLayer==='things'} onOpen={run=>openFeatureRun(run.operationId)}/></div>:panel}</div>:panel;
   }
 
   function renderFeatures() {
-    return (<section className="account-page features-page"><header className="admin-header"><div><h2>Skills</h2></div></header><div className="account-body settings-account-body">{featureSelectionNotice?<p className="feature-selection-notice" role="status">{featureSelectionNotice}</p>:null}{preview.enabled?<FeatureShelf api={api} models={models} maxSelected={!demo.enabled&&(!coordinator.enabled||currentModel?.kind==='image'||Boolean(composeNew&&draftAgentId))?1:8} active={workLayer==='features'} onDone={()=>{closeWorkLayer();requestAnimationFrame(()=>featurePicker.input.current?.focus());}} onOperationChange={setViewedFeatureOperation} initialOperationId={featureOperationId||undefined} initialOpenRequest={featureOpenRequest} onRunStarted={run=>{setFeatureOperationId(run.operationId);updateFeatureRun(run);closeWorkLayer();fluidPanels.open('activity');focusFluid('activity');}} onRunStatus={updateFeatureRun} selected={featureForNext.map(item=>item.id)} onChoose={chooseFeature}/>:<FeatureMarketplace api={api} models={models} selected={featureForNext.map(item=>item.id)} onChoose={chooseFeature} initialOperationId={featureOperationId||undefined} initialOpenRequest={featureOpenRequest} onAsk={()=>openSurface('chat')}/>}</div></section>);
+    return (<section className="account-page features-page"><header className="admin-header"><div><h2>Skills</h2></div></header><div className="account-body settings-account-body">{featureSelectionNotice?<p className="feature-selection-notice" role="status">{featureSelectionNotice}</p>:null}{preview.enabled?<FeatureShelf api={api} onTasks={openHistory} models={models} maxSelected={!demo.enabled&&(!coordinator.enabled||currentModel?.kind==='image'||Boolean(composeNew&&draftAgentId))?1:8} active={workLayer==='features'} onDone={()=>{closeWorkLayer();requestAnimationFrame(()=>featurePicker.input.current?.focus());}} onOperationChange={setViewedFeatureOperation} initialOperationId={featureOperationId||undefined} initialOpenRequest={featureOpenRequest} onRunStarted={run=>{setFeatureOperationId(run.operationId);updateFeatureRun(run);closeWorkLayer();fluidPanels.open('activity');focusFluid('activity');}} onRunStatus={updateFeatureRun} selected={featureForNext.map(item=>item.id)} onChoose={chooseFeature}/>:<FeatureMarketplace api={api} onTasks={openHistory} models={models} selected={featureForNext.map(item=>item.id)} onChoose={chooseFeature} initialOperationId={featureOperationId||undefined} initialOpenRequest={featureOpenRequest} onAsk={()=>openSurface('chat')}/>}</div></section>);
   }
   function renderIndustryWorkspaces() {
     return <IndustryWorkspaces api={api} user={user} scopeKey={industryScopeKey} currentWorkspace={industryPage.workspace} onOpenWorkspace={openIndustryPage} onBackToDirectory={()=>openIndustryPage(null)} onExitToOne={()=>openSurface('chat')} renderCommerce={(kind,onBack)=><CommerceIndustryTool kind={kind} onBack={onBack}/>}/>;
@@ -2575,6 +2710,10 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
 
       {!fluidEnabled&&!industryPage.open?renderRuntimeNotices():null}
 
+      {taskReview && <TaskLinkDialog key={taskReview.id} review={taskReview} onClose={closeTaskReview}
+        onRetry={() => void openLinkedTask(taskReview.id)}
+        onHistory={() => { closeTaskReview(); setShowArchived(false); setHistoryQuery(''); if (!historyOpen && workLayer !== 'history') openHistory(); }}
+        onRestore={async () => { if (taskReview.status === 'archived') await archiveConversation(taskReview.conversation); }} />}
       {historyOpen && !fluidEnabled && !industryPage.open ? (
         <>
           <button className="one-popover-scrim" aria-label="关闭历史对话" onClick={() => setHistoryOpen(false)} />
@@ -2587,15 +2726,15 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
         <div className="fluid-rail-top">
           {primaryWorkspaceNavigation.map(item=>{const Icon=({chat:MessageSquare,things:Folder,features:Sparkles,workbenches:LayoutGrid,avatars:Users})[item.id];return <button type="button" key={item.id} title={item.label} aria-label={item.label} aria-current={(industryPage.open?item.id==='workbenches':item.id==='chat'?!workLayer:workLayer===item.id)?'page':undefined} onClick={()=>openSurface(item.id)}><Icon size={19}/><span>{item.label}</span>{item.id==='things'&&fluidReminderCount?<i className="fluid-task-dot" aria-label={`${fluidReminderCount} 条待查看动态`}/>:null}</button>;})}
         </div>
-        <div className="fluid-rail-tasks" aria-label="待处理任务"><small className="fluid-rail-section-label">正在进行与待查看</small>{fluidFeedback.slice(0,4).map(task=><button type="button" key={task.id} title={task.title} onClick={()=>{const item=conversations.find(c=>c.id===task.taskId);if(item)void openConversation(item);}}><span aria-hidden="true">{transferSettled(task.state)?'•':'·'}</span><strong>{task.title}</strong><small>{transferSettled(task.state)?'待查看':'处理中'}</small></button>)}{featureRuns.slice(0,2).map(run=><button type="button" key={`feature:${run.operationId}`} title={run.name} onClick={()=>openFeatureRun(run.operationId)}><span aria-hidden="true">•</span><strong>{run.name}</strong><small>{run.status==='pending'?'处理中':'待查看'}</small></button>)}</div>
+        <div className="fluid-rail-tasks" aria-label="待处理任务"><small className="fluid-rail-section-label">任务进展</small>{fluidFeedback.slice(0,4).map(task=><button type="button" key={task.id} title={task.title} onClick={()=>void openLinkedTask(task.taskId)}><span aria-hidden="true">{transferSettled(task.state)?'•':'·'}</span><strong>{task.title}</strong><small>{task.followUp?'待处理':transferSettled(task.state)?'待查看':'处理中'}</small></button>)}{featureRuns.slice(0,2).map(run=><button type="button" key={`feature:${run.operationId}`} title={run.name} onClick={()=>openFeatureRun(run.operationId)}><span aria-hidden="true">•</span><strong>{run.name}</strong><small>{run.status==='pending'?'处理中':'待查看'}</small></button>)}</div>
         <div className="fluid-rail-bottom">{fluidDesktop?<>
-          <button type="button" title="历史对话" aria-label="历史对话" onClick={openHistory}><Archive size={18}/><span>历史记录</span></button>
+          <button type="button" title={waitingCount?`任务记录 · ${waitingCount} 件待处理`:"任务记录"} aria-label="任务记录" onClick={openHistory}><Archive size={18}/><span>任务记录</span>{waitingCount?<i className="fluid-task-dot" aria-hidden="true"/>:null}</button>
           <button type="button" title="设置" aria-label="设置" onClick={()=>openSurface('account')}><Settings size={18}/><span>设置</span></button>
           {user.role==='admin'?<button type="button" title="管理" aria-label="管理" onClick={()=>openSurface('admin')}><ShieldCheck size={18}/><span>管理</span></button>:null}
           {user.access?.role==='company_admin'?<button type="button" title="公司管理" aria-label="公司管理" onClick={()=>openSurface('company')}><Users size={18}/><span>公司管理</span></button>:null}
           <button type="button" title="个人账号" aria-label="个人账号" onClick={()=>openSurface('account')}><UserRound size={18}/><span>{profile.displayName||user.username}</span></button>
 </>:<ActionMenu label="更多导航">
-          <button type="button" title="历史对话" aria-label="历史对话" onClick={openHistory}><Archive size={18}/><span>历史记录</span></button>
+          <button type="button" title={waitingCount?`任务记录 · ${waitingCount} 件待处理`:"任务记录"} aria-label="任务记录" onClick={openHistory}><Archive size={18}/><span>任务记录</span>{waitingCount?<i className="fluid-task-dot" aria-hidden="true"/>:null}</button>
           <button type="button" title="设置" aria-label="设置" onClick={()=>openSurface('account')}><Settings size={18}/><span>设置</span></button>
           {user.role==='admin'?<button type="button" title="管理" aria-label="管理" onClick={()=>openSurface('admin')}><ShieldCheck size={18}/><span>管理</span></button>:null}
           {user.access?.role==='company_admin'?<button type="button" title="公司管理" aria-label="公司管理" onClick={()=>openSurface('company')}><Users size={18}/><span>公司管理</span></button>:null}
@@ -2604,7 +2743,11 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
       </aside>:null}
       <div className={`studio-layout one-background-workspace ${fluidEnabled?'fluid-canvas':''}`} ref={fluidCanvasRef} style={fluidEnabled?fluidStyle:undefined}>
       {fluidEnabled?<div className="fluid-skin"><OneFluidSurface scene={fluidScene} accent={fluidAccent} executionActive={activeExecutionMode} width={fluidSize.width} height={fluidSize.height} sizing={fluidSizing} activityOpen={fluidPanels.activityOpen} localOpen={fluidPanels.localOpen} sidebarOpen={sidebarOpen} onActivityToggle={()=>toggleFluidPanel('activity')} onLocalToggle={()=>toggleFluidPanel('local')} onSidebarToggle={()=>{focusFluid('main');setSidebarOpen(value=>!value);}} attentionTarget={fluidAttention.target} attentionVersion={fluidAttention.version} onEyeReturn={()=>setFluidAttention(old=>({...old,target:'main'}))} onProgress={paintFluidContent}/></div>:null}
-      {fluidEnabled&&!fluidDesktop?<div className="fluid-compact-toggle"><button type="button" data-fluid-trigger="activity" aria-expanded={fluidPanels.activityOpen} onClick={()=>toggleFluidPanel('activity')}>任务动态{unviewedResultCount?` · ${unviewedResultCount}`:''}</button><button type="button" data-fluid-trigger="local" aria-expanded={fluidPanels.localOpen} onClick={()=>toggleFluidPanel('local')}>接管任务{executionBusy?' · 执行中':''}</button></div>:null}
+      {fluidEnabled&&!fluidDesktop?<div className="fluid-compact-toggle">
+        <button type="button" data-task-records onClick={openHistory}>任务记录</button>
+        {hasActivity?<button type="button" data-fluid-trigger="activity" aria-expanded={fluidPanels.activityOpen} onClick={()=>toggleFluidPanel('activity')}>{waitingCount?`待处理 · ${waitingCount}`:unviewedResultCount?`任务动态 · ${unviewedResultCount}`:'任务动态'}</button>:null}
+        <button type="button" data-fluid-trigger="local" aria-expanded={fluidPanels.localOpen} onClick={()=>toggleFluidPanel('local')}>接管任务{executionBusy?' · 执行中':''}</button>
+      </div>:null}
 
       <section className="studio-surface" data-background-page={industryPage.open} aria-hidden={industryPage.open||undefined} inert={industryPage.open} ref={taskScroll.scroll} onScroll={taskScroll.onScroll} data-fluid-task-detail={fluidEnabled} data-open={Boolean(active)} aria-label={view === "chat" ? "当前任务" : "工作区内容"} hidden={studioIdle||(preview.enabled&&view==='chat'&&!active)}>
       {fluidEnabled&&active?<div className="fluid-detail-toolbar"><span>任务详情</span><button type="button" aria-label="收起任务详情" onClick={()=>openSurface('chat')}><X size={16}/></button></div>:null}
@@ -2621,7 +2764,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
       ) : view === "account" ? (
         renderAccount()
       ) : (
-      preview.enabled && !active ? <section className="workspace-task-overview"><h1>手头的事情</h1><div>{preview.state.tasks.filter(task=>task.messages.length).map(task=><button type="button" key={task.id} onClick={()=>void openConversation(conversations.find(item=>item.id===task.id)!)}><strong>{task.title}</strong><small>{task.status==='running'?'正在处理':task.status==='completed'?'结果好了':task.status==='failed'?'需要看一下':'接着聊'} ↗</small></button>)}</div></section> :
+      preview.enabled && !active ? <section className="workspace-task-overview"><h1>手头的事情</h1><div>{preview.state.tasks.filter(task=>task.messages.length).map(task=><button type="button" key={task.id} onClick={()=>void openLinkedTask(task.id)}><strong>{task.title}</strong><small>{task.status==='running'?'正在处理':task.status==='completed'?'结果好了':task.status==='failed'?'需要看一下':'接着聊'} ↗</small></button>)}</div></section> :
       <section className="studio-task" key={activeId}>
         <header className="studio-task-header">
           <div><div className={`task-current-state ${currentBusy ? "is-active" : ""}`}><span className={`task-indicator ${currentBusy ? "running" : executionTask?.status || "recent"}`} aria-hidden="true" />{currentStatus}</div><h1>{active?.title || "从一个念头开始"}</h1></div>
@@ -2687,12 +2830,12 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
           {!fluidEnabled||!fluidDesktop?<OneHeroEye mood={heroMood} label={view==='features'?'收起功能，回到 ONE':'打开功能'} onActivate={()=>openSurface(view==='features'?'chat':'features')}/>:null}
           <div className="studio-presence-copy"><span className="studio-eyebrow">ONE IS WITH YOU</span>
           <h2>{activeAgent?.name || (studioIdle ? `${profile.displayName ? `${profile.displayName}，` : ""}${greeting}` : "我在。")}</h2></div>
-          {demo.enabled?<ResultSignal tasks={lampTasks} busy={Boolean(content.trim()||preview.state.pending||view==='things')} ambient={view==='chat'&&!active} onOpen={id=>void openConversation(conversations.find(item=>item.id===id)!)} onDismiss={closeResultLamp}/>:null}
+          {demo.enabled?<ResultSignal tasks={lampTasks} busy={Boolean(content.trim()||preview.state.pending||view==='things')} ambient={view==='chat'&&!active} onOpen={id=>void openLinkedTask(id)} onDismiss={closeResultLamp}/>:null}
         </div>:null}
 
 {!curiousVisible&&preview.enabled&&preview.state.dialogue.length>0?renderMainConversation():null}
         {coordinator.removedTask?<p role="status">任务已删除，历史保留。<button type="button" onClick={()=>void coordinator.restoreTask().then(()=>refresh()).catch(e=>setError(e.message))}>恢复任务（不会自动重跑）</button></p>:null}
-{!fluidEnabled ? coordinator.enabled && view==='chat' ? <TaskTransferRail tasks={uniqueTransfers} busy={Boolean(isComposing || coordinator.state.pending)} departureAnchor={()=>document.querySelector<HTMLElement>('[data-task-dispatch-anchor]') || document.querySelector<HTMLElement>('.studio-presence')} returnAnchor={()=>document.querySelector<HTMLElement>('[data-task-return-anchor]') || document.querySelector<HTMLElement>('.coordinator-message.assistant:last-of-type')} recentReportedReceiptIds={coordinator.snapshot?.recentReportedReceiptIds} onReadAll={readAllTaskMessages} onOpenAll={()=>openSurface('things')} onDismiss={task=>coordinator.acknowledge(task.taskId,dismissibleReceiptIds(uniqueTransfers,task.taskId))} onOpen={id=>{const item=conversations.find(c=>c.id===id);if(item)void openConversation(item);}} onStop={async(task,source)=>{const local=executionTasks.find(t=>t.id===task.id&&isExecutionRunning(t));if(local)await cancelExecution(source,local);else await coordinator.stopTask(task.taskId);}} onReport={ids=>coordinator.report(ids)} /> : null : null}
+{!fluidEnabled ? coordinator.enabled && view==='chat' ? <TaskTransferRail tasks={uniqueTransfers} busy={Boolean(isComposing || coordinator.state.pending)} departureAnchor={()=>document.querySelector<HTMLElement>('[data-task-dispatch-anchor]') || document.querySelector<HTMLElement>('.studio-presence')} returnAnchor={()=>document.querySelector<HTMLElement>('[data-task-return-anchor]') || document.querySelector<HTMLElement>('.coordinator-message.assistant:last-of-type')} recentReportedReceiptIds={coordinator.snapshot?.recentReportedReceiptIds} onReadAll={readAllTaskMessages} onOpenAll={openHistory} onDismiss={dismissTaskReminder} onOpen={id=>void openLinkedTask(id)} onStop={async(task,source)=>{const local=executionTasks.find(t=>t.id===task.id&&isExecutionRunning(t));if(local)await cancelExecution(source,local);else await coordinator.stopTask(task.taskId);}} onReport={ids=>coordinator.report(ids)} /> : null : null}
 
         {!preview.enabled && (otherRows.length > 0 || unreadNotices.length > 0 || taskStatusUnavailable) ? <section className="studio-activity attention-activity" aria-label="任务动态">
           {otherRows.length > 0 || unreadNotices.length > 0 ? <button className="attention-activity-toggle" type="button" aria-expanded={activityExpanded} aria-controls="attention-task-list" onClick={() => setActivityExpanded(value => !value)}>
@@ -2717,10 +2860,12 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
         </div>
 
         <form className="composer studio-composer" hidden={curiousVisible&&curiousActive} data-feature-armed={preview.enabled&&featureForNext.length>0} onSubmit={send} onFocusCapture={()=>setComposerFocused(true)} onBlurCapture={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node|null))setComposerFocused(false);}} onKeyDown={event=>{if(event.key==='Escape'&&event.target!==featurePicker.input.current&&!featurePicker.isOpen&&!isComposing){setComposerSuggestionDismiss(value=>value+1);featurePicker.input.current?.focus({preventScroll:true});}}}>
+          {coordinator.enabled&&shelvedReminder&&followUps.some(item=>item.id===shelvedReminder&&item.disposition==='shelved')?
+            <div className="one-shelved-receipt" role="status">已收起提醒，原任务保留。<button type="button" onClick={openHistory}>查看任务记录</button></div>:null}
           {coordinator.enabled&&coordinator.state.boundTask&&coordinator.state.boundTask!==activeId?taskPauseNotice(coordinator.state.boundTask):null}
           {!models.length ? <div className="chat-error"><span>模型未就绪，请联系管理员。</span><button type="button" onClick={() => void refresh()}>重试</button></div> : null}
           {pendingRequests.length ? <details className="one-pending-answers"><summary>有 {pendingRequests.length} 条消息待确认 · 查看原结果，不重复扣费</summary>{pendingRequests.map(item => <button type="button" key={item.operationId} onClick={() => void recoverAnswer(item.operationId)}>查看 {dateTime(item.createdAt)} 的结果</button>)}</details> : null}
-          {preview.enabled ? <div className={`studio-compose-context ${preview.state.boundTask?'is-bound':''}`}><span>{preview.state.boundTask ? `发送到任务：${preview.state.tasks.find(task=>task.id===preview.state.boundTask)?.title || '当前任务'}` : '与 ONE 对话'}</span>{preview.state.boundTask ? <button type="button" onClick={()=>preview.dispatch({type:'bind',taskId:null})}>回到主对话 <X size={12}/></button> : null}</div> : !studioIdle ? <div className="studio-compose-context">
+          {preview.enabled ? <div className={`studio-compose-context ${preview.state.boundTask?'is-bound':''}`}><span>{preview.state.boundTask ? `发送到任务：${preview.state.tasks.find(task=>task.id===preview.state.boundTask)?.title || followUps.find(item=>item.taskId===preview.state.boundTask)?.title || '当前任务'}` : '与 ONE 对话'}</span>{preview.state.boundTask ? <button type="button" onClick={()=>preview.dispatch({type:'bind',taskId:null})}>回到主对话 <X size={12}/></button> : null}</div> : !studioIdle ? <div className="studio-compose-context">
             <span title={composerTarget}>{composeMode === "execution" ? "继续执行" : composeNew || !active ? "新事情" : "继续聊"}{active && !composeNew ? ` · ${active.title}` : ""}</span>
             {active && composeNew ? <button type="button" onClick={() => { switchDraft(active.id); setComposeNew(false); }}>回到这件事</button> : active ? <button type="button" onClick={beginNewTask}><Plus size={12} />新事情</button> : null}
           </div> : null}
@@ -2778,6 +2923,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
             <div className="studio-compose-tools-left">{preview.enabled && composeMode==="chat"?<button type="button" className="composer-add-feature" aria-label="添加下一条使用的 Skills" aria-expanded={featurePicker.isOpen} onClick={featurePicker.open}><Plus size={16}/><span>Skills</span></button>:null}
             {canAttach && capabilities.attachments.enabled && composeMode === "chat" ? <label className="studio-attach" title="添加文件或图片"><Paperclip size={15} /><span>{uploadingAttachments ? "上传中" : "附件"}</span><input aria-label="添加附件" type="file" multiple accept={attachmentAccept} disabled={uploadingAttachments} onChange={event => { void uploadAttachments(event.target.files); event.target.value = ""; }} /></label> : <span />}</div>
             {!demo.enabled && composeMode === 'chat' && currentModel?.kind === 'chat' ? <DocumentDestinationPicker api={api} value={outputDestination} onChange={setOutputDestination} localDisabled={!localDevice.canRequestExecution || executionBusy || preparingExecution} localDisabledHint={preparingExecution?'正在准备本机执行，请稍候':executionBusy?'本机任务结束后可保存':!localDevice.canRequestExecution?localDeviceDescription:undefined} onLocalSettings={()=>{setAccountSection('device');openSurface('account');}} onSettings={() => openSurface('knowledge')} /> : null}
+            {composeMode==='chat'&&currentModel?.kind==='chat'&&!coordinator.state.boundTask&&!preview.state.pending?renderTopicControl():null}
             <span className="studio-keyboard-hint">Enter 发送 · ⇧ Enter 换行</span>
           </div>
           <div className="studio-composer-status">
@@ -2802,8 +2948,8 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
           {renderAttentionInbox()}{renderGuideDelivery()}
           {featureRuns.length?<div className="fluid-feature-runs" aria-label="Skills 运行进展">{featureRuns.map(run=><article key={run.operationId} data-status={run.status}><button type="button" onClick={()=>openFeatureRun(run.operationId)}><strong>{run.name}</strong><small>{({pending:'正在处理',completed:'成果已返回',failed:'需要查看',interrupted:'已中断'} as Record<string,string>)[run.status]||'查看进展'} ↗</small></button>{run.status!=='pending'?<button type="button" aria-label={`收起${run.name}的动态`} onClick={()=>setFeatureRuns(old=>old.filter(item=>item.operationId!==run.operationId))}><X size={13}/></button>:null}</article>)}</div>:null}
           {featureRunIssue?<p className="fluid-queue-note" role="status">{featureRunIssue}</p>:null}
-          {coordinator.enabled ? <TaskTransferRail animateNotes={false} tasks={uniqueTransfers} busy={Boolean(isComposing || coordinator.state.pending)} departureAnchor={()=>document.querySelector<HTMLElement>('[data-task-dispatch-anchor]') || document.querySelector<HTMLElement>('.studio-presence')} returnAnchor={()=>document.querySelector<HTMLElement>('[data-task-return-anchor]') || document.querySelector<HTMLElement>('.coordinator-message.assistant:last-of-type')} recentReportedReceiptIds={coordinator.snapshot?.recentReportedReceiptIds} onReadAll={readAllTaskMessages} onOpenAll={()=>openSurface('things')} onDismiss={task=>coordinator.acknowledge(task.taskId,dismissibleReceiptIds(uniqueTransfers,task.taskId))} onOpen={id=>{const item=conversations.find(c=>c.id===id);if(item)void openConversation(item);}} onStop={async(task,source)=>{const local=executionTasks.find(t=>t.id===task.id&&isExecutionRunning(t));if(local)await cancelExecution(source,local);else await coordinator.stopTask(task.taskId);}} onReport={ids=>coordinator.report(ids)} /> : null}
-          {!fluidFeedback.length&&!featureRuns.length&&!attentionCount&&(!delivery||delivery.operationId===dismissedDelivery)?<div className="fluid-panel-empty"><p>暂无任务</p><button type="button" onClick={()=>openSurface('things')}>查看所有任务 <ArrowUpRight size={12}/></button></div>:null}
+          {coordinator.enabled ? <TaskTransferRail animateNotes={false} tasks={uniqueTransfers} busy={Boolean(isComposing || coordinator.state.pending)} departureAnchor={()=>document.querySelector<HTMLElement>('[data-task-dispatch-anchor]') || document.querySelector<HTMLElement>('.studio-presence')} returnAnchor={()=>document.querySelector<HTMLElement>('[data-task-return-anchor]') || document.querySelector<HTMLElement>('.coordinator-message.assistant:last-of-type')} recentReportedReceiptIds={coordinator.snapshot?.recentReportedReceiptIds} onReadAll={readAllTaskMessages} onOpenAll={openHistory} onDismiss={dismissTaskReminder} onOpen={id=>void openLinkedTask(id)} onStop={async(task,source)=>{const local=executionTasks.find(t=>t.id===task.id&&isExecutionRunning(t));if(local)await cancelExecution(source,local);else await coordinator.stopTask(task.taskId);}} onReport={ids=>coordinator.report(ids)} /> : null}
+          {fluidDesktop&&!hasActivity?<div className="fluid-panel-empty"><p>暂无任务</p><button type="button" onClick={()=>openSurface('things')}>查看所有任务 <ArrowUpRight size={12}/></button></div>:null}
                   </div>
         </section>
         <section className="fluid-local-panel" data-open={fluidPanels.localOpen} aria-label="接管任务" aria-hidden={!fluidPanels.localOpen} inert={!fluidPanels.localOpen} {...fluidInteraction('local')}>
@@ -2815,7 +2961,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
                   </div>
         </section>
       </>:null}
-      {demo.enabled ? <details className="workspace-preview-debug"><summary>本地调试</summary><p>规则分流 / 合成结果，不调用 AI。自动分流示例：UI、露营；其他内容可手动指定。</p><label>任务等待（秒）<input type="number" min="1" max="120" value={preview.state.workerMs/1000} onChange={event=>preview.dispatch({type:'settings',workerMs:Math.max(1,Math.min(120,Number(event.target.value)||1))*1000})}/></label><label><input type="checkbox" checked={preview.state.manual} onChange={event=>preview.dispatch({type:'settings',manual:event.target.checked})}/>手动结束任务</label>{preview.state.tasks.map(task=><div key={task.id}><button type="button" onClick={()=>void openConversation(conversations.find(item=>item.id===task.id)!)}>{task.title}</button><span>{task.status} · 排队 {task.queue.length}</span><button type="button" disabled={task.status!=='running'} onClick={()=>preview.dispatch({type:'finish',taskId:task.id,round:task.round,now:Date.now()})}>模拟完成</button></div>)}</details> : null}
+      {demo.enabled ? <details className="workspace-preview-debug"><summary>本地调试</summary><p>规则分流 / 合成结果，不调用 AI。自动分流示例：UI、露营；其他内容可手动指定。</p><label>任务等待（秒）<input type="number" min="1" max="120" value={preview.state.workerMs/1000} onChange={event=>preview.dispatch({type:'settings',workerMs:Math.max(1,Math.min(120,Number(event.target.value)||1))*1000})}/></label><label><input type="checkbox" checked={preview.state.manual} onChange={event=>preview.dispatch({type:'settings',manual:event.target.checked})}/>手动结束任务</label>{preview.state.tasks.map(task=><div key={task.id}><button type="button" onClick={()=>void openLinkedTask(task.id)}>{task.title}</button><span>{task.status} · 排队 {task.queue.length}</span><button type="button" disabled={task.status!=='running'} onClick={()=>preview.dispatch({type:'finish',taskId:task.id,round:task.round,now:Date.now()})}>模拟完成</button></div>)}</details> : null}
       {industryVisited?<section className="industry-page-shell" aria-label="行业工作台页面" ref={industryPageShellRef} tabIndex={-1} hidden={!industryPage.open} inert={!industryPage.open} style={!industryPage.open?{display:'none'}:undefined}>{renderIndustryWorkspaces()}</section>:null}
       </div>
       {preview.enabled?<>
@@ -2823,7 +2969,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => void }) {
         {visitedLayers.includes('avatars')||workLayer==='avatars'?<FluidWorkLayer title="分身" open={!industryPage.open&&workLayer==='avatars'} className="fluid-work-layer-avatars" onClose={closeWorkLayer}><SharingPanel api={api} models={models} draftScope={{userId:user.id,workspaceId:user.access?.workspaceId??user.defaultWorkspaceId}}/></FluidWorkLayer>:null}
         {visitedLayers.includes('account')||workLayer==='account'?<FluidWorkLayer title="设置" open={!industryPage.open&&workLayer==='account'} className="fluid-work-layer-account" onClose={closeWorkLayer}>{renderAccount()}</FluidWorkLayer>:null}
         {workLayer==='things'?<FluidWorkLayer title="任务与成果" open={!industryPage.open} className="fluid-work-layer-things" onClose={closeWorkLayer}>{renderThings()}</FluidWorkLayer>:null}
-        {workLayer==='history'?<FluidWorkLayer title={showArchived?'已归档记录':'历史记录'} open={!industryPage.open} className="fluid-work-layer-history" onClose={closeWorkLayer}>{renderHistory()}</FluidWorkLayer>:null}
+        {workLayer==='history'?<FluidWorkLayer title={showArchived?'已归档记录':'任务记录'} open={!industryPage.open} className="fluid-work-layer-history" onClose={closeWorkLayer}>{renderHistory()}</FluidWorkLayer>:null}
         {workLayer==='admin'&&user.role==='admin'?<FluidWorkLayer title="管理" open={!industryPage.open} initialMaximized onClose={closeWorkLayer}><AdminPanel actorId={user.id} refreshModels={refresh} onOpenSidebar={openHistory}/></FluidWorkLayer>:null}
         {workLayer==='company'&&user.access?.role==='company_admin'?<FluidWorkLayer title="公司管理" open={!industryPage.open} initialMaximized onClose={closeWorkLayer}><CompanyPanel api={api}/></FluidWorkLayer>:null}
         {workLayer==='guide'?<FluidWorkLayer title="重新认识 ONE" open={!industryPage.open} className="fluid-work-layer-guide" onClose={dismissStory}>{renderStory()}</FluidWorkLayer>:null}

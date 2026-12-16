@@ -19,6 +19,8 @@ export type ModelConfig = {
 };
 
 export type Message = {
+  /** A topic marker is display history only. Untagged messages predate the first switch. */
+  topicId?: string; kind?: 'topic';
   /** A durable failed submission, not a task-acceptance receipt or model answer. */
   rejectedSubmission?: {operationId:string;failure:import('../src/coordinatorRecovery.js').CoordinatorFailure;requestId?:string};
   finishReason?: import("./modelGateway.js").ModelFinishReason;
@@ -28,6 +30,7 @@ export type Message = {
 };
 
 export type MessageRecord = Required<Pick<Message, "id" | "role" | "content" | "createdAt">> & {
+  topicId?: string; kind?: Message['kind'];
   rejectedSubmission?: Message['rejectedSubmission'];
   finishReason?: Message["finishReason"];
   workspaceId: string; userId: string; conversationId: string; modelId?: string; imageUrl?: string;
@@ -36,12 +39,16 @@ export type MessageRecord = Required<Pick<Message, "id" | "role" | "content" | "
 };
 
 export type Conversation = {
+  /** Active topic on ONE's main conversation, original topic on a delegated task. */
+  topicId?: string;
   notionDocument?: { connectionId: string; grantId: string; parentId: string; pageId?: string; url?: string };
   coordinatorMain?: boolean; executorProfileId?: string; workPaused?: boolean;
   /** A user stop is not the same as waiting for missing material. */
   workPauseReason?: 'needs_input'|'partial'|'failed'|'user_stopped';
   /** One-time automatic result-delivery origin; never advances with new chat messages. */
   taskResultReportSince?: string;
+  /** A presentation choice for one exact outcome, never a job or delivery acknowledgement. */
+  taskFollowUp?: { receiptId:string; disposition:'shelved'|'closed' };
   id: string; workspaceId: string; userId: string; modelId: string; agentId?: string; folderId?: string;
   archived: boolean; title: string; messages: Message[]; createdAt: string; updatedAt: string;
 };

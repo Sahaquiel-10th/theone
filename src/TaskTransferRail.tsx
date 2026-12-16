@@ -9,7 +9,7 @@ import {taskWorkflowActivityView,type TaskWorkflowView} from './taskWorkflowView
 import {recoveryGuidance} from './recoveryGuidance';
 import type {TaskRecovery} from './taskRecovery';
 
-export type Transfer={id:string;taskId:string;title:string;state:string;updatedAt?:string;reported?:boolean;read?:boolean;reportable?:boolean;outcome?:string;phase?:string;local?:boolean;workflow?:TaskWorkflowView;recovery?:TaskRecovery};
+export type Transfer={followUp?:boolean;id:string;taskId:string;title:string;state:string;updatedAt?:string;reported?:boolean;read?:boolean;reportable?:boolean;outcome?:string;phase?:string;local?:boolean;workflow?:TaskWorkflowView;recovery?:TaskRecovery};
 export const transferSettled=(state:string)=>['completed','returned','partial','needs_input','failed','interrupted','cancelled'].includes(state);
 export const transferNeedsRecovery=(task:Transfer)=>transferSettled(task.state)&&!['completed','returned'].includes(task.outcome||task.state);
 export const latestTransferNotes=(tasks:Transfer[])=>[...tasks].reverse().sort((a,b)=>(b.updatedAt||'').localeCompare(a.updatedAt||'')).slice(0,5);
@@ -20,7 +20,7 @@ export const newAutomaticReceiptIds=(tasks:Transfer[])=>tasks.filter(t=>transfer
 export function visibleTransfers(tasks:Transfer[]) {
   const grouped=new Map<string,Transfer>();
   for(const task of tasks){
-    if(transferSettled(task.state)&&(task.reported||task.read))continue;
+    if(!task.followUp&&transferSettled(task.state)&&(task.reported||task.read))continue;
     const previous=grouped.get(task.taskId);
     if(!previous||transferSettled(previous.state)||!transferSettled(task.state))grouped.set(task.taskId,task);
   }
@@ -28,7 +28,7 @@ export function visibleTransfers(tasks:Transfer[]) {
 }
 /** Only the exact returning round is cached. A newer round for that task remains untouched. */
 export function presentationTransfers(tasks:Transfer[],delivered:Set<string>,returning:Transfer[]) {
-  const current=visibleTransfers(tasks).filter(task=>!delivered.has(task.id)),currentTasks=new Set(current.map(task=>task.taskId));
+  const current=visibleTransfers(tasks).filter(task=>task.followUp||!delivered.has(task.id)),currentTasks=new Set(current.map(task=>task.taskId));
   return [...current,...visibleTransfers(returning).filter(task=>!currentTasks.has(task.taskId))];
 }
 export function transferFeedbackLabel(task:Transfer) {
@@ -50,6 +50,8 @@ export function transferFeedbackLabel(task:Transfer) {
   return transferStateLabel(task.state);
 }
 export function transferRecoveryAction(task:Transfer){
+  if(task.followUp&&task.recovery?.kind==='input')return {label:'去补充',title:'打开原任务，补充所需资料'};
+  if(task.followUp&&task.state==='partial')return {label:'核对结果',title:'查看已完成部分及下一步'};
   const automatic=task.recovery&&recoveryGuidance({recovery:task.recovery,workflow:task.workflow}).automatic;
   return automatic?{label:'查看进展',title:'ONE 正在自动核对或恢复，暂时不用操作'}:{label:'查看并处理',title:'打开任务详情，查看原因和下一步'};
 }
@@ -109,9 +111,9 @@ export function TaskTransferRail({tasks,busy,onOpen,onOpenAll,onStop,onReadAll,o
   const unreadCount=visible.filter(task=>transferSettled(task.state)&&task.read!==true).length;
   return <aside ref={rail} className="task-transfer-rail task-rail-clarity" aria-label="任务动态">
     <button type="button" className="task-transfer-bubble task-transfer-heading" aria-expanded={expanded} onClick={()=>setExpanded(value=>!value)}>
-      <strong>{visible.length} 项任务</strong><ChevronDown size={14} aria-hidden="true"/>
+      <strong>{visible.some(task=>task.followUp)?`待处理 ${visible.filter(task=>task.followUp).length} 件${visible.some(task=>!task.followUp)?' · 共 '+visible.length+' 件':''}`:`${visible.length} 项任务`}</strong><ChevronDown size={14} aria-hidden="true"/>
     </button>
-    {onReadAll&&feedbackCount?<TaskReadAllButton count={unreadCount} onReadAll={onReadAll}/> : null}
+    {onReadAll&&feedbackCount&&unreadCount?<TaskReadAllButton count={unreadCount} onReadAll={onReadAll}/> : null}
     {expanded?notes.map(task=><div className="task-transfer-row" data-task-transfer-id={task.taskId} data-task-receipt-id={task.id} key={task.id}>
       <button ref={node=>rememberNode(task.id,node)} type="button" className={`task-transfer-bubble ${returningCards.some(item=>item.id===task.id)?'is-returning':''} ${departing.includes(task.id)?'is-departing':''} ${transferSettled(task.state)?'is-settled':''}`} onClick={()=>onOpen(task.taskId)}>
         <TransferStateIcon task={task}/>
@@ -120,7 +122,7 @@ export function TaskTransferRail({tasks,busy,onOpen,onOpenAll,onStop,onReadAll,o
       <TaskWorkflowActivity taskId={task.taskId} workflow={task.workflow} onOpen={()=>onOpen(task.taskId)}/>
       {(transferNeedsRecovery(task)||transferSettled(task.state)&&onDismiss||task.state==='paused'||task.state==='prepared_local'||!transferSettled(task.state)&&onStop)?<div className="task-transfer-actions">
         {transferNeedsRecovery(task)?<button type="button" className="task-transfer-more task-retry-action" title={transferRecoveryAction(task).title} onClick={()=>onOpen(task.taskId)}>{transferRecoveryAction(task).label}</button>:null}
-        {transferSettled(task.state)&&onDismiss?<button type="button" className="task-transfer-more task-dismiss-action" aria-label={`收起${task.title}的提醒`} title="只收起提醒，不删除任务或文件" onClick={()=>{setReadError('');void onDismiss(task).catch(()=>setReadError('暂时没能收起提醒，请再试一次'));}}>{transferNeedsRecovery(task)?'收起提醒':<X size={12} aria-hidden="true"/>}</button>:null}
+        {transferSettled(task.state)&&onDismiss?<button type="button" className="task-transfer-more task-dismiss-action" aria-label={`收起${task.title}的提醒`} title={task.followUp?'收起后可在任务记录里继续处理':'只收起提醒，不删除任务或文件'} onClick={()=>{setReadError('');void onDismiss(task).catch(()=>setReadError('暂时没能收起提醒，请再试一次'));}}>{transferNeedsRecovery(task)?'收起提醒':<X size={12} aria-hidden="true"/>}</button>:null}
         {task.state==='paused'||task.state==='prepared_local'?<button type="button" className="task-transfer-more task-retry-action" onClick={()=>onOpen(task.taskId)}>{task.state==='prepared_local'?'查看并确认':'查看并处理'}</button>:null}
         {!transferSettled(task.state)&&onStop?<button type="button" className="task-transfer-more task-stop-action" aria-label={`停止任务：${task.title}`} disabled={stopping.includes(task.id)} onClick={event=>{const source=event.currentTarget;setStopError('');setStopping(old=>[...old,task.id]);void onStop(task,source).catch(()=>setStopError('尚未确认任务已停止，请打开任务查看状态，或重试停止')).finally(()=>setStopping(old=>old.filter(id=>id!==task.id)));}}>{stopping.includes(task.id)?'正在停止':'停止任务'}</button>:null}
       </div>:null}

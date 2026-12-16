@@ -11,7 +11,7 @@ export function recoveryGuidance(input:{recovery:TaskRecovery;workflow?:TaskWork
  const automatic=kind==='reconciling'||kind==='none'&&Boolean(view?.steps.some(step=>step.recovering));
  const actions:Partial<Record<TaskRecovery['kind'],{next:string;label?:string}>>={
   connection:{next:'连接恢复后点“继续这件事”，或直接在主对话说继续。ONE 会先重新检查，再从断点接着做。',label:'继续这件事'},
-  input:{next:'补充下方明确缺少的资料后，ONE 会重新检查并接着处理。',label:'补充所需资料'},
+  input:{next:'在输入框补充所需资料并发送，我会接着处理。',label:'补充所需资料'},
   support:{next:'这一步已停止，需要 ONE 支持人员检查。你暂时不用操作，可以先查看已有成果。'},
   review_notion:{next:'只核对原保存结果；不会重新生成或保存。'},
   review_local:{next:'先核对原电脑的结束反馈；未确认前不会另起一轮修改文件。'},

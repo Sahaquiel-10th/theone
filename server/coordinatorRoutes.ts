@@ -4,6 +4,7 @@ import type { Store } from "./db.js";
 import type { KnowledgeService } from "./knowledge/knowledgeService.js";
 import { asyncRoute } from "./middleware.js";
 import { CoordinatorService } from "./coordinatorService.js";
+import { CoordinatorTopicError } from "./coordinatorTopic.js";
 import {
   CoordinatorError,
   executorDefaults,
@@ -21,7 +22,7 @@ import {ImageTaskConfigurationError} from './imageTaskConfiguration.js';
 import type { NotionDocuments } from './notionDocuments.js';
 import type {ScopedPublicSearch} from './webSearch.js';
 import {classifyCoordinatorFailure} from './coordinatorFailures.js';
-import {coordinatorRecoveryCopy,parseCoordinatorFailure} from '../src/coordinatorRecovery.js';
+import {coordinatorRecoveryCopy,parseCoordinatorFailure,type CoordinatorFailure} from '../src/coordinatorRecovery.js';
 import {installOnboardingPracticeRoutes} from './onboardingPractice.js';
 import type {LocalDeviceReadiness} from '../src/localDeviceReadiness.js';
 import {CoordinatorLocalError} from './coordinatorLocalPolicy.js';
@@ -73,6 +74,8 @@ export function installCoordinatorRoutes(
     ),
   );
   router.get('/history', asyncRoute(async (req, res) => res.json(await service.history(scope(req), req.query.before))));
+  router.post('/topic', asyncRoute(async (req, res) =>
+    res.json(await service.changeTopic(scope(req), req.body, () => verifyKey(req)))));
   router.get(
     "/messages/:operationId",
     asyncRoute(async (req, res) => {
@@ -207,6 +210,9 @@ export function installCoordinatorRoutes(
       res.json({ ok: true });
     }),
   );
+  router.post('/tasks/:id/follow-up', asyncRoute(async(req,res)=>
+    res.json(await service.followUp(scope(req),String(req.params.id),req.body,()=>verifyKey(req))),
+  ));
   router.post('/notices/read-all', asyncRoute(async (req, res) =>
     res.json(await service.acknowledgeAll(scope(req), () => verifyKey(req))),
   ));
@@ -282,6 +288,26 @@ export function installCoordinatorRoutes(
     next: express.NextFunction,
   ) => {
     if (res.headersSent) {
+      return;
+    }
+    // A stale tab never appends its draft as a rejected turn on a newer topic.
+    if (e instanceof CoordinatorTopicError) {
+      // The same submission might have been accepted on the previous topic
+      // before the response was lost. Never suggest sending it a second time.
+      const accepted = req.path !== '/messages' ? false : await store.read().then(db =>
+        !!db.chatOperations?.some(o => o.workspaceId === req.workspaceId && o.userId === req.user!.id && o.operationId === req.body?.operationId)
+      ).catch(() => undefined);
+      // Draft history is reconstructed from the reviewed failure code alone.
+      // A conflict on the switch itself is not a rejected composer message.
+      const failure: CoordinatorFailure = {
+        code: e.code === 'TOPIC_CHANGED' && req.path === '/messages' ? 'topic_changed'
+          : e.code === 'TOPIC_BUSY' ? 'conversation_busy' : 'submission_invalid',
+        stage: 'accepting', outcome: accepted === false ? 'not_started' : 'unknown',
+      };
+      res.status(e.status).json({
+        code: e.code, error: failure.code === 'topic_changed' ? coordinatorRecoveryCopy(failure) : e.message,
+        accepted, historySaved: false, failure,
+      });
       return;
     }
     // A dispatch may already have recorded a more precise stage than this

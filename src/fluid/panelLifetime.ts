@@ -11,6 +11,8 @@ export interface FluidPanelSnapshot {
 
 export interface FluidPanelInputs {
   enabled: boolean;
+  compact?: boolean;
+  hasActivity?: boolean;
   activitySignal: string;
   localSignal: string;
   activityProtected: boolean;
@@ -49,6 +51,8 @@ export function createPanelLifetime(options: PanelLifetimeOptions = {}) {
     activity: createState(), local: createState(),
   };
   let enabled = false;
+  let compact = false;
+  let hasActivity = true;
   let disposed = false;
   let lastSnapshot: FluidPanelSnapshot = { activityOpen: false, localOpen: false };
 
@@ -88,8 +92,24 @@ export function createPanelLifetime(options: PanelLifetimeOptions = {}) {
     }, delay);
   }
 
+  function collapse(kind: FluidPanelKind) {
+    const panel = panels[kind];
+    if (!panel.open) return;
+    options.onAutoCollapse?.(kind);
+    clearTimer(panel);
+    panel.open = false;
+    panel.editing = false;
+  }
+
   function reveal(kind: FluidPanelKind, signal?: string) {
     if (disposed || !enabled) return;
+    if (compact) {
+      if (kind === 'activity' && !hasActivity) return;
+      const other = kind === 'activity' ? 'local' : 'activity';
+      // New progress should not replace the panel someone is already reading.
+      if (signal && panels[other].open) return;
+      collapse(other);
+    }
     panels[kind].open = true;
     arm(kind);
     notify();
@@ -113,6 +133,14 @@ export function createPanelLifetime(options: PanelLifetimeOptions = {}) {
     }
 
     enabled = true;
+    compact = Boolean(inputs.compact);
+    hasActivity = inputs.hasActivity !== false;
+    if (compact) {
+      if (!hasActivity) collapse('activity');
+      else if (panels.activity.open && panels.local.open)
+        collapse(panels.local.editing || inputs.localProtected ? 'activity' : 'local');
+      notify();
+    }
     for (const kind of ['activity', 'local'] as const) {
       const panel = panels[kind];
       const protection = inputs[`${kind}Protected`];

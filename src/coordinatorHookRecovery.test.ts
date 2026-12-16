@@ -13,6 +13,8 @@ import {chatSubmission,forgetChatSubmission,pendingChatSubmissions} from './chat
 import {coordinatorDrafts,coordinatorSubmissionPayload,saveCoordinatorDraft,forgetCoordinatorDraft,markCoordinatorDraft} from './coordinatorDrafts';
 import type {CoordinatorSubmission} from './useCoordinator';
 import {coordinatorDialogue} from './coordinatorDialogue';
+import {applyReviewedReceipts} from './taskTransferLifecycle';
+import type {FollowUpChoice,TaskFollowUp} from './taskFollowUp';
 
 // Execute the hook's actual closure functions with synchronous state setters.
 // This retains its refs, storage, transport and receipt/draft integrations;
@@ -24,6 +26,7 @@ function closure(name:string,end:string,exported:string){
 }
 const makeAccept=closure('const acceptReceipt=','const readReceipt=','acceptReceipt');
 const makeSubmit=closure('async function submit','async function direct','submit');
+const makeActions=closure('async function changeTopic(', 'async function readAll(', '{changeTopic,setFollowUp}');
 const stateStart=source.indexOf('const state: PreviewState =');
 const stateCode=ts.transpileModule(source.slice(stateStart,source.indexOf('\n  return {',stateStart)),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
 const makeState=new Function('context',`with(context){${stateCode};return state;}`);
@@ -37,14 +40,21 @@ function fixture(t:TestContext){
   let postResult:unknown=new TypeError('Failed to fetch'),readResult:unknown=new TypeError('Failed to fetch'),postCount=0,readCount=0;let afterRefresh:(()=>void)|undefined;
   const context:Record<string,any>={assertCoordinatorInput,ApiError,coordinatorRecoveryCopy,parseCoordinatorFailure,coordinatorDialogue,coordinatorDrafts,coordinatorRequest,forgetStoredCoordinatorOperation,mergeCoordinatorReceipt,seedCoordinatorReceipt,isCoordinatorReceipt,coordinatorReceiptFailure,invalidCoordinatorReceipt,recoverCoordinatorSubmission,unacceptedCoordinatorFailure,chatSubmission,forgetChatSubmission,coordinatorSubmissionPayload,saveCoordinatorDraft,forgetCoordinatorDraft,markCoordinatorDraft,
     userId,workspaceId,submissionScope:`coordinator:${userId}:workspace`,scope:{},sending:{current:null},pendingRef:{current:null},snapshotRef:{current:null},submissionError:{current:''},settledReceipts:new Map(),receivedReceipts:new Map(),missingReceipts:new Set(),localStorage:storage,pendingKey:()=>`pending:${userId}`,isCurrent:()=>true,useCallback:(fn:unknown)=>fn,
+    get snapshot(){return state.snapshot;},topicRequest:{current:false},applyReviewedReceipts,
+    setChangingTopic:setter('changingTopic'),setBound:setter('bound'),setSelected:setter('selected'),
+    boundedApi:(path:string,options?:RequestInit)=>coordinatorRequest(context.api,path,options),
     setOutgoing:setter('outgoing'),setProgress:setter('progress'),setFailureReply:setter('failure'),setSettlement:setter('settlement'),setSnapshot:setter('snapshot'),setError:setter('error'),recordReadResult:()=>{},setReadIssues:()=>{},setCurrentPending:(value:string|null)=>{context.pendingRef.current=value;},
     refresh:async()=>{afterRefresh?.();},api:async(_path:string,options?:RequestInit)=>{const result=options?.method==='POST'?(postCount++,postResult):(readCount++,readResult);if(result instanceof Error)throw result;return result;},
   };
-  context.acceptReceipt=makeAccept(context);const submit=makeSubmit(context) as (input:CoordinatorSubmission)=>Promise<string>;
+  context.acceptReceipt=makeAccept(context);const submit=makeSubmit(context) as (input:CoordinatorSubmission,onQueued?:()=>void)=>Promise<string>;
+  const {changeTopic,setFollowUp}=makeActions(context) as {
+    changeTopic:(expectedTopicId:string,operationId:string)=>Promise<boolean>;
+    setFollowUp:(item:Pick<TaskFollowUp,'taskId'|'id'>,disposition:FollowUpChoice)=>Promise<void>;
+  };
   const input:CoordinatorSubmission={operationId:randomUUID(),text:'original request',attachmentIds:['attachment'],featureIds:['feature'],localExecution:false};
   const reply={id:'reply',role:'assistant' as const,content:'saved reply',createdAt:new Date().toISOString()};
   const completed=(failure?:CoordinatorReceipt['failure']):CoordinatorReceipt=>({status:'completed',failure,message:reply,conversation:{id:'main',userId,workspaceId,title:'ONE',modelId:'model',archived:false,createdAt:reply.createdAt,updatedAt:reply.createdAt,messages:[reply]}});
-  return{state,context,submit,input,completed,set post(value:unknown){postResult=value;},set read(value:unknown){readResult=value;},set refresh(value:()=>void){afterRefresh=value;},get writes(){return postCount;},get reads(){return readCount;}};
+  return{state,context,submit,changeTopic,setFollowUp,input,completed,set post(value:unknown){postResult=value;},set read(value:unknown){readResult=value;},set refresh(value:()=>void){afterRefresh=value;},get writes(){return postCount;},get reads(){return readCount;}};
 }
 test('the actual submit closure keeps a completion found during refresh and never adds transport fallback',async t=>{
   const f=fixture(t);f.refresh=()=>f.context.acceptReceipt(f.context.pendingRef.current,f.completed());
@@ -127,4 +137,96 @@ test('an oversized submit never creates an outgoing turn, pending ID or transpor
 test('a completion observed before an oversized server rejection still wins over the length feedback',async t=>{
  const f=fixture(t);f.context.api=async()=>{f.context.acceptReceipt(f.context.pendingRef.current,f.completed());throw new ApiError('超过32,000个字符',undefined,413,'COORDINATOR_INPUT_TOO_LONG',false,{code:'input_too_long',stage:'accepting',outcome:'not_started'},false);};
  await f.submit(f.input);assert.equal(f.state.settlement.status,'completed');assert.equal(f.state.failure,null);assert.equal(f.context.pendingRef.current,null);
+});
+
+
+test('switching topics blocks concurrent sends and another switch, then uses the acknowledged topic even if polling fails',async t=>{
+  const f=fixture(t),operationId=randomUUID(),original={topicId:'old',clientScope:f.context.userId,conversation:f.completed().conversation};
+  f.context.setSnapshot(original);f.state.bound='task';f.state.selected='task';
+  let finish!:(result:unknown)=>void;
+  f.post=new Promise(resolve=>{finish=resolve;});
+  f.refresh=()=>{throw new Error('poll failed');};
+  const switching=f.changeTopic('old',operationId);
+  assert.equal(f.state.changingTopic,true);
+  await assert.rejects(f.submit(f.input),/正在换话题/);
+  await assert.rejects(f.changeTopic('old',randomUUID()),/先等当前回复结束/);
+  assert.equal(f.writes,1);assert.equal(f.context.pendingRef.current,null);
+  assert.deepEqual(coordinatorDrafts(f.context.userId,f.context.workspaceId),[]);
+  finish({topicId:'new',messageId:'marker'});
+  assert.equal(await switching,true);
+  assert.deepEqual(f.state.snapshot,{...original,topicId:'new'});
+  assert.equal(f.state.changingTopic,false);assert.equal(f.state.bound,null);assert.equal(f.state.selected,null);
+  let sent:CoordinatorSubmission|undefined;
+  f.context.api=async(path:string,options:RequestInit)=>{
+    assert.equal(path,'/api/coordinator/messages');
+    sent=JSON.parse(String(options.body));
+    return {status:'pending'};
+  };
+  f.refresh=()=>{};
+  await f.submit(f.input);
+  assert.equal(sent?.topicId,'new');
+  assert.equal(coordinatorDrafts(f.context.userId,f.context.workspaceId)[0].topicId,'new');
+  await assert.rejects(f.changeTopic('new',randomUUID()),/先等当前回复结束/);
+});
+
+test('an incomplete switch receipt preserves the prior context, and an explicit check reuses the same operation',async t=>{
+  const f=fixture(t),operationId=randomUUID(),posts:unknown[]=[];
+  const old={topicId:'old',conversation:f.completed().conversation};
+  f.context.setSnapshot(old);f.state.bound='task';f.state.selected='task';
+  f.context.api=async(path:string,options:RequestInit)=>{
+    assert.equal(path,'/api/coordinator/topic');assert.equal(options.method,'POST');
+    posts.push(JSON.parse(String(options.body)));
+    return posts.length===1?{topicId:'new'}:{topicId:'new',messageId:'marker'};
+  };
+  await assert.rejects(f.changeTopic('old',operationId),/还没确认是否切换/);
+  assert.equal(f.state.snapshot,old);assert.equal(f.state.bound,'task');assert.equal(f.state.selected,'task');
+  assert.equal(f.state.changingTopic,false);assert.equal(posts.length,1);
+  assert.equal(await f.changeTopic('old',operationId),true);
+  assert.deepEqual(posts,Array(2).fill({operationId,expectedTopicId:'old'}));
+});
+
+test('an older topic acknowledgement cannot overwrite a newer snapshot received during refresh',async t=>{
+  const f=fixture(t);f.context.setSnapshot({topicId:'old'});
+  f.post={topicId:'middle',messageId:'marker'};
+  f.refresh=()=>f.context.setSnapshot({topicId:'latest'});
+  assert.equal(await f.changeTopic('old',randomUUID()),true);
+  assert.equal(f.state.snapshot.topicId,'latest');
+});
+
+test('a stale explicit topic stays with the rejected draft and is never resubmitted to the new topic',async t=>{
+  const f=fixture(t);f.context.setSnapshot({topicId:'new'});
+  f.post=new ApiError('话题已变化，请确认',undefined,409,'TOPIC_CHANGED',false,{code:'topic_changed',stage:'accepting',outcome:'not_started'},false);
+  const operation=await f.submit({...f.input,topicId:'old'});
+  const drafts=coordinatorDrafts(f.context.userId,f.context.workspaceId);
+  assert.equal(drafts.length,1);assert.equal(drafts[0].operationId,operation);assert.equal(drafts[0].topicId,'old');
+  assert.equal(drafts[0].state,'failed');assert.deepEqual(drafts[0].attachmentIds,f.input.attachmentIds);
+  assert.equal(f.state.snapshot.topicId,'new');assert.equal(f.state.outgoing.notStarted,true);
+  assert.equal(f.writes,1);assert.equal(f.reads,0);assert.equal(f.context.pendingRef.current,null);
+});
+
+test('a follow-up action requires a matching acknowledgement and cannot close a newer result on the same task',async t=>{
+  const f=fixture(t),old={id:'old',taskId:'task'},latest={id:'new',taskId:'task'};
+  const snapshot={followUps:[old],notices:[{...old,reported:true}]};
+  f.context.setSnapshot(snapshot);
+  f.post={ok:true,receiptId:latest.id,disposition:'closed'};
+  await assert.rejects(f.setFollowUp(old,'closed'),/还没确认/);
+  assert.equal(f.state.snapshot,snapshot);
+  let finish!:(result:unknown)=>void;
+  f.post=new Promise(resolve=>{finish=resolve;});
+  const closing=f.setFollowUp(old,'closed');
+  f.context.setSnapshot({followUps:[latest],notices:[...snapshot.notices,latest]});
+  finish({ok:true,receiptId:old.id,disposition:'closed'});
+  await closing;
+  assert.deepEqual(f.state.snapshot,{followUps:[latest],notices:[latest]});
+  assert.equal(f.writes,2);
+});
+test('a concurrent submit never clears the input and a queued submission has a recoverable draft before clearing',async t=>{
+ const f=fixture(t);let clears=0;
+ f.context.pendingRef.current='another-window';
+ await assert.rejects(f.submit(f.input,()=>clears++),/上一条/);
+ assert.equal(clears,0);assert.equal(f.writes,0);
+ f.context.pendingRef.current=null;f.post=f.completed;
+ let queued:string|undefined;
+ await f.submit(f.input,()=>{clears++;queued=coordinatorDrafts(f.context.userId,f.context.workspaceId)[0]?.operationId;});
+ assert.equal(clears,1);assert.equal(queued,f.input.operationId);
 });

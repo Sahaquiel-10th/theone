@@ -500,8 +500,11 @@ app.post("/api/chat", ...keyAuth, asyncRoute(async (req, res) => {
     beforeClaim:current=>{
       // Completed receipts return before this hook. A new operation alone pins
       // the current published Skill and exact knowledge/credential bindings.
-      if(!skillInput.featureIds.length)return;
       const existing=conversationId?current.conversations.find(item=>item.id===conversationId&&item.workspaceId===scope.workspaceId&&item.userId===scope.userId):undefined;
+      // The legacy endpoint assembles full history. Only the coordinator
+      // understands topic boundaries and checks the submitting tab's topic.
+      if(existing?.coordinatorMain&&existing.topicId)throw new BetaInputError('主对话已换过话题。请刷新工作台后，从主对话发送。',409,'TOPIC_CHANGED');
+      if(!skillInput.featureIds.length)return;
       if(conversationId&&!existing)throw new BetaInputError('对话不存在',404,'NOT_FOUND');
       const model=current.models.find(item=>item.id===(existing?.modelId||modelId)&&item.enabled&&item.apiKey);
       if(!model)throw new BetaInputError('模型暂不可用',404,'MODEL_NOT_FOUND');

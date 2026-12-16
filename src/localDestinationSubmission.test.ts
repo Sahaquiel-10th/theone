@@ -55,17 +55,59 @@ test('executeDraft defends attachment eligibility before preparation so legacy a
 });
 test('ready attachments traverse the actual executeDraft and sendMessage closures with exact IDs',async()=>{
  const submissions:Record<string,unknown>[]=[],files=[{id:'owned-image',status:'ready'},{id:'owned-document',status:'ready'}],noop=()=>{};
- const context:Record<string,any>={...noAttachments,pendingAttachments:files,featurePicker:{close:noop},demo:{enabled:false},currentModel:{kind:'chat'},composeNew:false,draftAgentId:'',featureForNext:[],coordinatorFailedDraft:{current:null},executionPreparationRef:{current:null},currentDraftRef:{current:{content:'处理这两个文件'}},draftModelId:'router',canSearch:false,restoredCoordinatorSubmission:{current:null},setAwaitingExecutionOperationId:noop,setContent:noop,setPendingAttachments:noop,setFeatureForNext:noop,setError:noop,setPreviewHome:noop,setHasSubmittedChat:noop,
-  coordinator:{enabled:true,state:{pending:null,boundTask:null},submit:async(input:Record<string,unknown>)=>{submissions.push(input);return input.operationId;}},preparingExecution:false,executionBusy:false,localDevice:{canRequestExecution:true},executionOriginRef:{current:null},pointFromElement:()=>null,setTakeoverTaskId:noop,setPreparingExecution:noop,transitionExecutionMode:noop,refreshExecutionTasks:async()=>{}};
+ const context:Record<string,any>={...noAttachments,reviewTopicDraft:{current:false},restoreContext:{topicId:'',boundTask:null},restoreContextRef:{current:{topicId:'',boundTask:null}},pendingAttachments:files,featurePicker:{close:noop},demo:{enabled:false},currentModel:{kind:'chat'},composeNew:false,draftAgentId:'',featureForNext:[],coordinatorFailedDraft:{current:null},executionPreparationRef:{current:null},currentDraftRef:{current:{content:'处理这两个文件'}},draftModelId:'router',canSearch:false,restoredCoordinatorSubmission:{current:null},setAwaitingExecutionOperationId:noop,setContent:noop,setPendingAttachments:noop,setFeatureForNext:noop,setError:noop,setPreviewHome:noop,setHasSubmittedChat:noop,
+  coordinator:{enabled:true,state:{pending:null,boundTask:null},submit:async(input:Record<string,unknown>,onQueued:()=>void)=>{onQueued();submissions.push(input);return input.operationId;}},preparingExecution:false,executionBusy:false,localDevice:{canRequestExecution:true},executionOriginRef:{current:null},pointFromElement:()=>null,setTakeoverTaskId:noop,setPreparingExecution:noop,transitionExecutionMode:noop,refreshExecutionTasks:async()=>{}};
  context.sendMessage=actual('async function sendMessage(','async function send(event: FormEvent)','sendMessage',context);
  await actual('async function executeDraft(','async function sendExecutionMessage','executeDraft',context)('处理这两个文件',{});
  assert.equal(submissions.length,1);assert.equal(submissions[0].localExecution,true);assert.deepEqual(submissions[0].attachmentIds,['owned-image','owned-document']);assert.equal(submissions[0].outputDestination,undefined);
 });
 test('only an exact user-restored local retry retains its execute intent; editing it into a question does not',async()=>{
- for(const changed of [false,true]){
+ for(const changed of ['','text','topic']){
   const calls:unknown[]=[],executions:unknown[]=[],original={operationId:'original-operation',text:'create the original document',localExecution:true,modelId:'model',attachmentIds:[],featureIds:[],webSearch:false};
-  const context={composeMode:'chat',outputDestination:'local',coordinator:{enabled:true,state:{boundTask:null}},restoredCoordinatorSubmission:{current:original},coordinatorRestoredLocalIntent,content:changed?'Why did the previous task stop?':original.text,draftModelId:'model',pendingAttachments:[],featureForNext:[],canSearch:false,localDevice:{canRequestExecution:true},preview:{enabled:true},sendMessage:async(...args:unknown[])=>{calls.push(args);},executeDraft:async(...args:unknown[])=>{executions.push(args);},targetConversation:null,document:{getElementById:()=>null}};
+  const context={composeMode:'chat',outputDestination:'local',coordinator:{enabled:true,state:{boundTask:null}},restoreContext:{topicId:changed==='topic'?'another-topic':''},restoredCoordinatorSubmission:{current:original},coordinatorRestoredLocalIntent,content:changed==='text'?'Why did the previous task stop?':original.text,draftModelId:'model',pendingAttachments:[],featureForNext:[],canSearch:false,localDevice:{canRequestExecution:true},preview:{enabled:true},sendMessage:async(...args:unknown[])=>{calls.push(args);},executeDraft:async(...args:unknown[])=>{executions.push(args);},targetConversation:null,document:{getElementById:()=>null}};
   await actual('async function send(event: FormEvent)','async function retryFailedMessage','send',context)({preventDefault(){}});
   assert.equal(executions.length,changed?0:1);assert.equal(calls.length,changed?1:0);
  }
+});
+
+function layeredExecution(options:{fail?:boolean;edit?:string;uploading?:boolean}={}){
+ const main={content:'整理成表格',attachments:[{id:'other-private-file',status:options.uploading?'uploading':'ready'}]};
+ let drafts:Record<string,string>={a:'整理成表格',b:'另一件事'};
+ const calls:{path:string;payload:unknown}[]=[],errors:string[]=[];
+ const context={
+  view:'chat',preparingExecution:false,executionBusy:false,localDevice:{canRequestExecution:true},
+  uploadingAttachments:options.uploading,pendingAttachments:main.attachments,composeMode:'chat',coordinator:{enabled:true},
+  executionOriginRef:{current:null},pointFromElement:()=>null,executionPreparationRef:{current:null},user:{id:'user'},
+  currentDraftRef:{current:main},setPreparingExecution(){},setPreparingConversationId(){},setTakeoverTaskId(){},
+  setSelectedExecutionId(){},transitionExecutionMode(){},setError(value:string){errors.push(value);},
+  chatSubmission:async()=> 'same-operation',stoppedExecutionIdsRef:{current:new Set()},rememberExecution(){},
+  setThingDrafts(update:(old:Record<string,string>)=>Record<string,string>){drafts=update(drafts);},
+  setContent(value:string){main.content=value;},loadThingMessages:async()=>{},
+  api:async(path:string,request:RequestInit)=>{
+   calls.push({path,payload:JSON.parse(String(request.body))});
+   if(options.fail)throw new Error('本机暂时未连接，请检查本机连接');
+   if(options.edit)drafts.a=options.edit;
+   return {task:{id:'execution'},events:[]};
+  },
+ };
+ const execute=actual('async function executeDraft(','async function sendExecutionMessage','executeDraft',context);
+ return {main,calls,errors,get drafts(){return drafts;},run:()=>execute(drafts.a,{},'a','task')};
+}
+
+test('task-local execution does not inspect, submit or clear an identical main draft with ready or uploading attachments',async()=>{
+ assert.match(source,/onExecuteDraft=\{[^}]*executeDraft\(text,source,id,'task'\)/);
+ for(const uploading of [false,true]){
+  const f=layeredExecution({uploading});
+  await f.run();
+  assert.deepEqual(f.calls,[{path:'/api/executions/from-input',payload:{conversationId:'a',content:'整理成表格',operationId:'same-operation'}}]);
+  assert.deepEqual(f.drafts,{a:'',b:'另一件事'});assert.deepEqual(f.errors,[]);
+  assert.deepEqual(f.main,{content:'整理成表格',attachments:[{id:'other-private-file',status:uploading?'uploading':'ready'}]});
+ }
+});
+test('a late local execution success preserves edits in the task and a failure is returned to the originating task panel',async()=>{
+ const changed=layeredExecution({edit:'下一个要求'});await changed.run();
+ assert.equal(changed.drafts.a,'下一个要求');assert.equal(changed.main.content,'整理成表格');
+ const failed=layeredExecution({fail:true});await assert.rejects(failed.run(),/请检查本机连接/);
+ assert.deepEqual(failed.drafts,{a:'整理成表格',b:'另一件事'});assert.equal(failed.main.content,'整理成表格');
+ assert.deepEqual(failed.errors,[],'failure must not replace the main composer feedback');
 });
