@@ -11,7 +11,8 @@ import {installWelcomeGuideRoutes} from './welcomeGuideRoutes.js';
 import {publicAttachmentSummary} from './conversationAttachments.js';
 import {visualArtifactSaver} from './featureArtifacts.js';
 import {visualTool} from './visualTools.js';
-import {reportPageCsp} from './reportRenderer.js';
+import type {ReportDocument} from './reportDocument.js';
+import {classicReportPageCsp,renderReportPage,reportPageCsp} from './reportRenderer.js';
 
 test('welcome artifact preview, exports and opt-in shares are private, isolated, expiring and revocable',async t=>{
  const directory=await mkdtemp(path.join(tmpdir(),'one-welcome-page-'));t.after(()=>rm(directory,{recursive:true,force:true}));
@@ -115,6 +116,15 @@ test('V2 oneHtml reopens the same private bytes with the authorized illustration
  assert.match(reportPageCsp,/frame-ancestors 'self'/);
  assert.match(reportPageCsp,/connect-src 'none'/);
  assert.equal(await view.text(),saved);
+ assert.equal(file.reportEdition,'reader');
+ // A pre-upgrade attachment has no edition marker. Its script and CSP must match.
+ delete file.reportEdition;
+ const oldView=await fetch(url+'/view');
+ assert.equal(oldView.headers.get('content-security-policy'),classicReportPageCsp);
+ const oldHtml=renderReportPage(file.visualDocument as ReportDocument,'data:image/png;base64,'+bytes.toString('base64'),'classic');
+ assert.equal(await oldView.text(),oldHtml);
+ assert.equal((await(await fetch(url)).json()).html,oldHtml);
+ file.reportEdition='reader';
  assert.deepEqual(await(await fetch(url)).json(),{html:saved,name:file.originalName,shared:false,shareable:false,report:true,posterAvailable:false});
  assert.equal((await fetch(url+'?format=poster')).status,422);
  assert.equal((await fetch(url+'/share',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirm:true})})).status,403);

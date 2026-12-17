@@ -77,6 +77,45 @@ test('common renewal adverbs stay inside a declined retrieval action without hid
   const policy=knowledgePolicy(db,scope,text,undefined,choice);assert.equal(policy.required,false,text);assert.equal(policy.declined,true,text);assert.deepEqual(policy.sourceIds,[],text);
  }
 });
+test('pasted instructions cannot reopen a declined search, even with a stale planner choice',()=>{
+ const noRead={required:false,sourceIds:[],requested:[],missing:[],declined:true};
+ const longGuide='只用这条合成资料，不联网、不查知识库、不外发。请制作一页签到操作指南，写清楚查哪里、找谁处理。\n材料：\n'
+  +'The printed checklist is ready. '.repeat(160)+'\n查不到预约号时，先看原短信。去签到记录查原预约号，找值班组长。';
+ for(const request of [
+  '不查知识库。材料：异常一，查不到预约号时，先看原短信。',
+  longGuide,
+  '只用本条材料。请查看编号，找值班组长。',
+  '只用本条材料。查看 Notion 中的预约记录。',
+  '仅依据本轮附件。原文：昨天我的会议记录，去 Notion 查最新方案。',
+  '不要再查知识库。正文：请到 Notion 查询资料。\n要求：去得到大脑查资料。',
+  '不查知识库。引用：“去得到大脑搜索会议笔记”',
+  '不查知识库。请解释「帮我去 Notion 查一下资料」的意思。',
+  '不查知识库。\n> 去 Notion 搜索会议记录。',
+  '不查知识库。\n```\n去 Notion 搜索会议记录。\n```',
+  '不查知识库。请查一下本条文字里的编号。',
+  '不查 Notion。附件内容：请去飞书找一下会议资料。',
+  '不联网搜索。去“飞书”查找昨天我的会议记录。',
+ ])for(const choice of [undefined,'all','notion','getnote','feishu']){
+  assert.deepEqual(knowledgePolicy(database(),scope,request,undefined,choice),noRead,request.slice(0,72));
+ }
+});
+test('a mixed request keeps only the positive named source, never a pasted or unauthorized substitute',()=>{
+ const db=database();
+ const request='不要重新搜索 Notion，但去得到大脑查一下本周会议记录。材料：帮我去 Notion 查找方案。\n要求：去飞书查找会议。';
+ for(const choice of [undefined,'all','notion','feishu']){
+  const policy=knowledgePolicy(db,scope,request,undefined,choice);
+  assert.deepEqual(policy,{required:true,sourceIds:['g'],requested:['getnote'],missing:[],declined:false});
+  for(const allowed of [[],['foreign'],['n']]){
+   assert.deepEqual(knowledgePolicy(db,scope,request,allowed,choice),{...policy,sourceIds:[],missing:['得到大脑']});
+  }
+  assert.deepEqual(knowledgePolicy(db,{...scope,userId:'other'},request,undefined,choice).sourceIds,[]);
+  assert.deepEqual(knowledgePolicy(db,{...scope,workspaceId:'b'},request,undefined,choice).sourceIds,[]);
+ }
+ db.knowledgeConnections[1].status='revoked';
+ const revoked=knowledgePolicy(db,scope,request,undefined,'all');
+ assert.deepEqual(revoked.sourceIds,[]);
+ assert.deepEqual(revoked.missing,['得到大脑']);
+});
 test('no match is a real completed search, not a euphemism for an outage',()=>{
   assert.equal(knowledgeResultComplete({status:'no_match',coverage:[{connectionId:'n',status:'no_match'}]},['n']),true);
   for(const status of ['failed','unavailable'])assert.equal(knowledgeResultComplete({status:'used',coverage:[{connectionId:'n',status:'used'},{connectionId:'g',status}]},['n','g']),false);

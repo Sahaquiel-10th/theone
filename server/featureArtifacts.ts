@@ -74,7 +74,10 @@ export async function saveFeatureArtifact(store:Store,scope:{workspaceId:string;
   const storagePath=path.join(directory,id+extension);
   await fs.writeFile(storagePath,bytes,{flag:'wx',mode:0o600});
   const file:Attachment={...scope,id,originalName:name.slice(0,160),size:bytes.length,mimeType,kind,storagePath,extractedText:'',status:'ready',createdAt:new Date().toISOString()};
-  if(visual?.visualDocument)file.visualDocument=visual.visualDocument;
+  if(visual?.visualDocument){
+    file.visualDocument=visual.visualDocument;
+    if(visual.visualDocument.version===2)file.reportEdition='reader';
+  }
   if(visual?.welcomeImageId)file.welcomeImageId=visual.welcomeImageId;
   try { await store.mutate(db=>{verify(db);if(!db.conversations.some(c=>c.id===scope.conversationId&&c.workspaceId===scope.workspaceId&&c.userId===scope.userId))throw new Error('成果所属任务已变化');db.attachments.push(file);}); }
   catch(e){await fs.rm(storagePath,{force:true});throw e;}

@@ -2,7 +2,7 @@ import {OrchestrationInputError,type OrchestrationTool} from './taskOrchestrator
 import {artifactResultLinks} from './artifactLinks.js';
 import {visualDocumentSchema,renderVisualDiagram,renderVisualPage} from './visualDocument.js';
 import {htmlInputSchema, validateVisualInput, type VisualArtifactDocument} from './visualInput.js';
-import {reportInputGuidance} from './reportDocument.js';
+import {ReportCorrection,reportInputGuidance} from './reportDocument.js';
 import {renderReportPage} from './reportRenderer.js';
 
 export const visualToolPresets=[
@@ -34,7 +34,7 @@ export function visualTool(id: string, description: string, verify: () => Promis
   const guidance = html ? htmlGuidance : visualInputGuidance;
   const validate = (raw: unknown) => {
     try { return validateVisualInput(id, raw); }
-    catch { throw new OrchestrationInputError(guidance); }
+    catch(error) { throw new OrchestrationInputError(error instanceof ReportCorrection?error.message:guidance); }
   };
   return {
     name: id, description: description + '\n' + guidance, label: html ? '整理网页' : '整理流程图', effect: 'artifact',

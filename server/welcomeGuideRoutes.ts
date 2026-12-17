@@ -8,7 +8,7 @@ import {ownedAttachment} from './attachmentService.js';
 import {asyncRoute} from './middleware.js';
 import {renderWelcomeGuide,renderWelcomePoster} from './welcomeGuide.js';
 import {visualPageCsp,renderVisualPage,renderVisualDiagram,visualDiagramHeight} from './visualDocument.js';
-import {renderReportPage,reportPageCsp} from './reportRenderer.js';
+import {renderReportPage,reportPageCsp,classicReportPageCsp} from './reportRenderer.js';
 import {visualPrerequisiteImage,visualArtifactPrerequisites} from './visualPrerequisites.js';
 
 const digest=(token:string)=>createHash('sha256').update(token).digest('hex');
@@ -30,7 +30,7 @@ async function visualHtml(db:Database,s:AccountScope,f:Attachment){
     let image:Attachment|undefined;
     try{image=visualPrerequisiteImage(db,s,visualArtifactPrerequisites(db,s,f));}catch{throw new BetaInputError('这份网页的配图暂时不可用，请先核对前面的任务',404);}
     const illustration=image?await dataImage(image):undefined;
-    return doc.version===2?renderReportPage(doc,illustration):renderVisualPage(doc,illustration);
+    return doc.version===2?renderReportPage(doc,illustration,f.reportEdition??'classic'):renderVisualPage(doc,illustration);
   }
   const image=fileInScope(db,s,f.welcomeImageId);
   if(doc.version!==1||image.conversationId!==f.conversationId||!image.welcomeGuide)throw new BetaInputError('说明配图暂时不可用',404);
@@ -51,7 +51,7 @@ export function installWelcomeGuideRoutes(app:Express,keyAuth:readonly RequestHa
   app.get('/api/welcome-pages/:id/view',...keyAuth,asyncRoute(async(req,res)=>{
     const db=await store.read(),s={userId:req.user!.id,workspaceId:req.workspaceId!},f=fileInScope(db,s,String(req.params.id));
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Frame-Options','SAMEORIGIN');res.setHeader('Referrer-Policy','no-referrer');
-    res.setHeader('Content-Security-Policy',f.visualDocument?.version===2?reportPageCsp:visualPageCsp("'self'"));
+    res.setHeader('Content-Security-Policy',f.visualDocument?.version===2?(f.reportEdition==='reader'?reportPageCsp:classicReportPageCsp):visualPageCsp("'self'"));
     res.type('html').send(f.visualDocument?await visualHtml(db,s,f):renderWelcomeGuide(f.welcomeGuide!,await dataImage(f)));
   }));
   app.get('/api/welcome-pages/:id',...keyAuth,asyncRoute(async(req,res)=>{

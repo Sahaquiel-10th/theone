@@ -10,9 +10,15 @@ const firstV2Instructions = [
   '依据材料选择章节、信息密度、色调和图表，避免把方案写成产品使用说明。已有正文完整时只重组版式，未经要求不要删节。客户版排除内部工作说明。仅在明确要旧式场景、个人 ONE 使用说明或复古报刊时使用 version=1，报刊设 presentation=newspaper。',
   '只传结构化数据，禁止 HTML 代码、外部资源和脚本。收到文件回执再提交给用户。',
 ].join('\n');
-const htmlInstructions=firstV2Instructions+'\n制作操作指南时，先写清完成后会看到什么，再按用户眼前的情况分支。若资料涉及提交或费用，说明在哪查原记录、何时先别重复操作、缺资料找谁补。不能推断成功或编造入口。多种方案先算清约束，注明哪些要等确认。';
+const guideInstructions=firstV2Instructions+'\n制作操作指南时，先写清完成后会看到什么，再按用户眼前的情况分支。若资料涉及提交或费用，说明在哪查原记录、何时先别重复操作、缺资料找谁补。不能推断成功或编造入口。多种方案先算清约束，注明哪些要等确认。';
+const htmlInstructions=[
+  guideInstructions,
+  '动笔前先确定谁会打开、读完要作哪个决定或完成哪个动作。用户指定的顺序、措辞和范围优先。标题点明这件事，摘要直接回答，避免标题、摘要和首章复述同一句。',
+  '按读者的第一个问题选 focus。客户要选方案时，用 comparison 列可以并排比较的真实选项和取舍；看排期用 milestones，交代时间和责任。负责人查问题用 findings，detail 写证据、影响及复核办法，仅有依据时标优先级。现场执行用 steps，一步一动作，detail 标题用现场能观察到的情况。只读长文可用 reference，保留完整正文。',
+  '保存前逐项对照原材料检查金额、单位、日期、分母、例外和下一步。把建议与已确认的事实分开。用户明确要求的内容不能被摘要或图表取代。缺失信息影响关键结论时说明待确认项，不猜测，不向读者展示内部检查过程。',
+].join('\n');
 const originalHtmlInstructions = `先理解用户目的，按 2–6 个清楚的场景整理 version=1、title、intro、scenes，场景含 id、title、situation、feature、advantage、benefit、evidence、steps、prompt、capabilityIds。调用 oneHtml 交付真实文件，不输出任意 HTML/脚本。用户要个人使用说明或复古报刊时设 presentation=newspaper；普通攻略不强制报纸。${newspaperDesignBrief}`;
-const legacyInstructions = new Set([sceneInstructions('oneHtml'), originalHtmlInstructions, firstV2Instructions]);
+const legacyInstructions = new Set([sceneInstructions('oneHtml'), originalHtmlInstructions, firstV2Instructions, guideInstructions]);
 const originalHtmlDescription = '适用于使用说明、攻略、方案导览、学习指南等需要浏览与比较的交付。先整理不同场景，再生成可切换场景、展开步骤、查看全图的私有 HTML 文件。不要为一句简单回答生成网页。';
 
 /** Releases keep their immutable draft, model, price and entitlement. Adapt only

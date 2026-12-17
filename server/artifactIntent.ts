@@ -26,7 +26,7 @@ const outputList=new RegExp('^(?:'+divider+formatName+')+','i');
 
 /** Discovery sees a request, never instructions embedded inside source text.
  * Keep the full user message for the worker, including punctuation and quotes. */
-function requestText(text:string) {
+export function requestText(text:string,resumeAfterMaterial=true) {
   const clean=text.normalize('NFKC')
     .replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)/g,' ')
     .replace(/^[ \t]*>.*$/gm,' ')
@@ -37,6 +37,7 @@ function requestText(text:string) {
   const material=/(?:正文|原文|引用|示例|材料|附件内容|资料|数据)(?:如下|内容)?\s*:|\b(?:source|example|quotation|attachment|transcript)\s*:/iu;
   const start=clean.search(material);
   if(start<0)return clean;
+  if(!resumeAfterMaterial)return clean.slice(0,start).trim();
   const sections=clean.slice(start).split(/\n[ \t]*(?:(?:我的|本次|最终|交付|输出)?要求|我的任务|最终交付|my request|deliverables?)[ \t]*:/iu);
   const goal=sections.length>1?sections.at(-1)!.split(material,1)[0]:'';
   return (clean.slice(0,start)+'\n'+goal).trim();

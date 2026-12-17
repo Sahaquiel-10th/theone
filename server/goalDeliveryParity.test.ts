@@ -32,7 +32,7 @@ type Card = {
   id:string;kind:string;artifactTools?:string[];knowledgeMode?:string;
   discovery?:OfficialFeatureValues['discovery'];invocation:{capabilityIds:string[]};
 };
-type Options = {manual?:boolean;batch?:boolean;long?:boolean;wrongCard?:string;noFile?:boolean;discover?:boolean;direct?:boolean};
+type Options = {optionalPage?:boolean;manual?:boolean;batch?:boolean;long?:boolean;wrongCard?:string;noFile?:boolean;discover?:boolean;direct?:boolean};
 
 // Fixture accounts, releases, ledger and models are synthetic. The scripted router reads
 // the actual prompt. The generator cannot reconstruct facts from the short handoff.
@@ -43,6 +43,11 @@ async function run(t:TestContext, options:Options={}) {
   await store.mutate(db=>{
     db.models.push({...model,id:'maker',isDefault:false});
     db.settings.officialFeatures = [feature('other-page','活动盘点'),feature(featureId,'巡店复盘'),feature('foreign-page','FOREIGN_SECRET_PAGE',foreign.userId)];
+    if(options.optionalPage){
+      const values=db.settings.officialFeatures[1].history[0].values;
+      values.knowledgeMode='optional';
+      values.tools=values.tools?.filter(t=>t.id==='oneHtml');
+    }
     const connection = {workspaceId:scope.workspaceId,provider:'notion' as const,status:'connected' as const,clientId:'fixture',createdAt:'now',updatedAt:'now'};
     db.knowledgeConnections.push({...connection,id:'connected-notion'},{...connection,id:'revoked-source',status:'revoked'},
       {...connection,id:'FOREIGN_SECRET_SOURCE',workspaceId:foreign.workspaceId});
@@ -99,8 +104,8 @@ async function run(t:TestContext, options:Options={}) {
     assert.doesNotMatch(JSON.stringify(cards),/FOREIGN_SECRET|PRIVATE_INSTRUCTIONS|connected-notion|revoked-source|public_web_search/);
     const card=cards.find(c=>c.id==='feature:'+featureId);
     assert.ok(!cards.some(c=>c.kind==='knowledge'));
-    assert.ok(card?.artifactTools?.includes('oneDocument'));
-    assert.equal(card?.knowledgeMode,'none');
+    assert.equal(card?.artifactTools?.includes('oneDocument'),!options.optionalPage);
+    assert.equal(card?.knowledgeMode,options.optionalPage?'optional':'none');
     assert.deepEqual(card?.discovery?.acceptance,['下一步及跟进日期']);
     assert.deepEqual(card?.discovery?.examples,['复盘单页']);
   }
@@ -185,4 +190,8 @@ test('the short handoff retains facts past 4,000 characters without materialScop
 test('claiming a page is finished without oneHtml cannot mark the task completed',async t=>{await run(t,{noFile:true});});
 test('a router cannot re-enable declined, revoked or cross-workspace sources',async t=>{
   for(const id of ['connected-notion','revoked-source','FOREIGN_SECRET_SOURCE'])await run(t,{wrongCard:'knowledge:'+id});
+});
+
+test('an optional-knowledge webpage keeps the full original when private lookup is explicitly declined',async t=>{
+  await run(t,{long:true,optionalPage:true});
 });

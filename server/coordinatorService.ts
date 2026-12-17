@@ -3399,9 +3399,15 @@ export class CoordinatorService {
       // the same handoff into feature_0 and then paraphrase its returned result.
       // History, attachments, dependencies, knowledge, Notion and custom agents
       // retain the ordinary worker planner.
+      // The built-in webpage accepts optional knowledge. If the user explicitly
+      // excluded it, a self-contained page should get the exact original too.
+      const onlyPageFromCurrent=job.inputContentMode==='material'&&inputSource&&executionKnowledgeDeclined
+        &&knowledgePolicy(db,s,inputSource.content).declined&&!job.workflow&&!job.onboardingPractice
+        &&requiredWorkerTools.length===1&&requiredWorkerTools[0]==='oneHtml'
+        &&job.skills[0]?.values.knowledgeMode==='optional'&&job.skills[0].values.tools?.length===1;
       const directSelectedFeature=this.deps.contextMode==='adaptive'&&job.executorId==='general'&&job.featurePricingVersion===1&&job.skills.length===1
         &&job.contract?.requiredFeatureIds?.length===1&&job.contract.requiredFeatureIds[0]===job.skills[0].id
-        &&job.skills[0].values.integration==='question_answer'&&(job.skills[0].values.knowledgeMode??'none')==='none'&&job.skills[0].values.experience?.mode!=='image'
+        &&job.skills[0].values.integration==='question_answer'&&((job.skills[0].values.knowledgeMode??'none')==='none'||onlyPageFromCurrent)&&job.skills[0].values.experience?.mode!=='image'
         &&!job.notionTarget&&!legacyAgent&&!job.sources.length&&!files.length&&!previous.length&&!job.dependsOnOperationIds?.length
         &&requiredWorkerTools.every(name=>job.skills[0].values.tools?.some(t=>t.id===name));
       if(directSelectedFeature){
