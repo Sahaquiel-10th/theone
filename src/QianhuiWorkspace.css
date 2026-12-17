@@ -99,3 +99,17 @@
 .qh-workspace .qh-choice[aria-pressed=true]:hover:not(:disabled) { background: var(--fluid-accent,#efdb85); }
 .qh-deferred { margin-bottom: 16px; }
 .qh-status>p { flex-wrap:wrap; }
+.qh-workspace .qh-edit-hint {
+  padding: 10px 14px;
+  border-inline-start: 3px solid var(--fluid-accent,#efdb85);
+  background: color-mix(in srgb, var(--fluid-accent,#efdb85) 12%, transparent);
+  margin-bottom: 14px;
+  font-size: 14px;
+  line-height: 1.65;
+}
+.qh-versions { display: grid; gap: 8px; margin-block: 20px; }
+.qh-versions .qh-row { gap: 6px; }
+.qh-workspace .qh-versions .qh-choice { padding: 8px 12px; }
+@media (max-width:380px) {
+  .qh-workspace .qh-versions .qh-choice { padding-inline: 7px; }
+}

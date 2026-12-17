@@ -168,3 +168,22 @@ test('paid sharing HTTP binds logged-in visitor, rejects stolen sessions and nev
   f.db.settings.publicCommercePolicy!.visitorPaymentsEnabled=false;
   assert.equal((await fetch(base+url+'/questions',{method:'POST',headers:h,body:JSON.stringify({...payload,operationId:'policy-pause-question'})})).status,503);assert.equal(calls,1);
 });
+
+test('publication receipts distinguish base, visitor and owner including historical prices and missing evidence',async()=>{
+  const {ownerPublicationUsage}=await import('./publicationUsage.js');
+  for(const [rate,publisherPaid,visitorPaid] of [[.8,200,800],[1.2,0,1200]]){
+    const f=fixture(),{p,row}=await billed(f,rate);
+    const summary=()=>ownerPublicationUsage(f.db,f.scope,[p]).get(p.id)!;
+    p.visitorMultiplier=0;
+    const before=structuredClone(f.db.powerLedger);
+    assert.deepEqual(summary(),{spent:1000,held:0,publisherPaid,visitorPaid,unverified:0,sessions:1,sessionLimit:500,questionLimit:100,fullSessions:0});
+    assert.deepEqual(f.db.powerLedger,before);
+    assert.equal(ownerPublicationUsage(f.db,{userId:f.other.id,workspaceId:f.other.defaultWorkspaceId},[p]).size,0);
+    f.db.modelUsageRecords.push({...row,workspaceId:f.other.defaultWorkspaceId,id:'foreign'});
+    assert.equal(summary().spent,1000);
+    const charge=f.db.powerLedger.find(x=>x.usageRecordId===row.id)!;
+    charge.workspaceId=f.other.defaultWorkspaceId;
+    assert.equal(summary().unverified,1);
+    assert.equal(summary().visitorPaid,0);assert.equal(summary().publisherPaid,0);
+  }
+});

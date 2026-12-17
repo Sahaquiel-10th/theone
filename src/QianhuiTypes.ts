@@ -19,6 +19,7 @@ export type QianhuiWork = {
   content: string;
   topic: string;
   topics?: {title: string; angle: string; hook: string}[];
+  originalTopics?: QianhuiWork['topics'];
   updatedAt: string;
   createdAt: string;
   sourceTitles: string[];

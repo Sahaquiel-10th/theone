@@ -12,7 +12,7 @@ import type {Database,Attachment} from './types.js';
 import {asyncRoute} from './middleware.js';
 import {ownedAttachment} from './attachmentService.js';
 import {publicAttachmentSummary} from './conversationAttachments.js';
-import {industryAttachmentReferenced} from './industryState.js';
+import {detachDraftAttachment, draftAttachmentSpace} from './draftAttachments.js';
 
 const source=nodeFs.readFileSync(new URL('./index.ts',import.meta.url),'utf8');
 const parsed=ts.createSourceFile('index.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
@@ -39,7 +39,7 @@ async function fixture(t:TestContext,trashed=false){
   const db={users:[{id:scope.userId,teaching:{courses:[course],submissions:[{...scope,id:'submission-a',courseId:'course-a',activityId:'assignment-a',attachmentIds:[file.id],activitySnapshot:course.activities[0]}],sessions:[],operations:[]}}],attachments:[file,normal]} as unknown as Database;
   const counters={chunk:0,complete:0,retry:0,removed:[] as string[]};
   const store={read:async()=>db,mutate:async<T,>(change:(data:Database)=>T)=>change(db)};
-  const context={store,ownedAttachment,industryAttachmentReferenced,attachmentSummary:publicAttachmentSummary,removeAttachmentFiles:async(value:string)=>{counters.removed.push(value);},fs:nodeFs,Buffer,attachmentService:{chunk:async()=>{counters.chunk++;return 25;},complete:async()=>{counters.complete++;},retry:async()=>{counters.retry++;}}};
+  const context={store,ownedAttachment,detachDraftAttachment,attachmentSummary:publicAttachmentSummary,removeAttachmentFiles:async(value:string)=>{counters.removed.push(value);},fs:nodeFs,Buffer,attachmentService:{chunk:async()=>{counters.chunk++;return 25;},complete:async()=>{counters.complete++;},retry:async()=>{counters.retry++;}}};
   assert.ok(generalGuard,'Missing the actual general attachment guard');
   const guard=compile(generalGuard,{...context,asyncRoute}),app=express();
   const auth:express.RequestHandler=(req,_res,next)=>{req.user={id:scope.userId} as any;req.workspaceId=scope.workspaceId;next();};
@@ -58,7 +58,10 @@ async function fixture(t:TestContext,trashed=false){
 }
 
 for(const trashed of [false,true])test(`actual generic attachment routes cannot read, mutate, retry or delete a teaching original in a ${trashed?'trashed':'live'} course`,async t=>{
-  const f=await fixture(t,trashed),specs=[['GET',''],['GET','/content'],['DELETE',''],['PUT','/chunks?offset=0'],['POST','/complete'],['POST','/retry']] as const;
+  const f=await fixture(t,trashed);
+  const visible=draftAttachmentSpace(f.db,{userId:'audit-teacher',workspaceId:'audit-workspace'});
+  assert.deepEqual(visible.files.map(file=>file.id),['ordinary-upload']);
+  const specs=[['GET',''],['GET','/content'],['DELETE',''],['DELETE','?mode=draft'],['PUT','/chunks?offset=0'],['POST','/complete'],['POST','/retry']] as const;
   for(const [method,suffix]of specs){const response=await fetch(`${f.base}/api/attachments/teaching-original${suffix}`,{method,...(method==='PUT'?{headers:{'Content-Type':'application/octet-stream'},body:Buffer.from('OVERWRITE')}:{}),...(method==='POST'?{headers:{'Content-Type':'application/json'},body:'{}'}:{})});assert.ok([403,404,409].includes(response.status),`${method} ${suffix} unexpectedly returned ${response.status}: ${await response.text()}`);assert.equal(response.headers.get('cache-control'),'no-store');}
   assert.equal(f.counters.chunk,0);assert.equal(f.counters.complete,0);assert.equal(f.counters.retry,0);assert.deepEqual(f.counters.removed,[]);assert.equal(f.db.attachments.length,2);assert.equal(await fs.readFile(f.privatePath,'utf8'),'PRIVATE_TEACHING_ORIGINAL');
 });

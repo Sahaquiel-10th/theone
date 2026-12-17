@@ -4,16 +4,18 @@ import {readFileSync} from 'node:fs';
 import ts from 'typescript';
 import {localDeviceCanRequestExecution,type LocalDeviceReadiness} from './localDeviceReadiness';
 import {coordinatorRestoredLocalIntent} from './coordinatorRestoredLocalIntent';
+import {ApiError} from './oneApi';
 import {coordinatorInputFeedback} from './coordinatorInput';
 const source=readFileSync(new URL('./main.tsx',import.meta.url),'utf8');
-const noAttachments={uploadingAttachments:false,pendingAttachments:[],composeMode:'chat'};
+const uploadDefaults={blockedUpload:undefined,setRemovedFromDraft:()=>{}};
+const noAttachments={...uploadDefaults,uploadingAttachments:false,pendingAttachments:[],composeMode:'chat'};
 function actual(start:string,end:string,name:string,context:Record<string,unknown>){
  const code=ts.transpileModule(source.slice(source.indexOf(start),source.indexOf(end)),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
  return new Function('context','coordinatorInputFeedback',`with(context){${code};return ${name};}`)(context,coordinatorInputFeedback) as (...args:any[])=>Promise<void>;
 }
 for(const text of ['为什么一直让我选文件夹？','刚才那篇文章做好了吗？','把这段保存成文档'])test(`local destination does not turn ${text} into an explicit local execution`,async()=>{
  const requests:unknown[]=[],executions:unknown[]=[];
- const send=actual('async function send(event: FormEvent)','async function retryFailedMessage','send',{composeMode:'chat',outputDestination:'local',coordinator:{enabled:true},restoredCoordinatorSubmission:{current:null},content:text,preview:{enabled:true},sendMessage:async(...args:unknown[])=>{requests.push(args);},executeDraft:async(...args:unknown[])=>{executions.push(args);},targetConversation:null,document:{getElementById:()=>null}});
+ const send=actual('async function send(event: FormEvent)','async function retryFailedMessage','send',{...uploadDefaults,composeMode:'chat',outputDestination:'local',coordinator:{enabled:true},restoredCoordinatorSubmission:{current:null},content:text,preview:{enabled:true},sendMessage:async(...args:unknown[])=>{requests.push(args);},executeDraft:async(...args:unknown[])=>{executions.push(args);},targetConversation:null,document:{getElementById:()=>null}});
  await send({preventDefault(){}});assert.deepEqual(requests,[[text]]);assert.deepEqual(executions,[]);
 });
 test('the explicit execute button still sends an intentional localExecution flag',async()=>{
@@ -64,7 +66,7 @@ test('ready attachments traverse the actual executeDraft and sendMessage closure
 test('only an exact user-restored local retry retains its execute intent; editing it into a question does not',async()=>{
  for(const changed of ['','text','topic']){
   const calls:unknown[]=[],executions:unknown[]=[],original={operationId:'original-operation',text:'create the original document',localExecution:true,modelId:'model',attachmentIds:[],featureIds:[],webSearch:false};
-  const context={composeMode:'chat',outputDestination:'local',coordinator:{enabled:true,state:{boundTask:null}},restoreContext:{topicId:changed==='topic'?'another-topic':''},restoredCoordinatorSubmission:{current:original},coordinatorRestoredLocalIntent,content:changed==='text'?'Why did the previous task stop?':original.text,draftModelId:'model',pendingAttachments:[],featureForNext:[],canSearch:false,localDevice:{canRequestExecution:true},preview:{enabled:true},sendMessage:async(...args:unknown[])=>{calls.push(args);},executeDraft:async(...args:unknown[])=>{executions.push(args);},targetConversation:null,document:{getElementById:()=>null}};
+  const context={...uploadDefaults,composeMode:'chat',outputDestination:'local',coordinator:{enabled:true,state:{boundTask:null}},restoreContext:{topicId:changed==='topic'?'another-topic':''},restoredCoordinatorSubmission:{current:original},coordinatorRestoredLocalIntent,content:changed==='text'?'Why did the previous task stop?':original.text,draftModelId:'model',pendingAttachments:[],featureForNext:[],canSearch:false,localDevice:{canRequestExecution:true},preview:{enabled:true},sendMessage:async(...args:unknown[])=>{calls.push(args);},executeDraft:async(...args:unknown[])=>{executions.push(args);},targetConversation:null,document:{getElementById:()=>null}};
   await actual('async function send(event: FormEvent)','async function retryFailedMessage','send',context)({preventDefault(){}});
   assert.equal(executions.length,changed?0:1);assert.equal(calls.length,changed?1:0);
  }
@@ -110,4 +112,41 @@ test('a late local execution success preserves edits in the task and a failure i
  const failed=layeredExecution({fail:true});await assert.rejects(failed.run(),/请检查本机连接/);
  assert.deepEqual(failed.drafts,{a:'整理成表格',b:'另一件事'});assert.equal(failed.main.content,'整理成表格');
  assert.deepEqual(failed.errors,[],'failure must not replace the main composer feedback');
+});
+
+test('a full account never sends the partial selection without an explicit decision',async()=>{
+ for(const confirmed of [false,true]){
+  const sent:string[]=[];
+  const context={composeMode:'chat',outputDestination:'local',coordinator:{enabled:true},restoredCoordinatorSubmission:{current:null},
+   content:'主持人资料',preview:{enabled:true},sendMessage:(value:string)=>sent.push(value),blockedUpload:{files:[{}]},
+   confirmAction:async()=>confirmed,setRemovedFromDraft:()=>{},setBlockedUpload:()=>{}};
+  await actual('async function send(event: FormEvent)','async function retryFailedMessage','send',context)({preventDefault(){}});
+  assert.deepEqual(sent,confirmed?['主持人资料']:[]);
+ }
+});
+test('after making space, retry creates only files that did not fit and leaves the draft intact',async()=>{
+ const handles=['日程.txt','介绍.txt','提纲.txt'].map(name=>new File(['ab'],name,{type:'text/plain'}));
+ const created:string[]=[],draft={current:{content:'保留这句话',attachments:[] as {id:string}[]}};
+ let remaining:File[]|undefined;
+ const ctx={...noAttachments,composeKeyRef:{current:'new'},resolvedDraftKey:(v:string)=>v,activeAgent:undefined,currentModel:{kind:'chat'},
+  draftsRef:{current:{}},currentDraftRef:draft,capabilities:{attachments:{maxFiles:5,maxBytes:200}},setUploadingAttachments:()=>{},
+  setPendingAttachments:()=>{},setError:(text:string)=>assert.equal(text,''),retryScope:'new',retryScopeRef:{current:'new'},ApiError,
+  setBlockedUpload:(value?:{files:File[]})=>{remaining=value?.files;},
+  api:async(path:string,opts:RequestInit)=>{
+   if(path==='/api/attachments/uploads'){
+    const {filename}=JSON.parse(String(opts.body));created.push(filename);
+    if(created.length===2)throw new ApiError('空间已满',undefined,400,'ATTACHMENT_SPACE_FULL');
+    return {attachment:{id:filename,status:'uploading'},chunkBytes:4096};
+   }
+   assert.notEqual(opts.method,'DELETE');
+   return {uploadedBytes:2};
+  }};
+ const upload=actual('async function uploadAttachments(','function removePendingAttachment(','uploadAttachments',ctx);
+ await upload(handles);
+ assert.deepEqual(remaining,handles.slice(1));
+ await upload(remaining);
+ assert.equal(remaining,undefined);
+ assert.deepEqual(created,['日程.txt','介绍.txt','介绍.txt','提纲.txt']);
+ assert.deepEqual(draft.current.attachments.map(f=>f.id),handles.map(f=>f.name));
+ assert.equal(draft.current.content,'保留这句话');
 });

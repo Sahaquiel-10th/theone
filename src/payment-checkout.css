@@ -1,0 +1,38 @@
+.payment-open-orders,.payment-history-row,.one-settings-dialog.payment-checkout {
+  --order-ink: #254d43;
+  --order-muted: #54665d;
+  --order-tint: #eef3ed;
+  --order-line: #d9e3da;
+  font-variant-numeric: tabular-nums;
+}
+.payment-open-orders {margin-block:16px;padding:16px;background:var(--order-tint);color:var(--order-ink);border-radius:14px;}
+.payment-open-orders h4 {margin:0;font-size:13px;font-weight:600;}
+.payment-order-action {display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding-block:12px;}
+.payment-order-action + .payment-order-action {border-top:1px solid var(--order-line);}
+.payment-open-orders .payment-order-action:last-child {padding-bottom:0;}
+.payment-order-action strong,.payment-history-row details summary strong {display:block;color:var(--order-ink);font-size:14px;font-weight:600;}
+.payment-order-action small,.payment-history-row details summary small {display:block;color:var(--order-muted);font-size:12px;line-height:1.6;}
+.power-dashboard .payment-order-action button.secondary {background:white;border:1px solid var(--order-line);color:var(--order-ink);border-radius:10px;min-height:44px;padding:8px 16px;font-size:14px;}
+.power-dashboard .payment-order-action button.secondary:hover {border-color:var(--order-muted);}
+.power-dashboard .payment-history-row details summary {display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;padding-block:12px;min-height:44px;list-style:none;cursor:pointer;}
+.payment-history-row details summary::-webkit-details-marker {display:none;}
+.payment-history-row summary svg {margin-inline-start:auto;color:var(--order-muted);}
+.payment-history-row details[open] summary svg {transform:rotate(90deg);}
+.payment-history-row .billing-order-id {overflow-wrap:anywhere;}
+.payment-checkout .recharge-qr time,.payment-checkout .settings-caption {color:var(--order-muted);font-size:13px;}
+.payment-checkout .recharge-qr img {box-sizing:border-box;max-width:100%;height:auto;margin:12px auto;}
+.payment-checkout .payment-note {font-size:14px;color:var(--order-ink);background:var(--order-tint);padding:12px;border-radius:12px;line-height:1.6;}
+.payment-checkout button.secondary {min-height:44px;}
+@media(max-width:480px){
+  .power-dashboard .payment-order-action button {flex-grow:1;}
+  .power-dashboard .power-history .settings-tabs > button {flex:1;padding:8px 4px;font-size:13px;min-height:44px;}
+}
+.public-sharing-page .visitor-account-actions {display:flex;gap:8px;align-items:center;justify-content:space-between;}
+.public-sharing-page .visitor-account-actions button:not(.primary) {min-height:44px;padding:8px 12px;}
+.public-sharing-page .visitor-account-actions button:last-child {border-color:transparent;background:transparent;color:var(--avatar-secondary);}
+.public-sharing-page .visitor-account>details {margin-block:12px 16px;}
+.public-sharing-page .visitor-account .membership-permanent details.one-info-hint {border:0;padding:0;}
+.public-sharing-page .visitor-account .membership-permanent details.one-info-hint>summary {padding:0 6px;display:inline-flex;align-items:center;margin:0;vertical-align:middle;}
+.public-sharing-page .power-dashboard .payment-history-row details {border:none;padding:0;}
+.public-sharing-page .power-dashboard .payment-history-row details > summary {margin:0;padding-block:8px;}
+.payment-checkout .recharge-success p {color:var(--order-muted);}

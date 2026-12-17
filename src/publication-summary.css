@@ -1,0 +1,141 @@
+/* The trial view hides the outer split material. Keep the heading and the
+   draft receipt on the same opaque surface as the adjacent editor. */
+main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-panel.sharing-hierarchy.avatar-debug-open>.sharing-workspace-split>.fluid-split-secondary {
+  background:var(--fluid-menu-fill,var(--studio-surface,#eef2f4));
+  color:var(--fluid-ink,var(--studio-ink,#182a35));
+  border-radius:20px;
+  padding:16px;
+}
+.sharing-hierarchy .avatar-editor-toolbar .avatar-draft-status strong {
+  font-size:13px;
+  font-weight:600;
+  color:var(--fluid-ink,var(--studio-ink));
+  margin-inline-end:8px;
+}
+.sharing-hierarchy .avatar-share-slots,.sharing-hierarchy .avatar-limit-notice,.sharing-hierarchy .avatar-usage-summary {
+  min-width:0;
+  padding:12px 14px;
+  margin:0 0 12px;
+  background:var(--fluid-control-bg,var(--studio-surface,#f4f6f5));
+  border-radius:14px;
+  color:var(--fluid-ink,var(--studio-ink));
+  font-size:13px;
+  line-height:1.6;
+  overflow-wrap:anywhere;
+  font-variant-numeric:tabular-nums;
+}
+.sharing-hierarchy .avatar-share-slots>summary {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:4px 14px;
+  min-height:24px;
+  cursor:pointer;
+}
+.sharing-hierarchy .avatar-share-slots>summary::-webkit-details-marker {display:none}
+.sharing-hierarchy .avatar-share-action {
+  margin-inline-start:auto;
+  font-weight:600;
+  text-decoration:underline;
+  text-underline-offset:3px;
+}
+.sharing-hierarchy .avatar-share-slots[open] .avatar-share-action span:first-child,
+.sharing-hierarchy .avatar-share-slots:not([open]) .avatar-share-action span:last-child {display:none}
+.sharing-hierarchy .avatar-usage-line span span {display:inline-block}
+.sharing-hierarchy .avatar-usage-summary {container-type:inline-size}
+.sharing-hierarchy .avatar-share-slots ul {padding:0;margin:0;list-style:none}
+.sharing-hierarchy .avatar-share-slots li {
+  display:flex;
+  gap:8px;
+  align-items:center;
+  justify-content:space-between;
+  padding-block:10px;
+  border-top:1px solid var(--fluid-line,var(--studio-line));
+}
+.sharing-hierarchy .avatar-share-slots li div {min-width:0}
+.sharing-hierarchy .avatar-share-slots li span {display:block;font-size:12px}
+.sharing-hierarchy .avatar-share-slots li button,.sharing-hierarchy .avatar-limit-notice button {
+  flex:none;
+  min-height:38px;
+}
+.sharing-hierarchy .avatar-limit-notice {margin:6px 0 0}
+.sharing-hierarchy :is(.avatar-limit-notice,.avatar-share-slots,.avatar-usage-summary) p {
+  margin:6px 0 10px;
+  line-height:1.6;
+  font-size:13px;
+}
+.sharing-hierarchy .avatar-usage-line {font-variant-numeric:tabular-nums}
+.sharing-hierarchy .avatar-usage-summary h4 {margin:6px 0;font-size:15px}
+.sharing-hierarchy .avatar-usage-summary dl {
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  margin:0;
+  gap:8px;
+}
+.sharing-hierarchy .avatar-usage-summary dt {font-size:12px}
+@container (max-width:270px) {
+  .sharing-hierarchy .avatar-usage-summary dl {grid-template-columns:1fr}
+  .sharing-hierarchy .avatar-usage-summary dl div {display:flex;justify-content:space-between;align-items:baseline;gap:6px}
+}
+.sharing-hierarchy .avatar-usage-summary dd {margin:0;font-size:18px;font-weight:600}
+
+/* A narrow phone cannot show two columns. Leave the inactive side mounted
+   so returning from a trial keeps both unsaved changes and the conversation. */
+@media (max-width:1000px) {
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-panel.sharing-hierarchy {
+    & :is(.sharing-workspace-split,.avatar-editor-split) {
+      &>.fluid-split-material,
+      &[data-split-open=true]>.fluid-split-primary,
+      &[data-split-open=false]>.fluid-split-secondary {display:none}
+      &>:is(.fluid-split-primary,.fluid-split-secondary) {
+        left:0;
+        width:100%;
+        background:var(--fluid-menu-fill,var(--studio-surface));
+        padding:14px;
+        border-radius:18px;
+      }
+    }
+    & .avatar-debug-panel>header {flex-wrap:wrap;gap:8px}
+    & .avatar-debug-panel>header>.avatar-debug-toolbar-title {flex:1 1 150px}
+    & .avatar-editor-toolbar-actions {max-width:100%;justify-content:flex-start}
+    & .avatar-editor-toolbar-actions>button {margin:0}
+    & .avatar-editor-toolbar {gap:8px}
+    & .sharing-grid {grid-template-columns:1fr}
+    & .avatar-share-slots>summary {justify-content:flex-start}
+    & .avatar-share-slots>summary>.avatar-share-action {margin-inline-start:0}
+  }
+}
+
+@container one-avatar-list (max-width:680px) {
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-panel.sharing-hierarchy .sharing-owner-cards>.sharing-owner>.sharing-owner-split {
+    background:var(--fluid-menu-fill,var(--studio-surface));
+    &>.fluid-split-material {display:none}
+    &>:is(.fluid-split-primary,.fluid-split-secondary) {
+      width:100%;
+      left:0;
+      padding:14px;
+      grid-area:auto;
+    }
+    &[data-split-open=false]>.fluid-split-secondary {display:none}
+    & .sharing-owner-main>header {display:flex;flex-wrap:wrap;gap:6px}
+    & .sharing-owner-main>header>div>h4 {white-space:normal;overflow-wrap:anywhere}
+    & .sharing-owner-main .sharing-owner-usage {white-space:normal}
+    & .sharing-owner-main>footer {grid-row:auto}
+    & .share-link-child>footer>div {flex-wrap:wrap}
+  }
+}
+main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-panel.sharing-hierarchy {
+  & .sharing-owner-main .avatar-usage-line p.sharing-owner-usage {font-size:12px;line-height:1.7;white-space:normal}
+  & .avatar-editor-toolbar-actions button.avatar-editor-save {margin-top:0}
+  & .avatar-share-slots {box-shadow:none}
+  & .avatar-share-slots>summary {justify-content:flex-start}
+  & .avatar-share-slots>summary>span {text-align:left}
+}
+main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-panel.sharing-hierarchy .sharing-owner-main p.sharing-owner-success,
+main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-panel.sharing-hierarchy p.avatar-slot-receipt {
+  color:var(--fluid-ink,var(--studio-ink));
+  font-size:13px;
+  font-weight:600;
+  line-height:1.6;
+  margin:6px 0 12px;
+}

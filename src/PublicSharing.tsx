@@ -6,7 +6,7 @@ import {PublicServicePanel} from './PublicServicePanels';
 import {VisitorAccountPanel} from './VisitorAccountPanel';
 import {AvatarBusinessFields,AvatarMethodFields,AvatarWelcomeFields} from './AvatarConfiguration';
 import {AvatarGuestService,AvatarServiceManagement} from './AvatarBusinessPanels';
-import {AvatarArtifacts,type AvatarArtifact} from './AvatarArtifacts';
+import {AvatarArtifacts} from './AvatarArtifacts';
 import {AvatarPublicIdentity} from './AvatarPublicIdentity';
 import {AvatarDebugPanel,type AvatarDebugSession} from './AvatarDebugPanel';
 import {SESSION_EVENT} from './oneApi';
@@ -22,6 +22,13 @@ import "./public-sharing.css";
 import "./avatar-configuration.css";
 import "./avatar-workbench.css";
 import "./avatar-debug.css";
+import {ShareSlots,SessionLimitNotice,UsageLine,UsageSummary} from './PublicationSummary';
+import type {ShareSlot,PublicationUsage} from './sharingWorkspaceState';
+import {
+    checkVisitorFile, readyVisitorIds, transferVisitorFile, visitorAccept, visitorFile, visitorTranscript,
+    type VisitorFile, type VisitorPage, type VisitorRun
+} from './visitorConversation';
+import './visitor-conversation.css';
 
 const power=(n:number)=>(n/1e6).toLocaleString("zh-CN",{maximumFractionDigits:6});
 const failure=(e:unknown)=>e instanceof Error?e.message:"暂时未能完成";
@@ -42,7 +49,9 @@ function SharingPanelScoped({api,models,externalQuery,hideSearch=false,onPublica
  const debugSessions=useRef(new Map<string,AvatarDebugSession>());
  useEffect(()=>{const clear=()=>debugSessions.current.clear();window.addEventListener(SESSION_EVENT,clear);return()=>{clear();window.removeEventListener(SESSION_EVENT,clear);};},[]);
  const [draft,setDraft]=useState<PublicationDraft>(()=>emptyDraft(models)),[editing,setEditing]=useState<{id:string;version:number;legacy:boolean;owner:PublicationRow}>();
- const [usagePage,setUsagePage]=useState(1),[usageRefresh,setUsageRefresh]=useState(0),[usageError,setUsageError]=useState(''),[rows,setRows]=useState<{total:number;items:{id:string;status:string;createdAt:string;spent:number;held:number;calls:{model:string;activity:string;spent:number;status:string}[]}[]}>( );
+ const [usagePage,setUsagePage]=useState(1),[usageRefresh,setUsageRefresh]=useState(0),[usageError,setUsageError]=useState(''),[rows,setRows]=useState<{summary?:PublicationUsage;total:number;items:{id:string;status:string;createdAt:string;spent:number;held:number;calls:{model:string;activity:string;spent:number;status:string}[]}[]}>( );
+ const slotsPanel=useRef<HTMLDetailsElement>(null);
+ const [slotNotice,setSlotNotice]=useState(''),[closeError,setCloseError]=useState('');
  const [successByOwner,setSuccessByOwner]=useState<Record<string,string>>({});
  const [shareReview,setShareReview]=useState<PublicationDraft&{version:number}>(),[shareReviewError,setShareReviewError]=useState(''),[shareConfirmed,setShareConfirmed]=useState(false),[shareBusy,setShareBusy]=useState(false);
  const shareReviewRequest=useRef(0);
@@ -59,7 +68,7 @@ function SharingPanelScoped({api,models,externalQuery,hideSearch=false,onPublica
  const currentUsage=workspace.pane?.kind==='usage'?workspace.pane.owner:undefined;
  function navigate(action:SharingWorkspaceAction,source?:HTMLElement){
   editRequests.current.invalidate();
-  setDebugOpen(false);
+  setDebugOpen(false);setCloseError('');
   const current=workspaceRef.current.pane;
   const sameReview=action.type==='open-pane'&&action.pane.kind==='publish'&&current?.kind==='publish'&&action.pane.owner.id===current.owner.id;
   if(!sameReview){shareReviewRequest.current++;setShareReview(undefined);setShareConfirmed(false);setShareReviewError('');}
@@ -70,7 +79,14 @@ function SharingPanelScoped({api,models,externalQuery,hideSearch=false,onPublica
  }
  function closePane(){
   const secondary=panel.current?.querySelector<HTMLElement>('.sharing-workspace-split > .fluid-split-secondary');
-  if(secondary?.contains(document.activeElement)&&paneOpener.current?.isConnected)paneOpener.current.focus({preventScroll:true});
+  if(secondary?.contains(document.activeElement)&&paneOpener.current?.isConnected){
+   const target=paneOpener.current;
+   target.focus({preventScroll:true});
+   // The primary side becomes visible only after the mobile pane closes.
+   if(!target.getClientRects().length)requestAnimationFrame(()=>{
+    if(!workspaceRef.current.pane&&target.isConnected)target.focus({preventScroll:true});
+   });
+  }
   navigate({type:'close-pane'});
  }
  // The shared primitive focuses on first reveal. A replacement detail needs
@@ -92,7 +108,7 @@ function SharingPanelScoped({api,models,externalQuery,hideSearch=false,onPublica
   const target:AvatarDraftTarget=editing?{kind:'existing',ownerId:editing.id,version:editing.version}:{kind:'new'};
   if(changed){
    if(editing)draftsByOwner.current.set(editing.id,{version:editing.version,draft});else newDraft.current=draft;
-   if(draftConflict===undefined)setDraftNotice(saveAvatarDraft(draftScope,target,draft)?'未保存的修改已暂存于本页':'修改尚未保存，请点“保存配置”');
+   if(draftConflict===undefined)setDraftNotice(saveAvatarDraft(draftScope,target,draft)?'仅暂存于本页':'尚未保存');
   }else if(draftConflict===undefined){
    if(editing)draftsByOwner.current.delete(editing.id);else newDraft.current=null;
    clearAvatarDraft(draftScope,target);setDraftNotice('');
@@ -121,12 +137,20 @@ function SharingPanelScoped({api,models,externalQuery,hideSearch=false,onPublica
  }
  async function copyClosed(owner:PublicationRow,source?:HTMLElement){
   if(busy)return;
+  if(newDraft.current||readAvatarDraft(draftScope,{kind:'new'}).status==='restored'||pendingSave({kind:'new'})){
+   setListError('创建中的分身还有未保存的内容。先继续创建并保存，再复制这个分身。');
+   createButton.current?.focus();
+   return;
+  }
   const request=editRequests.current.begin(owner.id);pendingEdit.current=request;
   if(source)paneOpener.current=source;
   setBusy(true);setListError('');
   try{
    const config=await api<PublicationDraft>(`/api/sharing/manage/${owner.id}/config`);
    if(!editRequests.current.isCurrent(request))return;
+   if(newDraft.current||readAvatarDraft(draftScope,{kind:'new'}).status==='restored'){
+    setListError('已有未保存的新分身，先保存后再复制。');return;
+   }
    const copy=copyAvatarDraft(config);
    baselineDraft.current=avatarDraftFingerprint(emptyDraft(models));setDraftConflict(undefined);newDraft.current=copy;setNewEditorGeneration(value=>value+1);setDraft(copy);setEditing(undefined);setDebugOpen(false);setUncertain(uncertainKeys.current.has('new'));setEditorError('');dispatch({type:'open-pane',pane:{kind:'create'}});
   }catch(error){if(editRequests.current.isCurrent(request))setListError(failure(error));}
@@ -175,7 +199,42 @@ function SharingPanelScoped({api,models,externalQuery,hideSearch=false,onPublica
   // Recovery is a new private draft, never an overwrite of the newer server version.
   const copy=copyAvatarDraft(saved.draft);baselineDraft.current=avatarDraftFingerprint(emptyDraft(models));newDraft.current=copy;setNewEditorGeneration(value=>value+1);setDraft(copy);setEditing(undefined);setDraftConflict(undefined);setEditorError('');navigate({type:'open-pane',pane:{kind:'create'}});
  }
- async function close(owner:PublicationRow){setBusy(true);setListError('');try{const receipt=await api<PublicationReceipt>(`/api/sharing/manage/${owner.id}/close`,{method:'POST',body:JSON.stringify({version:owner.version,confirmed:true})});confirmedRows.current.delete(owner.id);setSuccessByOwner(current=>({...current,[owner.id]:'分享已关闭，配置和历史保留。'}));setData(current=>current?{...current,items:current.items.map(row=>row.id===owner.id?{...row,status:'closed',version:receipt.version??row.version+1}:row)}:current);if(workspaceRef.current.pane?.kind==='close'&&workspaceRef.current.pane.owner.id===owner.id)closePane();await load();}catch(e){setListError(failure(e));}finally{setBusy(false);}}
+ function manageSlots(){
+  closePane();
+  const section=slotsPanel.current;
+  if(section){
+   section.open=true;
+   requestAnimationFrame(()=>{
+    section.querySelector('summary')?.focus();
+    section.scrollIntoView({block:'start'});
+   });
+  }
+  void load().catch(e=>setListError(failure(e)));
+ }
+ async function close(owner:ShareSlot){
+  if(busy)return;
+  setBusy(true);setListError('');setSlotNotice('');setCloseError('');
+  try{
+   const receipt=await api<PublicationReceipt>(`/api/sharing/manage/${owner.id}/close`,{method:'POST',body:JSON.stringify({version:owner.version,confirmed:true})});
+   if(receipt.id!==owner.id||receipt.status!=='closed')throw new Error('尚未确认关闭结果，请刷新分身列表核对。');
+   confirmedRows.current.delete(owner.id);
+   setSuccessByOwner(current=>({...current,[owner.id]:'分享已关闭，配置和历史保留。'}));
+   setData(current=>current?{...current,
+    shareSlots:current.shareSlots?{...current.shareSlots,items:current.shareSlots.items.filter(row=>row.id!==owner.id)}:undefined,
+    items:current.items.map(row=>row.id===owner.id?{...row,status:'closed',version:receipt.version??row.version+1}:row)
+   }:current);
+   if(slotsPanel.current?.open){
+    slotsPanel.current.open=false;
+    setSlotNotice(`「${owner.name}」已关闭，腾出了 1 个名额。`);
+    requestAnimationFrame(()=>slotsPanel.current?.querySelector('summary')?.focus());
+   }
+   if(workspaceRef.current.pane?.kind==='close'&&workspaceRef.current.pane.owner.id===owner.id)closePane();
+   try{await load();}catch{setListError('已确认关闭分享。暂时无法更新列表，请稍后刷新。');}
+  }catch(e){
+   if(workspaceRef.current.pane?.kind==='close'&&workspaceRef.current.pane.owner.id===owner.id)setCloseError(failure(e));
+   else setListError(failure(e));
+  }finally{setBusy(false);}
+ }
  async function moveToTrash(owner:PublicationRow,restore=false){setBusy(true);setListError('');try{await api(`/api/sharing/manage/${owner.id}/${restore?'restore':'delete'}`,{method:'POST',body:JSON.stringify({version:owner.version,confirmed:true})});confirmedRows.current.delete(owner.id);draftsByOwner.current.delete(owner.id);setSuccessByOwner(current=>({...current,[owner.id]:restore?'分身已恢复，尚未开放分享。':'分身已移至回收站。'}));if(!restore)clearAvatarDraft(draftScope,{kind:'existing',ownerId:owner.id,version:owner.version});closePane();await load();}catch(e){setListError(failure(e));}finally{setBusy(false);}}
  function showShare(owner:PublicationRow,source?:HTMLElement){if(owner.status==='draft'||owner.status==='closed'){navigate({type:'open-pane',pane:{kind:'publish',owner}},source);return;}receiptSequences.current.set(owner.id,++receiptSequence.current);navigate({type:'open-link',ownerId:owner.id},source);}
  async function activateShare(){
@@ -187,6 +246,7 @@ function SharingPanelScoped({api,models,externalQuery,hideSearch=false,onPublica
    if(receipt.id!==publishingOwner.id||!receipt.slug||receipt.status!=='active')throw new Error('开放结果需要核对，请刷新分身列表。');
    const row:PublicationRow={...publishingOwner,status:'active',slug:receipt.slug,version:receipt.version??shareReview.version+1,expiresAt:receipt.expiresAt??new Date(Date.now()+shareReview.days*86400000).toISOString(),syncPending:true};
    confirmedRows.current.set(row.id,row);if(!trashRef.current)setData(current=>upsertConfirmedPublication(current??{ready:true,items:[],total:0,sources:[]},row));
+   setSlotNotice('');
    setSuccessByOwner(current=>({...current,[row.id]:'分享已开放，链接已保留在这个分身里。'}));
    receiptSequences.current.set(row.id,++receiptSequence.current);
    if(editRequests.current.isCurrent(request))dispatch({type:'open-link',ownerId:row.id});
@@ -203,27 +263,31 @@ function SharingPanelScoped({api,models,externalQuery,hideSearch=false,onPublica
    {!trash?<button type="button" className="primary" ref={createButton} disabled={!data?.ready||busy} onClick={beginCreate}>＋ {newDraft.current?'继续创建':'创建分身'}</button>:null}
   </header>
   <div className="avatar-list-navigation"><button type="button" disabled={busy} aria-pressed={!trash} onClick={()=>{closePane();setPage(1);setTrash(false);}}>我的分身</button><button type="button" disabled={busy} aria-pressed={trash} onClick={()=>{closePane();setPage(1);setTrash(true);}}>回收站{data?.trashTotal?' · '+data.trashTotal:''}</button></div>
+  {!trash&&data?.shareSlots?<ShareSlots value={data.shareSlots} panel={slotsPanel} busy={busy||shareBusy} onClose={(owner,source)=>navigate({type:'open-pane',pane:{kind:'close',owner}},source)}/>:null}
+  {!trash&&slotNotice?<p className="avatar-slot-receipt" role="status">{slotNotice}</p>:null}
   {data?.ready===false?<p role="status">分享功能准备中，请管理员完成数据库升级。</p>:null}
   {!hideSearch?<input aria-label="搜索分享分身" placeholder={trash?'搜索回收站':'搜索分身'} value={query} onChange={event=>{setQuery(event.target.value);setPage(1);}}/>:null}
   {listError?<div className="sharing-list-error" role="alert"><p>{listError}</p><button type="button" disabled={busy} onClick={()=>void load().catch(e=>setListError(failure(e)))}>刷新分身列表</button></div>:null}
   {!data&&loading?<p role="status">正在读取分身…</p>:null}
   <div className="sharing-list sharing-owner-cards">{data?.items.map(owner=>{
-   const expired=owner.status!=='draft'&&Date.parse(owner.expiresAt)<Date.now(),linkOpen=workspace.linkOwnerId===owner.id;
+   const full=!!owner.sessionLimit&&owner.sessions!==undefined&&owner.sessions>=owner.sessionLimit;
+   const expired=owner.status==='active'&&Date.parse(owner.expiresAt)<=Date.now(),linkOpen=workspace.linkOwnerId===owner.id;
    const receipt:ShareLinkReceipt|undefined=owner.slug?{url:publicationShareUrl(location.origin,owner.slug),name:owner.name,updated:false,fresh:false,sequence:receiptSequences.current.get(owner.id)??0}:undefined;
    const row=<div className="sharing-owner-main">
-    <header><div><h4 title={owner.name}>{owner.name}</h4><small>v{owner.version??1}</small></div><span className={`sharing-owner-status ${owner.status==='closed'||expired?'is-inactive':''}`}>{owner.deletedAt?'已移至回收站':owner.status==='draft'?'未分享':owner.status==='closed'?'分享已关闭':expired?'分享已到期':'分享已开放'}</span></header>
+    <header><div><h4 title={owner.name}>{owner.name}</h4><small>v{owner.version??1}</small></div><span className={`sharing-owner-status ${owner.status==='closed'||expired?'is-inactive':''}`}>{owner.deletedAt?'已移至回收站':owner.status==='draft'?'未分享':owner.status==='closed'?'分享已关闭':expired?'已到期，仍占名额':'分享已开放'}</span></header>
     <p className="avatar-list-author">{owner.authorName||data.authorName||'账号作者'} · {owner.service?.mode==='knowledge'?'知识服务':'售前咨询'}</p>
     <p className="sharing-owner-description">{owner.description||'还没有填写介绍。'}</p>
-    <p className="sharing-owner-usage">{owner.syncPending?'配置已确认，详细用量待同步。':`已用 ${power(owner.spent)} 电力${owner.held?` · 预留 ${power(owner.held)}`:''}`}</p>
+    <UsageLine owner={owner}/>
+    <SessionLimitNotice owner={owner} busy={busy} onCopy={source=>void copyClosed(owner,source)}/>
     {successByOwner[owner.id]?<p className="sharing-owner-success" role="status">{successByOwner[owner.id]}</p>:null}
     <footer>{owner.deletedAt?<button type="button" disabled={busy} onClick={()=>void moveToTrash(owner,true)}>恢复分身</button>:<>
      <button type="button" aria-label={`编辑分身：${owner.name}`} disabled={busy} onClick={event=>void edit(owner,event.currentTarget)}><Settings2 size={14} aria-hidden="true"/>编辑</button>
-     <button type="button" aria-expanded={linkOpen} disabled={busy} onClick={event=>linkOpen?navigate({type:'close-link'}):showShare(owner,event.currentTarget)}><Link2 size={14}/>{owner.status==='draft'?'开放分享':owner.status==='closed'?'重新开放':linkOpen?'收起链接':'分享链接'}</button>
+     {expired?<button type="button" disabled={busy} onClick={event=>navigate({type:'open-pane',pane:{kind:'close',owner}},event.currentTarget)}>关闭分享</button>:full&&owner.status==='closed'?null:<button type="button" aria-expanded={linkOpen} disabled={busy} onClick={event=>linkOpen?navigate({type:'close-link'}):showShare(owner,event.currentTarget)}><Link2 size={14}/>{owner.status==='draft'?'开放分享':owner.status==='closed'?'重新开放':linkOpen?'收起链接':'分享链接'}</button>}
      <details className="sharing-owner-more"><summary>更多</summary><div>
       <button type="button" onClick={event=>{setUsagePage(1);navigate({type:'open-pane',pane:{kind:'usage',owner}},event.currentTarget);}}><BarChart3 size={14}/>用量详情</button>
       {owner.status!=='draft'?<button type="button" onClick={event=>navigate({type:'open-pane',pane:{kind:'services',owner}},event.currentTarget)}><Code2 size={14}/>服务资格、API 与收益</button>:null}
-      {owner.status==='closed'?<button type="button" disabled={busy} onClick={event=>void copyClosed(owner,event.currentTarget)}>复制为新分身</button>:null}
-      {owner.status==='active'?<button type="button" disabled={busy} onClick={event=>navigate({type:'open-pane',pane:{kind:'close',owner}},event.currentTarget)}>关闭分享</button>:null}
+      {owner.status==='closed'&&!full?<button type="button" disabled={busy} onClick={event=>void copyClosed(owner,event.currentTarget)}>复制为新分身</button>:null}
+      {owner.status==='active'&&!expired?<button type="button" disabled={busy} onClick={event=>navigate({type:'open-pane',pane:{kind:'close',owner}},event.currentTarget)}>关闭分享</button>:null}
       <button type="button" disabled={busy} onClick={event=>navigate({type:'open-pane',pane:{kind:'delete',owner}},event.currentTarget)}>删除分身</button>
      </div></details>
     </>}</footer>
@@ -280,9 +344,11 @@ function SharingPanelScoped({api,models,externalQuery,hideSearch=false,onPublica
   {editing?<PublicationHistory api={api} id={editing.id}/>:null}
   <button className="primary" disabled={busy||uncertain||draftConflict!==undefined||!draft.modelId}>{busy?'正在保存…':'保存配置'}</button>
  </fieldset></form>;
+ const editorState=uncertain?'保存结果待核对':draftNotice||(!editing?'尚未保存':editing.owner.status==='closed'?'已保存 · 分享关闭':privateEditor?'已保存 · 未分享':Date.parse(editing.owner.expiresAt)<=Date.now()?'已保存 · 分享到期':'已保存 · 分享开放中');
+ const editorHint=uncertain||draftConflict!==undefined?'':privateEditor?'仅你可见，保存不会开放分享。':editing&&Date.parse(editing.owner.expiresAt)<=Date.now()?'保存会重新启用原链接。':'保存后对访客生效，原链接保留。';
  const editor=<SharingSubview title={editing?`编辑分身 · ${editing.owner.name}`:'创建分身'} busy={busy} headingRef={editorHeading} onClose={()=>{if(!busy)closePane();}}>
   <div className="avatar-editor-workbench" key={debugKey}>
-   <div className="avatar-editor-toolbar"><p className="avatar-draft-status" role="status" title="本页暂存可在刷新或误关配置后恢复；关闭浏览器标签页后不保证保留。">{draftNotice||(editing?.owner.status==='closed'?'保存后分享仍关闭。':privateEditor?'仅你可见，保存不会开放分享。':'保存后对访客生效，原链接保留。')}</p><div className="avatar-editor-toolbar-actions">
+   <div className="avatar-editor-toolbar"><p className="avatar-draft-status" role="status" title="本页暂存可在刷新或误关配置后恢复；关闭浏览器标签页后不保证保留。"><strong>{editorState}</strong>{editorHint}</p><div className="avatar-editor-toolbar-actions">
     {!privateEditor?<label className="sharing-check"><input form={editorFormId} required type="checkbox" checked={draft.confirmed} disabled={busy} onChange={e=>setDraft({...draft,confirmed:e.target.checked})}/>确认知识与访问范围，对访客生效</label>:null}
     <button type="submit" form={editorFormId} className="primary avatar-editor-save" disabled={busy||uncertain||draftConflict!==undefined||!draft.modelId}>{busy?'正在保存…':'保存配置'}</button>
     <button type="button" aria-expanded={debugOpen} onClick={()=>setDebugOpen(value=>!value)}>{debugOpen?'收起试聊':'访客预览与试聊'}</button>
@@ -293,8 +359,9 @@ function SharingPanelScoped({api,models,externalQuery,hideSearch=false,onPublica
    <FluidSplitWorkspace className="avatar-editor-split" ratio={.66} open={debugOpen} primary={configForm} secondary={<AvatarDebugPanel api={api} draft={draft} authorName={data?.authorName} modelName={models.find(model=>model.id===draft.modelId)?.name} initialSession={debugSessions.current.get(debugKey)} onSessionChange={session=>debugSessions.current.set(debugKey,session)} onClose={()=>setDebugOpen(false)}/>} primaryLabel="分身配置" secondaryLabel="访客预览与调试"/>
   </div>
  </SharingSubview>;
- const review=<SharingSubview title={`${publishingOwner?.status==='closed'?'重新开放':'开放分享'} · ${publishingOwner?.name??'分身'}`} busy={shareBusy} onClose={()=>{if(!shareBusy)closePane();}}>{shareReview?<section className="sharing-publish-review"><p>{publishingOwner?.status==='closed'?'重新开放会生成新链接，旧链接和旧会话继续失效；原用量与服务资格保留。':'确认开放后，持有链接的访客才能按以下范围提问。'}</p><dl><div><dt>知识范围</dt><dd>{shareReview.sourceIds.length?shareReview.sourceIds.map(id=>data?.sources.find(source=>source.id===id)?.name??'来源已失效，请先编辑配置').join('、'):'不使用个人知识来源'}</dd></div><div><dt>访客附件</dt><dd>{shareReview.attachments?'允许上传，用于访客自己的问答':'不接受附件'}</dd></div><div><dt>费用承担</dt><dd>{shareReview.visitorPercent?`访客按基础费用的 ${shareReview.visitorPercent}% 支付，相关补贴规则保留。`:'实际问答费用由你承担；未发生问答不会扣费。'}</dd></div><div><dt>有效期</dt><dd>开放后 {shareReview.days} 天</dd></div><div><dt>访问范围</dt><dd>{shareReview.allowedUsernames?.length?`仅指定账号：${shareReview.allowedUsernames.join('、')}`:shareReview.requireLogin?'访客需要登录':'持有链接的访客'}</dd></div></dl><label className="sharing-check"><input type="checkbox" checked={shareConfirmed} disabled={shareBusy} onChange={event=>setShareConfirmed(event.target.checked)}/>确认开放所列知识与访问范围。</label><button type="button" className="primary" disabled={!shareConfirmed||shareBusy||shareReview.sourceIds.some(id=>!data?.sources.some(source=>source.id===id))} onClick={()=>void activateShare()}>{shareBusy?'正在核对开放结果…':publishingOwner?.status==='closed'?'重新开放并生成新链接':'开放分享并生成链接'}</button></section>:!shareReviewError?<p role="status">正在核对分身的配置与分享范围…</p>:null}{shareReviewError?<p role="alert">{shareReviewError}</p>:null}</SharingSubview>;
- const secondary=pane?.kind==='delete'?<SharingSubview title={`删除分身 · ${pane.owner.name}`} busy={busy} onClose={closePane}><p>分身将移入回收站并停止分享，配置、用量和历史保留。以后可以恢复，但恢复不会自动开放分享。</p><footer className="avatar-dialog-actions"><button type="button" disabled={busy} onClick={closePane}>保留分身</button><button type="button" disabled={busy} onClick={()=>void moveToTrash(pane.owner)}>移至回收站</button></footer></SharingSubview>:pane?.kind==='close'?<SharingSubview title={`关闭分享 · ${pane.owner.name}`} busy={busy} onClose={closePane}><p>“{pane.owner.name}”的链接将停止服务。已产生的费用和成果保留，不会继续接受新问题。</p><footer className="avatar-dialog-actions"><button type="button" disabled={busy} onClick={closePane}>继续分享</button><button type="button" disabled={busy} onClick={()=>void close(pane.owner)}>关闭分享</button></footer></SharingSubview>:pane?.kind==='publish'?review:pane?.kind==='services'?<SharingSubview title={`${pane.owner.name} · 接入与收益`} onClose={closePane}><AvatarServiceManagement key={pane.owner.id} api={api} id={pane.owner.id}/><details><summary>API、访客赠送与收益</summary><PublicServicePanel api={api} publication={pane.owner}/></details></SharingSubview>:pane?.kind==='usage'?<SharingSubview title={`${pane.owner.name} · 用量`} onClose={closePane}><p>仅显示任务状态和费用，不展示访客原文或附件。</p>{usageError?<div role="alert"><p>{usageError}</p><button type="button" onClick={()=>setUsageRefresh(value=>value+1)}>重新读取用量</button></div>:null}{rows?.items.map(row=><details key={row.id}><summary>{new Date(row.createdAt).toLocaleString()} · {({completed:'完成',running:'进行中',failed:'未完成',interrupted:'已中断'} as Record<string,string>)[row.status]} · {power(row.spent)} 电力</summary><p>任务编号 {row.id}</p><p>预留 {power(row.held)} 电力</p>{row.calls?.map((call,index)=><p key={index}>{call.activity} · {call.model} · {power(call.spent)} 电力</p>)}</details>)}{rows?<Pagination page={usagePage} total={rows.total} onChange={setUsagePage}/>:!usageError?<p role="status">正在读取用量…</p>:null}</SharingSubview>:pane?editor:null;
+ const allSlotsTaken=data?.shareSlots&&data.shareSlots.items.length>=data.shareSlots.limit;
+ const review=<SharingSubview title={`${publishingOwner?.status==='closed'?'重新开放':'开放分享'} · ${publishingOwner?.name??'分身'}`} busy={shareBusy} onClose={()=>{if(!shareBusy)closePane();}}>{shareReview?<section className="sharing-publish-review">{allSlotsTaken?<div className="avatar-limit-notice"><strong>分享名额已用完</strong><p>请关闭一个到期或不用的分享，再回来开放。这个分身的配置已保存。</p><button type="button" onClick={manageSlots}>查看分享名额</button></div>:null}<p>{publishingOwner?.status==='closed'?'重新开放会生成新链接，旧链接和旧会话继续失效；原用量与服务资格保留。':'确认开放后，持有链接的访客才能按以下范围提问。'}</p><dl><div><dt>知识范围</dt><dd>{shareReview.sourceIds.length?shareReview.sourceIds.map(id=>data?.sources.find(source=>source.id===id)?.name??'来源已失效，请先编辑配置').join('、'):'不使用个人知识来源'}</dd></div><div><dt>访客附件</dt><dd>{shareReview.attachments?'允许上传，用于访客自己的问答':'不接受附件'}</dd></div><div><dt>费用承担</dt><dd>{shareReview.visitorPercent?`访客按基础费用的 ${shareReview.visitorPercent}% 支付，相关补贴规则保留。`:'实际问答费用由你承担；未发生问答不会扣费。'}</dd></div><div><dt>有效期</dt><dd>开放后 {shareReview.days} 天</dd></div><div><dt>访问范围</dt><dd>{shareReview.allowedUsernames?.length?`仅指定账号：${shareReview.allowedUsernames.join('、')}`:shareReview.requireLogin?'访客需要登录':'持有链接的访客'}</dd></div></dl>{!allSlotsTaken?<><label className="sharing-check"><input type="checkbox" checked={shareConfirmed} disabled={shareBusy} onChange={event=>setShareConfirmed(event.target.checked)}/>确认开放所列知识与访问范围。</label><button type="button" className="primary" disabled={!shareConfirmed||shareBusy||shareReview.sourceIds.some(id=>!data?.sources.some(source=>source.id===id))} onClick={()=>void activateShare()}>{shareBusy?'正在核对开放结果…':publishingOwner?.status==='closed'?'重新开放并生成新链接':'开放分享并生成链接'}</button></>:null}</section>:!shareReviewError?<p role="status">正在核对分身的配置与分享范围…</p>:null}{shareReviewError?<div role="alert"><p>{shareReviewError}</p>{data?.shareSlots?<button type="button" onClick={manageSlots}>查看分享名额</button>:null}</div>:null}</SharingSubview>;
+ const secondary=pane?.kind==='delete'?<SharingSubview title={`删除分身 · ${pane.owner.name}`} busy={busy} onClose={closePane}><p>分身将移入回收站并停止分享，配置、用量和历史保留。以后可以恢复，但恢复不会自动开放分享。</p><footer className="avatar-dialog-actions"><button type="button" disabled={busy} onClick={closePane}>保留分身</button><button type="button" disabled={busy} onClick={()=>void moveToTrash(pane.owner)}>移至回收站</button></footer></SharingSubview>:pane?.kind==='close'?<SharingSubview title={`关闭分享 · ${pane.owner.name}`} busy={busy} onClose={closePane}><p>“{pane.owner.name}”的链接将停止服务，相关 API 授权也会撤销。关闭后释放 1 个名额，原配置、历史和已有服务资格保留。</p>{closeError?<div role="alert"><p>{closeError}</p><button type="button" onClick={manageSlots}>重新核对分享名额</button></div>:null}<footer className="avatar-dialog-actions"><button type="button" disabled={busy} onClick={closePane}>暂不关闭</button><button type="button" disabled={busy} onClick={()=>void close(pane.owner)}>关闭分享</button></footer></SharingSubview>:pane?.kind==='publish'?review:pane?.kind==='services'?<SharingSubview title={`${pane.owner.name} · 接入与收益`} onClose={closePane}><AvatarServiceManagement key={pane.owner.id} api={api} id={pane.owner.id}/><details><summary>API、访客赠送与收益</summary><PublicServicePanel api={api} publication={pane.owner}/></details></SharingSubview>:pane?.kind==='usage'?<SharingSubview title={`${pane.owner.name} · 用量`} onClose={closePane}>{rows?.summary?<UsageSummary summary={rows.summary}/>:null}<p>仅显示任务状态和费用，不展示访客原文或附件。</p>{rows?<button type="button" onClick={()=>setUsageRefresh(value=>value+1)}>刷新用量</button>:null}{usageError?<div role="alert"><p>{usageError}</p><button type="button" onClick={()=>setUsageRefresh(value=>value+1)}>重新读取用量</button></div>:null}{rows?.items.map(row=><details key={row.id}><summary>{new Date(row.createdAt).toLocaleString()} · {({completed:'完成',running:'进行中',failed:'未完成',interrupted:'已中断'} as Record<string,string>)[row.status]} · 基础用量 {power(row.spent)} 电力</summary><p>任务编号 {row.id}</p><p>预留 {power(row.held)} 电力</p>{row.calls?.map((call,index)=><p key={index}>{call.activity} · {call.model} · {power(call.spent)} 电力</p>)}</details>)}{rows?<Pagination page={usagePage} total={rows.total} onChange={setUsagePage}/>:!usageError?<p role="status">正在读取用量…</p>:null}</SharingSubview>:pane?editor:null;
  return <section ref={panel} className={`sharing-panel market-section sharing-hierarchy ${debugOpen&&(pane?.kind==='create'||pane?.kind==='edit')?'avatar-debug-open':''}`}><FluidSplitWorkspace open={pane!==null} detailKey={pane?`${pane.kind}:${'owner' in pane?pane.owner.id:'new'}`:undefined} ratio={.28} primary={ownerList} secondary={secondary} primaryLabel="我的分身列表" secondaryLabel={pane?.kind==='create'?'创建分身':pane?.kind==='edit'?`${pane.owner.name}的配置`:pane?.kind==='usage'?'分身用量':pane?.kind==='publish'?'开放分身分享':'分身接入与收益'} onSettled={open=>{if(!open&&!workspaceRef.current.pane)dispatch({type:'main-merged'});}} className="sharing-workspace-split"/></section>;
 }
 function AvatarEditorSection({index,title,hint,children}:{index:string;title:string;hint:string;children:ReactNode}){
@@ -326,29 +393,12 @@ function PublicationHistory({ api, id }: {
         setError(failure(e)); }); return () => { active = false; }; }, [api, id, page, open]);
     return <details onToggle={e => setOpen(e.currentTarget.open)}><summary>历史配置（保留最近 20 版）</summary>{data?.history.map(v => <details key={v.version}><summary>v{v.version} · {v.name} · {new Date(v.updatedAt).toLocaleString()}</summary><p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{v.legacyPrompt ? '旧版未独立保存用户回答要求' : v.prompt || '未填写额外回答要求'}</p></details>)}{data && !data.total ? <p>暂无历史版本</p> : null}<button type="button" disabled={page <= 1} onClick={() => setPage(page - 1)}>上一页</button><span> {page} </span><button type="button" disabled={!data || page * 5 >= data.total} onClick={() => setPage(page + 1)}>下一页</button>{error ? <p role="alert">{error}</p> : null}</details>;
 }
-type Run = {
-    id: string;
-    operationId: string;
-    content: string;
-    response?: string;
-    status: string;
-    stage?: string;
-    artifacts?: AvatarArtifact[];
-    finishReason?: string;
-    error?: string;
-    warning?: string;
-    createdAt: string;
-    chargedMicros?: number;
-};
-type FileItem = {
-    id: string;
-    originalName: string;
-    status?: string;
-    parseError?: string;
-};
-export function PublicSharingPage({ slug }: {
-    slug: string;
-}) {
+
+export function PublicSharingPage({slug}:{slug:string}) {
+    return <VisitorConversation key={slug} slug={slug}/>;
+}
+
+function VisitorConversation({slug}:{slug:string}) {
     const [meta, setMeta] = useState<{
         name: string;
         authorName?: string;
@@ -359,157 +409,332 @@ export function PublicSharingPage({ slug }: {
         visitorPercent: number;
         requireLogin: boolean;
         paymentEnabled: boolean;
-    }>(), [token, setToken] = useState(() => { try {
-        return sessionStorage.getItem(`one-guest:${slug}`) || "";
-    }
-    catch {
-        return "";
-    } }), [items, setItems] = useState<Run[]>([]), [page, setPage] = useState(1), [total, setTotal] = useState(0), [text, setText] = useState(""), [error, setError] = useState(""), [busy, setBusy] = useState(false), [uploading, setUploading] = useState(false), [files, setFiles] = useState<FileItem[]>([]), [retry, setRetry] = useState<{
+    }>();
+    const storageKey = 'one-guest:' + slug;
+    const [token, setToken] = useState(() => {
+        try { return sessionStorage.getItem(storageKey) || ''; } catch { return ''; }
+    });
+    const [items, setItems] = useState<VisitorRun[]>([]);
+    const [page, setPage] = useState(1), [total,setTotal] = useState(0);
+    const [limit,setLimit] = useState(100), [reachedLimit,setReachedLimit] = useState(false);
+    const [verified,setVerified] = useState(false), [refreshKey,refreshBenefits] = useReducer(n=>n+1,0);
+    const [text,setText] = useState(''), [error,setError] = useState('');
+    const [busy,setBusy] = useState(false), [uploading,setUploading] = useState(false);
+    const [files,setFiles] = useState<VisitorFile[]>([]), [fileHint,setFileHint] = useState('');
+    const [saving,setSaving] = useState(false), [saved,setSaved] = useState(false);
+    const [retry, setRetry] = useState<{
         operationId: string;
         content: string;
         attachmentIds: string[];
         confirmedPriceVersion?: number;
         confirmedPayment?: boolean;
-    }>(), [restart, setRestart] = useState(false), [needsRestart, setNeedsRestart] = useState(false);
-    const live = useRef(true), tokenRef = useRef(token);
-    tokenRef.current = token;
-    const base = `/api/sharing/${encodeURIComponent(slug)}`;
-    async function request<T>(path: string, options: RequestInit = {}, auth = tokenRef.current): Promise<T> { const headers = new Headers(options.headers); if (auth)
-        headers.set("Authorization", `Bearer ${auth}`); if (!headers.has("Content-Type"))
-        headers.set("Content-Type", "application/json"); const r = await fetch(base + path, { ...options, headers, credentials: "same-origin" }); const d = await r.json(); if(auth&&auth!==tokenRef.current)throw new Error('会话已切换，旧请求不会带入当前会话。'); if (!r.ok) {
-        if ((d.code === 'PUBLICATION_UPDATED' || d.code === 'VISITOR_LOGIN_REQUIRED') && live.current) {
-            setItems([]);
-            setFiles([]);
-            setRetry(undefined);
-            setNeedsRestart(true);
-        }
-        throw Object.assign(new Error(d.error || "暂时无法访问"), { status: r.status });
-    } return d; }
-    async function load() { const d = await request<{
-        items: Run[];
-        total: number;
-    }>(`/session?page=${page}`); if (live.current) {
-        setItems(d.items);
-        setTotal(d.total);
-    } }
-    useEffect(() => { live.current = true; void request<typeof meta>("", {}, "").then(d => { if (live.current)
-        setMeta(d); }).catch(e => { if (live.current)
-        setError(failure(e)); }); return () => { live.current = false; }; }, [slug]);
-    useEffect(() => { if (!token)
-        return; let cancelled = false; let timer: ReturnType<typeof setTimeout>; async function poll() { try {
-        const d = await request<{
-            items: Run[];
-            total: number;
-        }>(`/session?page=${page}`);
-        if (cancelled)
-            return;
-        setItems(d.items);
-        setTotal(d.total);
-        if (d.items.some(r => r.status === "running"))
-            timer = setTimeout(poll, 2500);
+    }>();
+    const [restart,setRestart] = useState(false), [needsRestart,setNeedsRestart] = useState(false);
+    const [carryText,setCarryText] = useState(false);
+    const live = useRef(true), tokenRef = useRef(token), generation = useRef(0);
+    const [visit,setVisit] = useState(0);
+    const [refreshed,setRefreshed] = useState(false), [capacityFull,setCapacityFull] = useState(false);
+    const accountNotice = useRef<HTMLDivElement>(null);
+    const current = () => live.current && visit === generation.current;
+    const base = '/api/sharing/' + encodeURIComponent(slug);
+    const running = items.some(r => r.status === 'running');
+    const full = (reachedLimit || total>=limit) && !retry && !needsRestart;
+    const locked = busy || uploading || saving || !!retry;
+    const readyIds = readyVisitorIds(files);
+
+    function endVisit() {
+        // Invalidate every outstanding call, including a /sessions POST with no token yet.
+        setVisit(++generation.current);
+        setRefreshed(false); setCapacityFull(false);
+        setVerified(false); setBusy(false); setUploading(false); setSaving(false); setSaved(false);
+        setTotal(0); setPage(1); setFileHint(''); setError(''); setReachedLimit(false);
+        setNeedsRestart(false); setRestart(false); setCarryText(false);
+        try { sessionStorage.removeItem(storageKey); } catch { /* tab storage is optional */ }
     }
-    catch (e) {
-        if (!cancelled)
-            setError(failure(e));
-    } } void poll(); return () => { cancelled = true; clearTimeout(timer); }; }, [token, page, busy]);
-    async function start() { setBusy(true); setError(""); try {
-        const fresh = await request<typeof meta>("", {}, "");
-        setMeta(fresh);
-        const d = await request<{
-            token: string;
-        }>("/sessions", { method: "POST" }, "");
-        tokenRef.current = d.token;
-        setToken(d.token);
-        try {
-            sessionStorage.setItem(`one-guest:${slug}`, d.token);
-        }
-        catch { }
-        setItems([]);
-        setPage(1);
-        setText('');
-        setFiles([]);
-        setRetry(undefined);
-        setNeedsRestart(false);
-        setRestart(false);
-        return true;
-    }
-    catch (e) {
-        setError(failure(e));
-        return false;
-    }
-    finally {
-        setBusy(false);
-    } }
-    async function chooseStarter(question: string) { if (!token && !(await start()))
-        return; setText(question); requestAnimationFrame(() => document.getElementById('avatar-question')?.focus()); }
-    async function send(e: FormEvent) { e.preventDefault(); if (needsRestart || items.some(r => r.status === 'running') || (!text.trim() && !retry))
-        return; setBusy(true); setError(""); const payload = retry || { operationId: crypto.randomUUID(), content: text.trim(), attachmentIds: files.map(f => f.id), confirmedPriceVersion: meta?.version, confirmedPayment: true }; setRetry(payload); try {
-        await request("/questions", { method: "POST", body: JSON.stringify(payload) });
-        setRetry(undefined);
-        setText("");
-        setFiles([]);
-        setPage(1);
-        await load();
-    }
-    catch (e) {
-        if (e && typeof e === "object" && "status" in e && [400, 401, 402, 403, 404, 410, 413, 422, 429].includes(Number(e.status)))
-            setRetry(undefined);
-        setError(failure(e));
-    }
-    finally {
-        setBusy(false);
-    } }
-    async function upload(selected: FileList | null) { if (!selected)
-        return; setUploading(true); setError(""); try {
-        if (selected.length + files.length > 5)
-            throw new Error("每条消息最多 5 个附件");
-        for (const file of Array.from(selected)) {
-            const created = await request<{
-                attachment: FileItem;
-            }>("/uploads", { method: "POST", body: JSON.stringify({ name: file.name, size: file.size, mimeType: file.type }) });
-            const id = created.attachment.id;
-            setFiles(current => [...current, created.attachment]);
-            for (let offset = 0; offset < file.size; offset += 4 * 1024 ** 2) {
-                await request(`/uploads/${id}/chunks?offset=${offset}`, { method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: file.slice(offset, offset + 4 * 1024 ** 2) });
+    async function request<T>(path:string, options:RequestInit={}, auth=token):Promise<T> {
+        if (!current() || (auth && auth!==tokenRef.current)) throw new Error('会话已切换');
+        const headers = new Headers(options.headers);
+        if (auth) headers.set('Authorization','Bearer '+auth);
+        if (!headers.has('Content-Type')) headers.set('Content-Type','application/json');
+        const r = await fetch(base+path, {
+            cache:'no-store', signal:AbortSignal.timeout(path.includes('/chunks?') ? 120000 : 30000),
+            ...options, headers, credentials:'same-origin'
+        });
+        const d = await r.json();
+        if (!current()) throw new Error('会话已切换');
+        if(auth&&auth!==tokenRef.current)throw new Error('会话已切换，旧请求不会带入当前会话。');
+        if (!r.ok) {
+            if (auth && d.code==='VISITOR_LOGIN_REQUIRED') {
+                endVisit();
+                tokenRef.current=''; setToken(''); setItems([]); setText(''); setFiles([]); setRetry(undefined);
+                setError('登录身份已变化。请先核对访客账号，再开始聊天。');
+            } else if (auth && (d.code==='PUBLICATION_UPDATED'||r.status===401)) {
+                setItems([]); setFiles([]); setRetry(undefined); setNeedsRestart(true);
+                setError(d.error || '会话已失效，请开启新会话。');
             }
-            await request(`/uploads/${id}/complete`, { method: "POST" });
+            throw Object.assign(new Error(d.error || '暂时无法访问'),{status:r.status,code:d.code});
         }
+        return d;
     }
-    catch (e) {
-        setFiles(current => current.map(f => f.status === "uploading" ? { ...f, status: "failed", parseError: "上传未完成，请移除后重试" } : f));
-        setError(failure(e));
+    function showPage(d:VisitorPage) {
+        setItems(d.items);
+        setTotal(d.total);
+        setLimit(d.questionLimit ?? 100);
+        setVerified(true);
     }
-    finally {
-        setUploading(false);
-    } }
-    useEffect(() => { const pending = files.filter(f => !["ready", "failed"].includes(f.status || "")); if (!pending.length || uploading)
-        return; let cancelled = false; const timer = setTimeout(() => void Promise.all(pending.map(async (f) => (await request<{
-        attachment: FileItem;
-    }>(`/uploads/${f.id}`)).attachment)).then(results => { if (!cancelled)
-        setFiles(current => current.map(f => results.find(r => r.id === f.id) || f)); }).catch(e => { if (!cancelled) {
-        setError(failure(e));
-        setFiles(current => current.map(f => pending.some(p => p.id === f.id) ? { ...f, status: "failed" } : f));
-    } }), 2000); return () => { cancelled = true; clearTimeout(timer); }; }, [files, uploading, token]);
-    const running = items.some(r => r.status === "running");
+    async function load() {
+        const d = await request<VisitorPage>('/session?page='+page);
+        if(current()) showPage(d);
+    }
+    useEffect(() => {
+        live.current = true;
+        let cancelled = false;
+        void request<typeof meta>('',{},'').then(d=>{ if(!cancelled && current()) setMeta(d); })
+            .catch(e=>{ if(!cancelled && current()) setError(failure(e)); });
+        return () => { cancelled = true; live.current = false; };
+    },[slug,visit]);
+    useEffect(() => {
+        if (!token || busy || needsRestart) return;
+        let cancelled = false;
+        let timer:ReturnType<typeof setTimeout>;
+        async function poll() {
+            try {
+                const d = await request<VisitorPage>('/session?page='+page);
+                if (cancelled || !current()) return;
+                showPage(d);
+                if (d.items.some(r=>r.status==='running')) timer = setTimeout(poll,2500);
+            } catch(e) { if (!cancelled && current()) setError(failure(e)); }
+        }
+        void poll();
+        return () => { cancelled=true; clearTimeout(timer); };
+    },[token,page,busy,needsRestart]);
+
+    async function start() {
+        if (locked || running || capacityFull) return false;
+        setBusy(true); setError('');
+        try {
+            const fresh = await request<typeof meta>('',{},'');
+            const d = await request<{token:string}>('/sessions',{method:'POST'},'');
+            if(!current()) return false;
+            if(!d.token) throw Error('还没拿到新会话，请稍后再试。');
+            setMeta(fresh); setRefreshed(false);
+            tokenRef.current = d.token;
+            setToken(d.token);
+            try { sessionStorage.setItem(storageKey,d.token); } catch { /* tab storage is optional */ }
+            setItems([]); setPage(1); setTotal(0); setReachedLimit(false); setVerified(true);
+            if(!carryText) setText('');
+            setFiles([]); setFileHint(''); setSaved(false); setCarryText(false);
+            setRetry(undefined); setNeedsRestart(false); setRestart(false);
+            return true;
+        } catch(e) {
+            if(current()) {
+                if(e && typeof e==='object' && 'code' in e && e.code==='PUBLICATION_SESSIONS_FULL') setCapacityFull(true);
+                else setError(failure(e));
+                setRestart(false); setCarryText(false);
+            }
+            return false;
+        } finally { if(current()) setBusy(false); }
+    }
+    async function chooseStarter(question:string) {
+        if (!token && !(await start())) return;
+        if (!current()) return;
+        setText(question);
+        requestAnimationFrame(()=>{ if(current()) document.getElementById('avatar-question')?.focus(); });
+    }
+    async function send(e:FormEvent) {
+        e.preventDefault();
+        if (!verified || !meta || busy || uploading || saving || full || needsRestart || running || !readyIds || (!text.trim()&&!retry)) return;
+        setBusy(true); setError(''); setRefreshed(false);
+        const payload = retry || {
+            operationId:crypto.randomUUID(),content:text.trim(),attachmentIds:readyIds,
+            confirmedPriceVersion:meta.version,confirmedPayment:true
+        };
+        setRetry(payload);
+        try {
+            const {run} = await request<{run:VisitorRun}>('/questions',{method:'POST',body:JSON.stringify(payload)});
+            if (!current()) return;
+            if (run?.operationId!==payload.operationId) throw Error('没有收到这次提交的确认。');
+            setRetry(undefined); setText(''); setFiles([]); setFileHint(''); setPage(1);
+            // Render the receipt even if the following history read is interrupted.
+            setItems(rows=>[run,...(page===1?rows:[]).filter(x=>x.id!==run.id)].slice(0,10));
+        } catch(e) {
+            if(!current()) return;
+            if (e && typeof e==='object' && 'status' in e && [400,401,402,403,404,410,413,422,429].includes(Number(e.status))) setRetry(undefined);
+            if (e && typeof e==='object' && 'code' in e && e.code==='VISITOR_SESSION_FULL') setReachedLimit(true);
+            else setError(failure(e));
+        } finally { if(current()) setBusy(false); }
+    }
+
+    function updateFile(row:VisitorFile) {
+        if(current()) setFiles(list=>list.map(item=>item.key===row.key ? row : item));
+    }
+    async function upload(rows:VisitorFile[], replace?:string) {
+        if (!rows.length || !verified || locked || running || full || needsRestart) return;
+        if (!replace && rows.length+files.length>5) {
+            setFileHint('这次没有添加文件。每条消息最多 5 个附件，请减少数量后再选。');
+            return;
+        }
+        setUploading(true); setFileHint('');
+        setFiles(list=>replace ? list.map(item=>item.key===replace ? rows[0] : item) : [...list,...rows]);
+        try {
+            for (const row of rows) {
+                if (!current()) return;
+                if (row.action==='replace') continue;
+                updateFile({...row,state:row.action==='check'?'processing':'uploading'});
+                updateFile(await transferVisitorFile(row,request));
+            }
+        } finally { if(current()) setUploading(false); }
+    }
+    useEffect(() => {
+        const pending = files.filter(f=>f.state==='processing');
+        if (!pending.length || uploading || needsRestart) return;
+        let cancelled = false;
+        const timer = setTimeout(()=>void Promise.all(pending.map(f=>checkVisitorFile(f,request))).then(results=>{
+            if (!cancelled && current()) setFiles(list=>list.map(f=>results.find(r=>r.key===f.key) || f));
+        }),2000);
+        return () => { cancelled = true; clearTimeout(timer); };
+    },[files,uploading,token,needsRestart]);
+
+    useEffect(()=>{
+        if (!refreshed) return;
+        const frame = requestAnimationFrame(()=>accountNotice.current?.scrollIntoView({block:'nearest'}));
+        return ()=>cancelAnimationFrame(frame);
+    },[refreshKey,refreshed]);
+    function returnToMessage() {
+        setRefreshed(false);
+        requestAnimationFrame(()=>{
+            if(!current()) return;
+            const target = document.getElementById('avatar-question');
+            target?.focus({preventScroll:true});
+            target?.scrollIntoView({block:'center'});
+        });
+    }
+
+    async function saveConversation() {
+        if (locked || running || !full) return;
+        setSaving(true); setError(''); setSaved(false);
+        try {
+            const content = await visitorTranscript(request,meta?.name || '分身',text,files);
+            if (!current()) return;
+            const url = URL.createObjectURL(new Blob(['\ufeff',content],{type:'text/plain;charset=utf-8'}));
+            const link = document.createElement('a');
+            link.href=url;
+            link.download='ONE-对话记录-'+new Date().toISOString().slice(0,10)+'.txt';
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(()=>URL.revokeObjectURL(url),30000);
+            setSaved(true);
+        } catch(e) { if(current()) setError(failure(e)); }
+        finally { if(current()) setSaving(false); }
+    }
+
     return <main className="public-sharing-page"><AvatarPublicIdentity name={meta?.name || '正在打开…'} description={meta?.description || ''} authorName={meta?.authorName} mode={meta?.service?.mode}/>
     <p className="sharing-privacy">你正在与 AI 分身交流。问题与附件不会自动发给作者；只有你确认发送的联系表单会交给作者。{meta?.visitorPercent ? `实际使用按 ONE 基础费用的 ${meta.visitorPercent}% 从你的电力扣除；指定赠送额度优先由作者承担。` : '实际使用费用由作者承担。'}</p>
-    <VisitorAccountPanel required={!!meta?.requireLogin} onChanged={() => { setToken(''); tokenRef.current = ''; setItems([]); setText(''); setFiles([]); setRetry(undefined);  setError(''); setNeedsRestart(false); try {
-        sessionStorage.removeItem(`one-guest:${slug}`);
-    }
-    catch { } }}/>
-    {meta ? <AvatarGuestService key={`${slug}:${token}:${meta.version}`} request={request} token={token} version={meta.version} authorName={meta.authorName} refreshKey={items.filter(r=>r.status!=='running').map(r=>`${r.id}:${r.chargedMicros??0}`).join('|')} onRedeemed={() => void load().catch(e => setError(failure(e)))}/> : null}
-    {!items.length && meta ? <section className="avatar-welcome"><p>{meta.service?.welcome || '你好，可以先说说你现在想解决的一件事。'}</p>{meta.service?.starterQuestions?.length ? <div className="avatar-starter-questions" aria-label="从这些问题开始">{meta.service.starterQuestions.map((q, i) => <button type="button" key={i} disabled={busy || running || needsRestart} onClick={() => void chooseStarter(q)}>{q}<span aria-hidden="true">↗</span></button>)}</div> : null}</section> : null}
-    {!token ? <button className="primary" disabled={!meta || busy} onClick={() => void start()}>{busy ? '正在连接…' : '开始聊聊'}</button> : <>
+    <VisitorAccountPanel required={!!meta?.requireLogin} onRefreshed={()=>{
+        if(current()) { refreshBenefits(); setRefreshed(true); }
+    }} onChanged={() => {
+        endVisit();
+        setToken(''); tokenRef.current = ''; setItems([]); setText(''); setFiles([]); setRetry(undefined);
+    }}/>
+    {refreshed && <div ref={accountNotice} className="visitor-refreshed">
+        <span role="status">账号额度已刷新。{token && verified && !full && !needsRestart && (text.trim() || files.length) ? '未发送的内容还在。' : ''}</span>
+        {token && verified && !full && !needsRestart && !retry && <button type="button" onClick={returnToMessage}>
+          {text.trim()||files.length?'回到草稿':'回到对话'}
+        </button>}
+    </div>}
+    {meta ? <AvatarGuestService key={`${slug}:${token}:${meta.version}`} request={request} token={token} version={meta.version} authorName={meta.authorName} refreshKey={visit+'|'+refreshKey+'|'+items.filter(r=>r.status!=='running').map(r=>`${r.id}:${r.chargedMicros??0}`).join('|')} onRedeemed={() => void load().catch(e => { if(current()) setError(failure(e)); })}/> : null}
+    {!items.length && meta && !needsRestart && !capacityFull && (!token || verified) ? <section className="avatar-welcome"><p>{meta.service?.welcome || '你好，可以先说说你现在想解决的一件事。'}</p>{meta.service?.starterQuestions?.length ? <div className="avatar-starter-questions" aria-label="从这些问题开始">{meta.service.starterQuestions.map((q, i) => <button type="button" key={i} disabled={locked || running || !!text} onClick={() => void chooseStarter(q)}>{q}<span aria-hidden="true">↗</span></button>)}</div> : null}</section> : null}
+    {capacityFull && !full ? <p className="visitor-capacity" role="status">这个分身已用完会话名额。请联系发布者获取新的分身链接。{token && !needsRestart?'当前记录仍可查看。':''}</p> : null}
+    {!token ? !capacityFull && <button className="primary" disabled={!meta || busy} onClick={() => void start()}>{busy ? '正在连接…' : '开始聊聊'}</button> : <>
+      {full && items.length>1 ? <a className="visitor-full-link" href="#visitor-full">本段会话已达到 {limit} 条提问上限，查看保存方式 ↓</a> : null}
       <div className="public-answers" aria-live="polite">{items.slice().reverse().map(r => <article key={r.id}><p className="public-question">{r.content}</p>{r.status === 'running' ? <p className="avatar-run-progress" role="status"><span aria-hidden="true"/>{avatarRunProgress(r.stage)}</p> : null}<div className="markdown-body"><MessageMarkdown allowImages={false}>{r.response || r.error || (r.status === 'running' ? '' : '这次还没做完，可以补充要求后继续。')}</MessageMarkdown></div>{r.artifacts?.length ? <AvatarArtifacts artifacts={r.artifacts} runId={r.id} base={base} token={token}/> : null}{r.status !== 'running' ? <small>{r.chargedMicros ? `本次消耗 ${power(r.chargedMicros)} 电力` : '本次没有从你的钱包扣除已结算费用'}</small> : null}{r.warning ? <p role="status">{r.warning}</p> : null}{r.finishReason === "length" ? <p>回答还没展开完，可以发送“继续”接着聊。</p> : null}</article>)}</div>
       {total > 10 && !running ? <Pagination page={page} total={total} onChange={setPage}/> : null}
-      <form className="public-composer" onSubmit={send}><label className="avatar-composer-label" htmlFor="avatar-question">{running ? '可以先想想下一问，当前问题还在处理' : '说说你想解决的事'}</label><textarea id="avatar-question" aria-label="问题" rows={3} maxLength={6000} value={text} onChange={e => setText(e.target.value)} disabled={!!retry || needsRestart} placeholder="从你的实际情况说起…"/>
-        {files.map(f => <div className="sharing-file" key={f.id}><span>{f.originalName} · {f.status === "ready" ? "已就绪" : f.status === "failed" ? f.parseError || "未完成" : "处理中…"}</span><button type="button" disabled={uploading || busy || !!retry} onClick={() => setFiles(current => current.filter(x => x.id !== f.id))}>移除</button></div>)}
-        <footer>{meta?.attachments ? <label className="sharing-upload">添加附件<input type="file" multiple accept=".pdf,.docx,.pptx,.xlsx,.xls,.csv,.txt,.md,.json,.png,.jpg,.jpeg,.webp,.gif" disabled={busy || uploading || running || !!retry || needsRestart} onChange={e => { void upload(e.target.files); e.target.value = ""; }}/></label> : null}<button className="primary" disabled={busy || uploading || running || needsRestart || files.some(f => f.status !== "ready") || (!text.trim() && !retry)}>{busy ? '正在提交…' : retry ? '找回这次提交' : '发送'}</button></footer>
+      {full ? <section className="visitor-full" id="visitor-full" aria-labelledby="visitor-full-title">
+        <h2 id="visitor-full-title" role="status">本段会话已达到 {limit} 条提问上限</h2>
+        <p>{capacityFull?'分身会话名额已用完。请联系发布者获取新的分身链接。':'可以继续查看记录。想再提问，请先保存需要的内容，再开启新会话。'}</p>
+        <p>文字记录包含所有问答{text.trim()?'和未发送的草稿':''}。成果文件请在对应回答下单独保存。</p>
+        {text.trim() || files.length ? <div className="visitor-draft">
+            <strong>这条消息还没发送</strong>
+            {text.trim() ? <p>{text}</p> : null}
+            {files.length ? <p>新会话里请重新添加 {files.map(f=>f.file.name).join('、')}。</p> : null}
+        </div> : null}
+        <div className="visitor-session-actions">
+            <button type="button" className="primary" disabled={locked || running} onClick={()=>void saveConversation()}>{saving?'正在整理记录…':'保存文字记录'}</button>
+            {!capacityFull && <button type="button" disabled={locked || running} onClick={()=>setRestart(true)}>开启新会话</button>}
+        </div>
+        {running ? <p role="status">最后一问还在处理中。回答结束后就可以保存记录和开启新会话。</p> : null}
+        {saved ? <p role="status">已发起下载，请在浏览器下载列表中确认已保存。</p> : null}
+      </section> : !needsRestart && <form className="public-composer" onSubmit={send}>
+        <label className="avatar-composer-label" htmlFor="avatar-question">
+          {running ? '可以先想想下一问，当前问题还在处理' : '说说你想解决的事'}
+          {verified && limit-total<=5 && limit>total ? <span className="visitor-remaining">本段会话还可提问 {limit-total} 次</span> : null}
+        </label>
+        <textarea id="avatar-question" aria-label="问题" rows={3} maxLength={6000} value={text} onChange={e=>setText(e.target.value)} disabled={!!retry || !verified} placeholder={verified?'从你的实际情况说起…':error?'请在下方重新核对会话':'正在核对会话…'}/>
+        {files.length>0 && <div className="visitor-file-list" aria-label="本次附件">
+          {files.map(row=>{
+            const {key,file,state,reason,action} = row;
+            const disabled = locked || running;
+            return <div className="sharing-file visitor-file" key={key} data-state={state}>
+              <div>
+                <strong>{file.name}</strong>
+                <span>{state==='ready'?'已就绪':state==='failed'?reason:state==='waiting'?'等待上传…':state==='uploading'?'正在上传…':'正在读取…'}</span>
+              </div>
+              {state==='failed' && (action==='replace' ?
+                <label className="visitor-choose" aria-disabled={disabled}>
+                  重新选择<input type="file" aria-label={'重新选择 '+file.name} accept={visitorAccept} disabled={disabled} onChange={e=>{
+                      const replacement = e.currentTarget.files?.[0];
+                      if(replacement) void upload([visitorFile(replacement)],key);
+                      e.currentTarget.value='';
+                  }}/>
+                </label> :
+                <button type="button" disabled={disabled} aria-label={(action==='check'?'重新检查 ':'重试 ')+file.name} onClick={()=>void upload([row],key)}>
+                  {action==='check'?'重新检查':'重试'}
+                </button>
+              )}
+              <button type="button" disabled={locked} aria-label={'移除 '+file.name} onClick={()=>{
+                setFiles(list=>list.filter(item=>item.key!==key)); setFileHint('');
+              }}>移除</button>
+            </div>;
+          })}
+          <p className="visitor-file-summary" role="status">
+            {files.filter(f=>f.state==='ready').length} / {files.length} 个附件已就绪
+            {files.some(f=>f.state==='failed') ? '。请先处理或移除未完成的附件，再发送。' : ''}
+          </p>
+        </div>}
+        {fileHint ? <p className="visitor-file-summary" role="alert">{fileHint}</p> : null}
+        <footer>
+          {meta?.attachments ? <label className="sharing-upload visitor-choose" aria-disabled={locked || running || !verified || files.length>=5}>
+            添加附件<input type="file" multiple accept={visitorAccept} disabled={locked || running || !verified || files.length>=5} onChange={e=>{
+              void upload(Array.from(e.currentTarget.files || [],visitorFile));
+              e.currentTarget.value='';
+            }}/>
+          </label> : null}
+          <button className="primary" disabled={busy || uploading || running || !meta || !verified || !readyIds || (!text.trim() && !retry)}>
+            {busy?'正在提交…':retry?'找回这次提交':'发送'}
+          </button>
+        </footer>
         {retry && !busy ? <p className="hint" role="status">提交结果尚未确认，先找回这次请求，不会再做一份。</p> : null}
-        {meta?.attachments ? <small>最多 5 个附件，单文件 200 MB；图片 20 MB。只用于本会话问答。</small> : null}
-      </form></>}
-    {error ? <div className="avatar-public-error" role="alert"><p>{error}</p>{token ? <div>{!needsRestart ? <button type="button" disabled={busy || uploading} onClick={() => void load().then(() => setError('')).catch(e => setError(failure(e)))}>查看最新进展</button> : null}<button type="button" disabled={busy || uploading || running || !!retry} onClick={() => setRestart(true)}>开启新会话</button></div> : null}</div> : null}
-    {restart ? <SettingsDialog title="开启一段新会话？" onClose={() => { if (!busy)
-        setRestart(false); }}><p>新会话不会带入当前问题和附件。当前记录不会删除，但请先保存需要的成果。</p><footer className="avatar-dialog-actions"><button type="button" data-dialog-focus disabled={busy} onClick={() => setRestart(false)}>留在这里</button><button type="button" disabled={busy} onClick={() => void start()}>开启新会话</button></footer></SettingsDialog> : null}
+        {meta?.attachments ? <small>最多 5 个附件，单文件 200 MB，图片 20 MB。仅本会话可用。</small> : null}
+      </form>}</>}
+    {error ? <div className="avatar-public-error" role="alert">
+        <p>{error}</p>
+        {token ? <div>
+            {!needsRestart ? <button type="button" disabled={busy || uploading || saving} onClick={()=>void load().then(()=>{ if(current()) setError(''); }).catch(e=>{ if(current()) setError(failure(e)); })}>查看最新进展</button> : null}
+            {!full && !capacityFull && <button type="button" disabled={locked || running} onClick={()=>setRestart(true)}>开启新会话</button>}
+        </div> : null}
+    </div> : null}
+    {restart ? <SettingsDialog title="开启一段新会话？" className="visitor-restart" onClose={()=>{ if (!busy) { setRestart(false); setCarryText(false); } }}>
+        <p>开启后，当前记录将从本页移开。请先保存需要的对话和成果文件。</p>
+        {files.length>0 ? <p>已选的 {files.length} 个附件不会带入新会话，请重新添加。</p> : null}
+        {text.trim() && !needsRestart ? <label>
+          <input type="checkbox" checked={carryText} disabled={busy} onChange={e=>setCarryText(e.target.checked)}/>
+          把未发送的文字带到新会话，先不发出
+        </label> : null}
+        <footer className="avatar-dialog-actions">
+          <button type="button" data-dialog-focus disabled={busy} onClick={()=>{setRestart(false);setCarryText(false);}}>留在这里</button>
+          <button type="button" className="primary" disabled={busy} onClick={()=>void start()}>{busy?'正在开启…':'开启新会话'}</button>
+        </footer>
+    </SettingsDialog> : null}
   </main>;
 }

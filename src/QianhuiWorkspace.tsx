@@ -74,7 +74,7 @@ export function QianhuiWorkspace({api, isAdmin, active = true}: {api: WorkspaceA
   const draft = drafts[kind];
   const blocked = generation.busy || !!generation.pending;
   const canGenerate = !!source?.ready && !blocked && (kind === 'topics' || !!draft.topic.trim());
-  const storedTopics = works.filter(item => item.kind === 'topics' && item.topics?.length);
+  const storedTopics = works.filter(item => item.kind === 'topics' && (item.topics ?? item.originalTopics)?.length);
 
   function generate() {
     if (!canGenerate) return;
@@ -133,7 +133,7 @@ export function QianhuiWorkspace({api, isAdmin, active = true}: {api: WorkspaceA
         </div>
         {chooseTopic && <div className="qh-topic-picker">
           {loading ? <p role="status">正在读取选题…</p> : worksError ? <p role="alert">{worksError} <button type="button" className="qh-link" onClick={() => setWorksVersion(v=>v+1)}>重试</button></p> :
-            storedTopics.length ? storedTopics.map(item => <div key={item.id}><strong>{item.title}</strong>{item.topics!.map((topic, index) => <button type="button" key={index} onClick={() => useTopic(kind, [topic.title,topic.angle,topic.hook].filter(Boolean).join('\n').slice(0,2000))}>{topic.title}<ArrowRight size={14}/></button>)}</div>) :
+            storedTopics.length ? storedTopics.map(item => <div key={item.id}><strong>{item.title}{item.originalTopics ? ' · 原版选题卡' : ''}</strong>{(item.topics ?? item.originalTopics)!.map((topic, index) => <button type="button" key={index} onClick={() => useTopic(kind, [topic.title,topic.angle,topic.hook].filter(Boolean).join('\n').slice(0,2000))}>{topic.title}<ArrowRight size={14}/></button>)}</div>) :
             <p>还没有选题。<button type="button" className="qh-link" onClick={() => selectKind('topics')}>去找选题</button></p>}
         </div>}
         <textarea id="qh-topic" ref={field} rows={4} placeholder={placeholder} value={draft.topic} maxLength={2000} onChange={event=>updateDraft({topic: event.target.value})}/>
@@ -150,7 +150,7 @@ export function QianhuiWorkspace({api, isAdmin, active = true}: {api: WorkspaceA
     {page === 'works' && <section><div className="qh-row qh-top"><h2>我的作品</h2><button type="button" className="qh-button" disabled={loading} onClick={() => setWorksVersion(v=>v+1)}><RefreshCw size={15}/>刷新</button></div>
       {loading ? <p className="qh-muted" role="status">正在读取作品…</p> : worksError ? <p className="qh-error" role="alert">{worksError}</p> : !works.length ?
         <div className="qh-empty"><Files size={26} strokeWidth={1.5}/><h3>还没有作品</h3><button type="button" className="qh-button" onClick={()=>navigate('compose')}>开始创作</button></div> :
-        <div className="qh-works">{works.map(item => <button type="button" className="qh-work-row" key={item.id} onClick={() => showWork(item)}><div><span>{formats[item.kind].label}</span><strong>{item.title}</strong></div><time dateTime={item.updatedAt}>{new Date(item.updatedAt).toLocaleDateString('zh-CN',{month:'short',day:'numeric'})}</time><ArrowRight size={16}/></button>)}</div>}
+        <div className="qh-works">{works.map(item => <button type="button" className="qh-work-row" key={item.id} onClick={() => showWork(item)}><div><span>{formats[item.kind].label}{item.originalTopics ? ' · 已保留原版选题卡' : ''}</span><strong>{item.title}</strong></div><time dateTime={item.updatedAt}>{new Date(item.updatedAt).toLocaleDateString('zh-CN',{month:'short',day:'numeric'})}</time><ArrowRight size={16}/></button>)}</div>}
     </section>}
     {page === 'work' && work && <QianhuiWorkPage key={work.id} api={api} work={work} blocked={blocked} onEditing={setEdited} onBack={() => navigate('works')} onUseTopic={useTopic} onGenerate={input => void generation.run(input)} onSave={showWork} onDelete={() => { setWork(null);setPage('works');setNotice('作品已删除'); }}/>}
     {sourceOpen && active && <QianhuiSourceDialog api={api} source={source} isAdmin={isAdmin} onSource={result=>{setSource(result);setSourceError('');}} onClose={()=>{setSourceOpen(false);setSourceVersion(v=>v+1);}}/>}

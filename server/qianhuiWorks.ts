@@ -8,7 +8,7 @@ import { runBilledModel } from './modelBilling.js';
 import { OneKeyPresenceError } from './oneKeyPresence.js';
 import { PowerAvailabilityError } from './powerBilling.js';
 import { assertQianhuiAccess, QianhuiSourceError, type QianhuiSourceService } from './qianhuiSource.js';
-import { contentMessages, draftFromUserFacts, extractDraft, kindLabels, needsEvidence, parseInput, QianhuiError, textField, type QianhuiWork } from './qianhuiContent.js';
+import { contentMessages, draftFromUserFacts, extractDraft, kindLabels, needsEvidence, parseInput, QianhuiError, textField, topicBody, type QianhuiWork } from './qianhuiContent.js';
 
 type Status = 'running'|'completed'|'failed'|'uncertain'|'deleted';
 export type QianhuiEntry = {
@@ -60,7 +60,21 @@ export class QianhuiWorks {
       const {work}=requireWork(db,actor,id);
       if (body.expectedUpdatedAt!==work.updatedAt) throw new QianhuiError('作品已更新，请重新打开后修改',409);
       if (title!==undefined) work.title=title;
-      if (content!==undefined && content!==work.content) {work.content=content; delete work.topics;}
+      if (content!==undefined && content!==work.content) {
+        // A free-form revision cannot update individual cards. Keep the original
+        // server-generated set with the work, never trust cards from an edit.
+        const cards=work.topics ?? work.originalTopics;
+        if (work.kind==='topics' && cards?.length) {
+          if (content===topicBody(cards)) {
+            work.topics=cards;
+            delete work.originalTopics;
+          } else {
+            work.originalTopics=cards;
+            delete work.topics;
+          }
+        }
+        work.content=content;
+      }
       work.updatedAt=new Date(Math.max(Date.now(),Date.parse(work.updatedAt)+1)).toISOString();
       return structuredClone(work);
     });

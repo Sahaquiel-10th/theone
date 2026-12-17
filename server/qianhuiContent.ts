@@ -3,7 +3,7 @@ export type QianhuiKind = typeof qianhuiKinds[number];
 export type TopicCard = { title: string; angle: string; hook: string };
 export type QianhuiWork = {
   id: string; kind: QianhuiKind; topic: string; title: string; content: string;
-  createdAt: string; updatedAt: string; sourceTitles: string[]; sourceNotice?: string; topics?: TopicCard[]; style?:string; length?:string; count?:number;
+  createdAt: string; updatedAt: string; sourceTitles: string[]; sourceNotice?: string; topics?: TopicCard[]; originalTopics?: TopicCard[]; style?:string; length?:string; count?:number;
 };
 
 export class QianhuiError extends Error {
@@ -80,6 +80,10 @@ export function contentMessages(input: QianhuiInput, sources: {title:string; con
   })}];
 }
 
+export function topicBody(topics: TopicCard[]) {
+  return topics.map((card,index)=>[(index+1)+'．'+card.title,card.angle,card.hook].join('\n')).join('\n\n');
+}
+
 export function extractDraft(content: string, input: QianhuiInput): Pick<QianhuiWork,'title'|'content'|'topics'> {
   const clean = content.trim();
   if (!clean || clean.length > 20000) throw new QianhuiError('模型未返回可保存的完整稿件', 502);
@@ -96,7 +100,7 @@ export function extractDraft(content: string, input: QianhuiInput): Pick<Qianhui
     return {title:card.title.trim(),angle:card.angle.trim(),hook:card.hook.trim()};
   });
   if (new Set(topics.map(item=>item.title)).size!==topics.length) throw new QianhuiError('本次选题卡片出现重复标题',502);
-  return { title:input.topic.slice(0,80)||'今日选题', topics, content:topics.map((card,index)=>[(index+1)+'．'+card.title,card.angle,card.hook].join('\n')).join('\n\n') };
+  return { title:input.topic.slice(0,80)||'今日选题', topics, content:topicBody(topics) };
 }
 
 export function draftFromUserFacts(raw: string, input: QianhuiInput): string {

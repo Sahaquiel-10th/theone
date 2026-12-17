@@ -5,7 +5,15 @@ import { catalog, products, grantMembership } from "./memberships.js";
 import { creditPower } from "./powerBilling.js";
 import { uid } from "./security.js";
 
-export function preparePayment(db: Database, scope: { workspaceId: string; userId: string }, operationId: string, intent: number | { amountFen: number } | { productId: string }, config: { appId: string; mchId: string }) {
+export class PendingOrderLimit extends Error {}
+export class ResumeOnly extends Error {}
+export class OfferChanged extends Error {}
+
+export function paymentWindowOpen(order: RechargeOrder) {
+  return order.status === "pending" && order.payment?.channel === "wechat" && Date.parse(order.payment.expiresAt) > Date.now();
+}
+
+export function preparePayment(db: Database, scope: { workspaceId: string; userId: string }, operationId: string, intent: number | { amountFen: number } | { productId: string; version?: number }, config: { appId: string; mchId: string }) {
   if (!/^[a-zA-Z0-9-]{16,80}$/.test(operationId)) throw new Error("订单编号无效");
   const productId=typeof intent==='object'&&intent!==null&&'productId' in intent?intent.productId:undefined;
   const custom = typeof intent === "object" && intent !== null;
@@ -18,15 +26,17 @@ export function preparePayment(db: Database, scope: { workspaceId: string; userI
   // WeChat merchant order numbers share a namespace across our applications.
   // Keep old ONE retries valid, but issue all new orders in ONE's own namespace.
   const id = `ONE${digest.slice(0, 29)}`;
-  const existing = db.rechargeOrders.find(o => (o.id === id || o.id === digest.slice(0, 32))
+  const existing = db.rechargeOrders.find(o => (o.id === id || o.id === digest.slice(0, 32) || o.payment?.resumeDigests?.includes(digest))
     && o.workspaceId === scope.workspaceId && o.userId === scope.userId);
   if (existing) {
+    if (custom && 'productId' in intent && intent.version !== undefined && intent.version !== existing.product?.version) throw new OfferChanged();
     if (productId ? existing.product?.id !== productId : existing.product ? true : custom ? existing.payment?.amountMode !== "cny" || existing.payment.amountFen !== fen : existing.payment?.amountMode === "cny" || existing.requestedMicros !== power * 1e6) throw new Error("订单重试金额不一致");
     return { order: structuredClone(existing), created: false };
   }
   if(db.settings.membershipOnlyRollout&&!productId)throw new Error("旧充值方式已停用，请选择会员套餐");
   const product=productId?products(catalog(db)).find(p=>p.id===productId):undefined;
   if(productId && (!catalog(db).enabled||!product))throw new Error('会员套餐未开放');
+  if (product && custom && 'productId' in intent && intent.version !== undefined && intent.version !== product.version) throw new OfferChanged();
   const requestedFen = product ? product.amountFen : fen;
   if (custom ? !Number.isSafeInteger(requestedFen) || requestedFen < 1 || requestedFen > 1000000 : !Number.isInteger(power) || power < 1 || power > 10000) throw new Error("请输入 ¥0.01 至 ¥10000，或选择 1 至 10000 整数电力");
   const rate = catalog(db).enabled ? 7 : db.settings.rechargeCnyPerPower, amountFen = custom ? requestedFen : Math.round(power * rate * 100);
@@ -34,7 +44,25 @@ export function preparePayment(db: Database, scope: { workspaceId: string; userI
   // Round down to the ledger's micro-power precision; never credit more than purchased.
   const requestedMicros = product ? 0 : custom ? Math.floor(amountFen * 10000 / rate) : power * 1e6;
   if (!Number.isSafeInteger(requestedMicros) || (!product && requestedMicros < 1)) throw new Error("充值金额过小或汇率无效");
-  if (db.rechargeOrders.filter(o => o.workspaceId === scope.workspaceId && o.userId === scope.userId && o.status === "pending" && o.payment && Date.parse(o.payment.expiresAt) > Date.now()).length >= 3) throw new Error("请先完成已有订单");
+  // A new tab or a reopened checkout has a new operation id. Match the actual
+  // offer inside the same serialized mutation, even while the first QR is being created.
+  const pending = db.rechargeOrders.filter(o => o.workspaceId === scope.workspaceId && o.userId === scope.userId && paymentWindowOpen(o));
+  const sameOffer = pending.filter(o => o.payment!.appId === config.appId && o.payment!.mchId === config.mchId
+    && o.payment!.amountFen === amountFen && o.payment!.amountMode === (custom ? 'cny' : 'power')
+    && o.requestedMicros === requestedMicros && o.cnyPerPowerSnapshot === rate
+    && o.amountCny === amountFen/100 && o.product?.id === product?.id && o.product?.kind === product?.kind && o.product?.tier === product?.tier
+    && o.product?.amountFen === product?.amountFen && o.product?.version === product?.version
+    && o.product?.months === product?.months && o.product?.monthlyMicros === product?.monthlyMicros);
+  const resume = sameOffer.find(o => o.payment?.codeUrl) ?? sameOffer[0];
+  if (resume) {
+    // Remember accepted aliases after settlement, too. Never evict an earlier
+    // receipt to make room. Ordinary “continue” requests use the order id.
+    const aliases = resume.payment!.resumeDigests ??= [];
+    if (aliases.length >= 16) throw new ResumeOnly();
+    aliases.push(digest);
+    return {order: structuredClone(resume), created:false};
+  }
+  if (pending.length >= 3) throw new PendingOrderLimit("请先完成已有订单");
   const order: RechargeOrder = { product:product?structuredClone(product):undefined, id, ...scope, requestedMicros, amountCny: amountFen / 100, cnyPerPowerSnapshot: rate, status: "pending", createdAt: new Date().toISOString(),
     payment: { channel: "wechat", amountMode: custom ? "cny" : "power", appId: config.appId, mchId: config.mchId, amountFen, expiresAt: new Date(Date.now() + 15 * 60000).toISOString(), state: "creating" } };
   db.rechargeOrders.push(order); return { order: structuredClone(order), created: true };
@@ -60,6 +88,16 @@ export function settlePayment(db: Database, remote: any) {
 }
 
 export function publicPayment(order: RechargeOrder) {
-  return { id: order.id, product:order.product?{id:order.product.id,label:order.product.label,kind:order.product.kind,tier:order.product.tier,months:order.product.months}:undefined, membershipActivatedAt:order.membershipActivatedAt, fulfilled:!!order.fulfilledDeviceId, requestedMicros: order.requestedMicros, amountCny: order.amountCny, status: order.status,
+  // This is a view of the payment window. A late, verified receipt can still settle.
+  const checkout = order.status === "pending" && order.payment ?
+    !paymentWindowOpen(order) ? "expired" : order.payment.codeUrl?.startsWith("weixin://wxpay/") ? "ready" : "unconfirmed"
+    : undefined;
+  return { id: order.id, checkout, product:order.product?{id:order.product.id,label:order.product.label,kind:order.product.kind,tier:order.product.tier,months:order.product.months}:undefined, membershipActivatedAt:order.membershipActivatedAt, fulfilled:!!order.fulfilledDeviceId, requestedMicros: order.requestedMicros, amountCny: order.amountCny, status: order.status,
     cnyPerPowerSnapshot: order.cnyPerPowerSnapshot, createdAt: order.createdAt, paidAt: order.paidAt, expiresAt: order.payment?.expiresAt };
+}
+
+// Keep the admin check/approve distinction without exposing an order's private payment record.
+export function adminPendingPayment(order:RechargeOrder){
+  return {...publicPayment(order),workspaceId:order.workspaceId,userId:order.userId,
+    payment:order.payment?{channel:order.payment.channel,expiresAt:order.payment.expiresAt}:undefined};
 }

@@ -1,3 +1,4 @@
+import {DraftFiles, DraftFilesButton} from './DraftFiles';
 import {confirmAction} from './ConfirmAction';
 import {coordinatorInputFeedback,coordinatorInputHint} from './coordinatorInput';
 import {OneEye,type OneEyeMood} from './OneEye';
@@ -500,7 +501,7 @@ function AttachmentList({ attachments, removable, onRemove, onRetry }: {
           </span>
           {removable && attachment.status === "failed" && onRetry ? <button className="attachment-retry" type="button" title="重试解析" onClick={() => onRetry(attachment)}>重试</button> : null}
           {removable && attachment.status !== "uploading" ? (
-            <button type="button" title="移除附件" onClick={() => onRemove?.(attachment)}><X size={13} /></button>
+            <button type="button" title="移出草稿，保留文件" aria-label={`移出草稿 ${attachment.originalName}`} onClick={() => onRemove?.(attachment)}><X size={13} /></button>
           ) : null}
         </div>
       ))}
@@ -855,6 +856,9 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
     webSearch: { enabled: false }
   });
   const [pendingAttachments, setPendingAttachments] = useState<AttachmentSummary[]>([]);
+  const [draftFilesOpen,setDraftFilesOpen]=useState(false);
+  const [blockedUpload,setBlockedUpload]=useState<{files:File[];available?:number}>();
+  const [removedFromDraft,setRemovedFromDraft]=useState(false);
   const [uploadingAttachments, setUploadingAttachments] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [shelvedReminder,setShelvedReminder]=useState('');
@@ -1908,9 +1912,23 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
     });
   }
 
+  // Browser File handles stay in this composer only. A retry uses the unstarted
+  // suffix of a rejected batch, never the files that were accepted earlier.
+  const retryScope=[composeKeyRef.current,restoreContext.topicId,restoreContext.boundTask,activeAgent?.id,composeMode].join(':');
+  const retryScopeRef=useRef(retryScope);
+  retryScopeRef.current=retryScope;
+  useEffect(()=>{setBlockedUpload(undefined);setRemovedFromDraft(false);setDraftFilesOpen(false);},[retryScope]);
+  const canResumeUpload=blockedUpload?.available!==undefined&&blockedUpload.files.reduce((n,file)=>n+file.size,0)<=blockedUpload.available;
+  function resumeUpload(){
+    if(!blockedUpload||!canResumeUpload||uploadingAttachments)return;
+    setDraftFilesOpen(false);
+    void uploadAttachments(blockedUpload.files);
+  }
+
   async function uploadAttachments(files: FileList | File[] | null) {
     if (!files?.length || uploadingAttachments) return;
     const uploadDraftKey = composeKeyRef.current;
+    setRemovedFromDraft(false);
     const remaining = capabilities.attachments.maxFiles - pendingAttachments.length;
     if (remaining <= 0) {
       setError(`每次最多上传 ${capabilities.attachments.maxFiles} 个附件`);
@@ -1942,7 +1960,9 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
       draftsRef.current[key] = { ...draft, attachments };
       if (isCurrent) { currentDraftRef.current = { ...draft, attachments }; setPendingAttachments(attachments); }
     };
+    setBlockedUpload(undefined);
     setUploadingAttachments(true);
+    let completedFiles=0;
     setError("");
     try {
       for (const file of selected) {
@@ -1969,22 +1989,49 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
           }
           await api(`/api/attachments/${item.id}/complete`, { method: "POST" });
           updateDraft({ ...item, status: "queued" });
+          completedFiles++;
         } catch (error) {
           updateDraft(item, true);
-          await api(`/api/attachments/${item.id}`, { method: "DELETE" }).catch(() => undefined);
+          await api(`/api/attachments/${item.id}?mode=incomplete`, { method: "DELETE" }).catch(() => undefined);
           throw error;
         }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "附件上传失败");
+      if(err instanceof ApiError && err.code==='ATTACHMENT_SPACE_FULL'&&retryScope===retryScopeRef.current){
+        setBlockedUpload({files:selected.slice(completedFiles)});
+      }else setError(err instanceof Error ? err.message : "附件上传失败");
     } finally {
       setUploadingAttachments(false);
     }
   }
 
-  async function removePendingAttachment(attachment: AttachmentSummary) {
-    setPendingAttachments((items) => items.filter((item) => item.id !== attachment.id));
-    await api(`/api/attachments/${encodeURIComponent(attachment.id)}`, { method: "DELETE" }).catch(() => undefined);
+  function removePendingAttachment(attachment: AttachmentSummary) {
+    setRemovedFromDraft(true);
+    setPendingAttachments(items => items.filter(item => item.id !== attachment.id));
+  }
+
+  function draftContaining(id:string) {
+    if(currentDraftRef.current.attachments.some(item=>item.id===id))return 'here' as const;
+    const key=resolvedDraftKey(composeKeyRef.current);
+    if(Object.entries(draftsRef.current).some(([other,value])=>resolvedDraftKey(other)!==key&&value.attachments.some(item=>item.id===id)))return 'other' as const;
+  }
+
+  function closeDraftFiles(){
+    setDraftFilesOpen(false);
+    requestAnimationFrame(()=>document.getElementById('one-studio-input')?.focus());
+  }
+
+  function addDraftFile(file: AttachmentSummary){
+    if(!canAttach||composeMode!=='chat'||!capabilities.attachments.enabled)return '这个对话暂时不能添加文件。请回到主对话后再试。';
+    if(uploadingAttachments||coordinator.state.pending)return '请等本次上传或发送完成，再放入草稿。';
+    if(draftContaining(file.id))return '文件已在草稿中，请回到对应的输入框查看。';
+    if(currentDraftRef.current.attachments.length>=capabilities.attachments.maxFiles)return '草稿已满，请先移出一个附件，再放入这份文件。';
+    if(currentModel?.kind==='image'&&!['image/png','image/jpeg','image/webp'].includes(file.mimeType))return '当前只能添加 PNG、JPG 或 WebP 图片。请切回文字对话后再试。';
+    if(activeAgent&&!activeAgent.allowImageInput&&file.kind==='image')return '这个分身无法读取图片，请回到主对话添加。';
+    setRemovedFromDraft(false);
+    setPendingAttachments(items=>[...items,file]);
+    setError('');
+    closeDraftFiles();
   }
 
   async function retryAttachment(attachment: AttachmentSummary) {
@@ -2191,6 +2238,11 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
 
   async function send(event: FormEvent) {
     event.preventDefault();
+    if(blockedUpload){
+      if(!await confirmAction({title:'还有文件没传上来',message:'本次不会发送尚未上传的 '+blockedUpload.files.length+' 份文件。也可以先回到草稿，腾出空间后继续上传。',confirmLabel:'不带这些文件发送',cancelLabel:'回到草稿'}))return;
+      setBlockedUpload(undefined);
+    }
+    setRemovedFromDraft(false);
     // A destination is a preference for an eventual result, not permission to
     // execute every follow-up question. Only the explicit execute button sets
     // localExecution (or an exact user-restored retry); the coordinator
@@ -2907,6 +2959,10 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
           </div> : null}
         </div>
 
+        {draftFilesOpen && <DraftFiles key={user.id+':'+restoreContext.workspaceId} request={api}
+          inDraft={draftContaining} onAdd={addDraftFile} onClose={closeDraftFiles}
+          onSpace={available=>setBlockedUpload(old=>old&&({...old,available}))}
+          retryUpload={canResumeUpload?resumeUpload:undefined}/>}
         <form className="composer studio-composer" hidden={curiousVisible&&curiousActive} data-feature-armed={preview.enabled&&featureForNext.length>0} onSubmit={send} onFocusCapture={()=>setComposerFocused(true)} onBlurCapture={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node|null))setComposerFocused(false);}} onKeyDown={event=>{if(event.key==='Escape'&&event.target!==featurePicker.input.current&&!featurePicker.isOpen&&!isComposing){setComposerSuggestionDismiss(value=>value+1);featurePicker.input.current?.focus({preventScroll:true});}}}>
           {coordinator.enabled&&shelvedReminder&&followUps.some(item=>item.id===shelvedReminder&&item.disposition==='shelved')?
             <div className="one-shelved-receipt" role="status">已收起提醒，原任务保留。<button type="button" onClick={openHistory}>查看任务记录</button></div>:null}
@@ -2930,6 +2986,15 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
               ) : null}
             </div>
           ) : null}
+          {blockedUpload?<div className="draft-files-followup" role="status">
+            <span>{canResumeUpload?'已有足够空间。':'附件空间不足。'}{blockedUpload.files.length===1?'「'+blockedUpload.files[0].name+'」':blockedUpload.files.length+' 份文件'}待上传</span>
+            <button type="button" onClick={canResumeUpload?resumeUpload:()=>setDraftFilesOpen(true)}>{canResumeUpload?'继续上传':'查看未发送文件'}</button>
+            <button type="button" aria-label="取消待上传文件" onClick={()=>setBlockedUpload(undefined)}><X size={14}/></button>
+          </div>:removedFromDraft?<div className="draft-files-followup" role="status">
+            <span>已移出草稿，文件仍保留。</span>
+            <button type="button" onClick={()=>setDraftFilesOpen(true)}>查看未发送文件</button>
+            <button type="button" aria-label="知道了" onClick={()=>setRemovedFromDraft(false)}><X size={14}/></button>
+          </div>:null}
           {pendingAttachments.length ? (
             <div className="composer-attachments">
               <AttachmentList attachments={pendingAttachments} removable onRemove={removePendingAttachment} onRetry={retryAttachment} />
@@ -2964,12 +3029,13 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
             <button id="one-studio-send" className="primary send" type="submit" aria-label={composeMode === "execution" ? "发送并继续执行" : "发送消息"} title={targetLoading ? (preview.enabled ? "ONE 正在回复，可以先编辑下一条" : "这件事正在回复，可以新开一件事") : "发送消息"} disabled={uploadingAttachments || pendingAttachments.some(a => a.status && a.status !== "ready") || (composeMode === "execution" ? !localDevice.canRequestExecution || preparingExecution || executionBusy || !content.trim() || pendingAttachments.length > 0 : !activeModelId || targetLoading || (!content.trim() && !pendingAttachments.length))}>
               {composeMode === "execution" ? <Zap size={18} /> : <ArrowUp size={19} />}
             </button>
-            {composeMode==='chat' && !demo.enabled && outputDestination !== 'notion' && currentModel?.kind==='chat' ? <button type="button" className="composer-execute" aria-label="发送并执行本机任务" title="把当前要求和相关上下文交给本机执行" disabled={!content.trim()||targetLoading||uploadingAttachments||pendingAttachments.some(file=>file.status!=='ready')||pendingAttachments.length>0&&!coordinator.enabled||preparingExecution||executionBusy||!localDevice.canRequestExecution} onClick={event=>void executeDraft(content,event.currentTarget,coordinator.enabled?undefined:targetConversation?.id)}><Zap size={16}/><span>本机执行</span></button> : null}
+            {composeMode==='chat' && !demo.enabled && outputDestination !== 'notion' && currentModel?.kind==='chat' ? <button type="button" className="composer-execute" aria-label="发送并执行本机任务" title={blockedUpload?"请先继续或取消待上传文件":"把当前要求和相关上下文交给本机执行"} disabled={!content.trim()||targetLoading||!!blockedUpload||uploadingAttachments||pendingAttachments.some(file=>file.status!=='ready')||pendingAttachments.length>0&&!coordinator.enabled||preparingExecution||executionBusy||!localDevice.canRequestExecution} onClick={event=>void executeDraft(content,event.currentTarget,coordinator.enabled?undefined:targetConversation?.id)}><Zap size={16}/><span>本机执行</span></button> : null}
           </div>
           </div>
           <div className="studio-compose-tools">
             <div className="studio-compose-tools-left">{preview.enabled && composeMode==="chat"?<button type="button" className="composer-add-feature" aria-label="添加下一条使用的 Skills" aria-expanded={featurePicker.isOpen} onClick={featurePicker.open}><Plus size={16}/><span>Skills</span></button>:null}
-            {canAttach && capabilities.attachments.enabled && composeMode === "chat" ? <label className="studio-attach" title="添加文件或图片"><Paperclip size={15} /><span>{uploadingAttachments ? "上传中" : "附件"}</span><input aria-label="添加附件" type="file" multiple accept={attachmentAccept} disabled={uploadingAttachments} onChange={event => { void uploadAttachments(event.target.files); event.target.value = ""; }} /></label> : <span />}</div>
+            {canAttach && capabilities.attachments.enabled && composeMode === "chat" ? <label className="studio-attach" title="添加文件或图片"><Paperclip size={15} /><span>{uploadingAttachments ? "上传中" : "附件"}</span><input aria-label="添加附件" type="file" multiple accept={attachmentAccept} disabled={uploadingAttachments} onChange={event => { void uploadAttachments(event.target.files); event.target.value = ""; }} /></label> : <span />}
+            {!demo.enabled&&composeMode==='chat'&&<DraftFilesButton open={()=>setDraftFilesOpen(true)}/>}</div>
             {!demo.enabled && composeMode === 'chat' && currentModel?.kind === 'chat' ? <DocumentDestinationPicker api={api} value={outputDestination} onChange={setOutputDestination} localDisabled={!localDevice.canRequestExecution || executionBusy || preparingExecution} localDisabledHint={preparingExecution?'正在准备本机执行，请稍候':executionBusy?'本机任务结束后可保存':!localDevice.canRequestExecution?localDeviceDescription:undefined} onLocalSettings={()=>{setAccountSection('device');openSurface('account');}} onSettings={() => openSurface('knowledge')} /> : null}
             {composeMode==='chat'&&currentModel?.kind==='chat'&&!coordinator.state.boundTask&&!preview.state.pending?renderTopicControl():null}
             <span className="studio-keyboard-hint">Enter 发送 · ⇧ Enter 换行</span>

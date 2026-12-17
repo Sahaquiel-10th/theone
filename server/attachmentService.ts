@@ -1,3 +1,4 @@
+import { ATTACHMENT_TOTAL_BYTES } from './draftAttachments.js';
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fork } from "node:child_process";
@@ -56,7 +57,9 @@ export class AttachmentService {
     await this.store.mutate(db => {
       const mine = db.attachments.filter(a => a.workspaceId === scope.workspaceId && a.userId === scope.userId);
       if (mine.filter(a => a.status && ["uploading", "queued", "parsing"].includes(a.status)).length >= 5) throw new Error("最多同时处理 5 个附件，请稍后继续");
-      if (mine.reduce((n, a) => n + a.size, 0) + item.size > 5 * 1024 ** 3) throw new Error("附件总量已达 5 GB，请删除不需要的对话后继续");
+      if (mine.reduce((n, a) => n + a.size, 0) + item.size > ATTACHMENT_TOTAL_BYTES) {
+        throw Object.assign(new Error("剩余附件空间不足。请先查看未发送的文件，腾出空间后再上传。"), {code:"ATTACHMENT_SPACE_FULL"});
+      }
       const pending = db.attachments.filter(a => a.status === "uploading").reduce((n, a) => n + a.size, 0);
       if (space.bavail * space.bsize < pending + item.size + 2 * 1024 ** 3) throw new Error("上传任务较多，请稍后再试");
       db.attachments.push(item);

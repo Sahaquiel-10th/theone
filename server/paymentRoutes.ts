@@ -1,7 +1,7 @@
 import express, { type Express, type RequestHandler } from "express";
 import QRCode from "qrcode";
 import type { Store } from "./db.js";
-import { preparePayment, publicPayment, settlePayment } from "./payments.js";
+import { OfferChanged, PendingOrderLimit, ResumeOnly, paymentWindowOpen, preparePayment, publicPayment, settlePayment } from "./payments.js";
 import { decodePaymentNotification, wechatConfig, wechatReady, wechatRequest } from "./wechatPay.js";
 import { publicUsageRecord } from "./serializers.js";
 
@@ -32,7 +32,7 @@ export function installAdminPaymentRoutes(app: Express, admin: readonly RequestH
     } catch { res.status(502).json({ error: "暂时无法核对微信订单，请稍后重试" }); }
   });
 }
-export function installPaymentRoutes(app: Express, keyAuth: readonly RequestHandler[], store: Store, prefix='/api/me') {
+export function installPaymentRoutes(app: Express, keyAuth: readonly RequestHandler[], store: Store, prefix='/api/me', request = wechatRequest) {
   app.get(`${prefix}/billing/summary`, ...keyAuth, async (req, res) => {
     const db = await store.read();
     const spentMicros = db.powerLedger.filter(row => row.workspaceId === req.workspaceId && row.userId === req.user!.id && row.type === "usage")
@@ -44,12 +44,12 @@ export function installPaymentRoutes(app: Express, keyAuth: readonly RequestHand
       if (!wechatReady()) return res.status(503).json({ error: "微信支付尚未配置" });
       const scope = { workspaceId: req.workspaceId!, userId: req.user!.id }, c = wechatConfig();
       if ([req.body.amountFen,req.body.power,req.body.productId].filter(v=>v!==undefined).length!==1) throw new Error("请只选择一种充值方式");
-      const intent = req.body.productId !== undefined ? {productId:String(req.body.productId)} : req.body.amountFen !== undefined ? { amountFen: req.body.amountFen } : req.body.power;
+      const intent = req.body.productId !== undefined ? {productId:String(req.body.productId),version:req.body.version} : req.body.amountFen !== undefined ? { amountFen: req.body.amountFen } : req.body.power;
       const prepared = await store.mutate(db => preparePayment(db, scope, String(req.body.operationId ?? ""), intent, c));
       const order = prepared.order, p = order.payment!;
       if (prepared.created) {
         try {
-          const remote = await wechatRequest("POST", "/v3/pay/transactions/native", { appid: p.appId, mchid: p.mchId, description: order.product?.label ?? `ONE 充值 ¥${order.amountCny}`,
+          const remote = await request("POST", "/v3/pay/transactions/native", { appid: p.appId, mchid: p.mchId, description: order.product?.label ?? `ONE 充值 ¥${order.amountCny}`,
             out_trade_no: order.id, time_expire: p.expiresAt, notify_url: c.notifyUrl, amount: { total: p.amountFen, currency: "CNY" } });
           if (typeof remote.code_url !== "string" || !remote.code_url.startsWith("weixin://wxpay/")) throw new Error("无效二维码");
           await store.mutate(db => { const current = db.rechargeOrders.find(o => o.id === order.id)!; if (current.status === "pending") { current.payment!.codeUrl = remote.code_url; current.payment!.state = "pending"; } });
@@ -57,19 +57,41 @@ export function installPaymentRoutes(app: Express, keyAuth: readonly RequestHand
           await store.mutate(db => { const current = db.rechargeOrders.find(o => o.id === order.id)!; if (current.status === "pending") current.payment!.state = "uncertain"; });
         }
       }
-      const saved = (await store.read()).rechargeOrders.find(o => o.id === order.id)!;
-      res.json({ order: publicPayment(saved), qrCode: saved.status === "pending" && saved.payment?.codeUrl && Date.parse(saved.payment.expiresAt) > Date.now() ? await QRCode.toDataURL(saved.payment.codeUrl) : null });
-    } catch { res.status(400).json({ error: "未能创建支付订单，请检查金额或已有订单" }); }
+      const saved = (await store.read()).rechargeOrders.find(o => o.id === order.id && o.workspaceId === scope.workspaceId && o.userId === scope.userId)!;
+      const view = publicPayment(saved);
+      // Returning to an existing order always uses the same signed check as history.
+      res.set("Cache-Control","no-store").json({order:view, reused:!prepared.created,
+        qrCode:prepared.created && view.checkout === "ready" ? await QRCode.toDataURL(saved.payment!.codeUrl!) : null});
+    } catch (error) {
+      if (error instanceof ResumeOnly) return res.status(409).json({error:"已有同一笔订单，请从支付记录中继续。",code:"RESUME_PAYMENT"});
+      if (error instanceof PendingOrderLimit) return res.status(409).json({error:"已有 3 笔订单待确认，请在支付记录中继续付款或核对到账。",code:"OPEN_PAYMENT_LIMIT"});
+      if (error instanceof OfferChanged) return res.status(409).json({error:"套餐已更新，请重新打开会员与额度，核对价格后再购买。",code:"OFFER_CHANGED"});
+      res.status(400).json({ error: "未能创建支付订单，请检查金额或已有订单" });
+    }
   });
   app.post(`${prefix}/payments/:id/check`, ...keyAuth, async (req, res) => {
-    const order = (await store.read()).rechargeOrders.find(o => o.id === req.params.id && o.workspaceId === req.workspaceId && o.userId === req.user!.id);
+    const ownOrder = (o: {id:string;workspaceId:string;userId:string}) =>
+      o.id === req.params.id && o.workspaceId === req.workspaceId && o.userId === req.user!.id;
+    const order = (await store.read()).rechargeOrders.find(ownOrder);
     if (!order?.payment) return res.status(404).json({ error: "订单不存在" });
     try {
-      if (order.status !== "paid") {
-        const remote = await wechatRequest("GET", `/v3/pay/transactions/out-trade-no/${encodeURIComponent(order.id)}?mchid=${encodeURIComponent(order.payment.mchId)}`);
+      let unpaid = false;
+      if (order.status === "pending") {
+        const p = order.payment;
+        const remote = await request("GET", `/v3/pay/transactions/out-trade-no/${encodeURIComponent(order.id)}?mchid=${encodeURIComponent(p.mchId)}`);
+        if (remote.out_trade_no !== order.id) throw new Error("订单编号不匹配");
         if (remote.trade_state === "SUCCESS") await store.mutate(db => settlePayment(db, remote));
+        if (remote.trade_state === "NOTPAY") {
+          if (remote.appid !== p.appId || remote.mchid !== p.mchId || remote.amount?.total !== p.amountFen || remote.amount?.currency !== "CNY")
+            throw new Error("订单信息不匹配");
+          unpaid = true;
+        }
       }
-      res.json({ order: publicPayment((await store.read()).rechargeOrders.find(o => o.id === order.id)!) });
+      const saved = (await store.read()).rechargeOrders.find(ownOrder)!;
+      const view = publicPayment(saved);
+      if (!unpaid && view.checkout === "ready") view.checkout = "unconfirmed";
+      const qrCode = unpaid && req.body?.resume === true && view.checkout === "ready" ? await QRCode.toDataURL(saved.payment!.codeUrl!) : null;
+      res.set("Cache-Control","no-store").json({order:view, qrCode});
     } catch { res.status(502).json({ error: "暂时无法核对微信订单，请稍后重试" }); }
   });
   app.get(`${prefix}/billing/history`, ...keyAuth, async (req, res) => {
@@ -79,6 +101,7 @@ export function installPaymentRoutes(app: Express, keyAuth: readonly RequestHand
     const records = kind === "orders" ? db.rechargeOrders.filter(own).map(publicPayment)
       : kind === "usage" ? db.modelUsageRecords.filter(r=>own(r)||r.commercial?.snapshot.payerWorkspaceId===req.workspaceId&&r.commercial?.snapshot.payerUserId===req.user!.id).map(r=>r.commercial?{id:r.id,createdAt:r.createdAt,status:r.status,modelNameSnapshot:r.modelNameSnapshot,activity:'分身问答',chargedMicros:(own(r)?r.commercial.publisherChargedMicros??0:0)+(r.commercial.snapshot.payerUserId===req.user!.id&&r.commercial.snapshot.payerWorkspaceId===req.workspaceId?r.commercial.payerChargedMicros??0:0),reservedMicros:(own(r)?r.commercial.publisherReservedMicros:0)+(r.commercial.snapshot.payerUserId===req.user!.id&&r.commercial.snapshot.payerWorkspaceId===req.workspaceId?r.commercial.payerReservedMicros:0)}:publicUsageRecord(r)) : db.powerLedger.filter(own);
     records.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
-    res.json({ items: records.slice((page - 1) * pageSize, page * pageSize), page, total: records.length, pageSize });
+    const pendingOrders = kind === "usage" && page === 1 ? db.rechargeOrders.filter(row => own(row) && paymentWindowOpen(row)).map(publicPayment) : undefined;
+    res.set("Cache-Control","no-store").json({ pendingOrders, items: records.slice((page - 1) * pageSize, page * pageSize), page, total: records.length, pageSize });
   });
 }

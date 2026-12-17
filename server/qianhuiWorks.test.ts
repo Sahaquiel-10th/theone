@@ -96,3 +96,28 @@ test('润色原稿仅在本地匹配品牌文件，搜索前核对 ONE Key',asyn
     assert.equal(search.localQuery,input.topic);
   }
 });
+
+test('选题改标题不影响卡片，改正文可切回原版，多次修改与列表读取保留原卡且不重复生成', async()=>{
+  const topics=['蓝铅笔','交接班','第十七年'].map(title=>({title,angle:'角度'+title,hook:'开头'+title}));
+  const f=fixture(async()=>({content:JSON.stringify({topics}),toolCalls:[],usage:{inputTokens:10,outputTokens:5,totalTokens:15,source:'provider'}}));
+  const work=await f.works.generate(a,'key',{kind:'topics',topic:'',count:3,requestKey:'topics-key-111'},noop);
+  const edit=(expectedUpdatedAt:string,patch:Record<string,unknown>)=>f.works.edit(a,work.id,{...patch,expectedUpdatedAt});
+  const named=await edit(work.updatedAt,{title:'新标题',content:work.content});
+  assert.deepEqual(named.topics,topics);
+  assert.equal(named.originalTopics,undefined);
+  const changed=await edit(named.updatedAt,{content:'手改正文', originalTopics:[{}]});
+  assert.equal(changed.topics,undefined);
+  assert.deepEqual(changed.originalTopics,topics);
+  const revised=await edit(changed.updatedAt,{content:'改了两次', topics:[]});
+  assert.deepEqual((await f.works.list(a))[0].originalTopics,topics);
+  for (const actor of [other,admin]){
+    assert.deepEqual(await f.works.list(actor),[]);
+    await assert.rejects(f.works.edit(actor,work.id,{expectedUpdatedAt:revised.updatedAt,content:work.content}),{status:404});
+  }
+  await assert.rejects(edit(named.updatedAt,{content:work.content}),{status:409});
+  const restored=await edit(revised.updatedAt,{content:work.content});
+  assert.equal(restored.originalTopics,undefined);
+  assert.equal(restored.title,'新标题');
+  assert.deepEqual(restored.topics,topics);
+  assert.equal(f.count(),1);
+});

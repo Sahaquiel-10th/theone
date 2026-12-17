@@ -165,7 +165,7 @@ export type RechargeOrder = {
   corporatePayment?: { agreementRef: string; bankReference: string; recordedBy: string };
   id: string; workspaceId: string; userId: string; requestedMicros: number; amountCny: number; cnyPerPowerSnapshot: number;
   status: "pending" | "paid" | "cancelled"; createdAt: string; paidAt?: string;
-  payment?: { channel: "wechat"; amountMode?: "cny" | "power"; appId: string; mchId: string; amountFen: number; expiresAt: string; codeUrl?: string; transactionId?: string; state: "creating" | "pending" | "uncertain" | "paid" };
+  payment?: { channel: "wechat"; resumeDigests?: string[]; amountMode?: "cny" | "power"; appId: string; mchId: string; amountFen: number; expiresAt: string; codeUrl?: string; transactionId?: string; state: "creating" | "pending" | "uncertain" | "paid" };
 };
 export type CachePrices = { read: number; write: number; write1h: number };
 /** inputTokens excludes these buckets. write is aggregate writes; write1h is a subset. */

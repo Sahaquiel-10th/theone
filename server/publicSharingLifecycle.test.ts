@@ -136,3 +136,71 @@ test('deleted/reopened lifecycle and revoked original API survive actual JSON-st
  const final=await evaluate(`const {store}=await import('./server/db.ts');const {authenticateApi}=await import('./server/publicApi.ts');const d=await store.read(),p=d.publications.find(x=>x.id===${JSON.stringify(created.id)});let denied=false;try{authenticateApi(d,${JSON.stringify(created.token)});}catch{denied=true;}console.log(JSON.stringify({slug:p.slug,status:p.status,deletedAt:p.deletedAt,version:p.version,denied,calls:d.modelUsageRecords.length,runs:d.publicRuns.length}));`);
  assert.equal(final.slug,restored.slug);assert.equal(final.version,restored.version);assert.equal(final.status,'active');assert.equal(final.deletedAt,undefined);assert.equal(final.denied,true);assert.equal(final.calls,0);assert.equal(final.runs,0);
 });
+
+test('expired shares still take a slot across search and pages until the owner confirms closure',async t=>{
+ const f=fixture(),api=await http(t,f);
+ for(let n=0;n<20;n++){
+  const p=publish(f.db,scope,{...f.input,name:`已到期 ${n}`});
+  p.expiresAt='2000-01-01T00:00:00Z';
+ }
+ const draft=publish(f.db,scope,{...f.input,intent:'draft'});
+ const list=await (await api.get('/manage?q=Lifecycle')).json();
+ assert.equal(list.items.length,1);
+ assert.equal(list.shareSlots.limit,20);
+ assert.equal(list.shareSlots.items.length,20);
+ assert.deepEqual(Object.keys(list.shareSlots.items[0]).sort(),['expiresAt','id','name','version']);
+ const other=await (await api.get('/manage?workspaceId=ws',{'x-workspace':'other-ws','x-user':'other'})).json();
+ assert.equal(other.shareSlots.items.length,0);
+ const activation=`/manage/${draft.id}/publish`;
+ const result=await api.post(activation,{version:1,confirmed:true});
+ assert.equal(result.status,409);assert.equal((await result.json()).code,'PUBLICATION_SLOTS_FULL');
+ const path=`/manage/${list.shareSlots.items[0].id}/close`;
+ assert.equal((await api.post(path,{version:1,confirmed:true},{'x-workspace':'other-ws','x-user':'other'})).status,404);
+ assert.equal((await api.post(path,{version:1,confirmed:true})).status,200);
+ assert.equal((await (await api.get('/manage')).json()).shareSlots.items.length,19);
+ assert.equal((await api.post(activation,{version:1,confirmed:true})).status,200);
+ assert.equal((await (await api.get('/manage')).json()).shareSlots.items.length,20);
+});
+
+test('lifetime sessions include expired sessions after reopening and exclude another workspace',async t=>{
+ const f=fixture(),api=await http(t,f),p=publish(f.db,scope,f.input);
+ const one=createGuest(f.db,p.id).session;
+ for(let i=0;i<9;i++)createGuest(f.db,p.id);
+ assert.throws(()=>createGuest(f.db,p.id),fails('PUBLICATION_SESSIONS_BUSY'));
+ const sessions=f.db.publicSessions!;
+ sessions.length=0;
+ for(let n=0;n<499;n++)sessions.push({...one,createdAt:'2000-01-01T00:00:00Z',expiresAt:'2000-01-02T00:00:00Z',id:'old'+n});
+ sessions.push({...one,workspaceId:'other-ws',id:'foreign'});
+ createGuest(f.db,p.id);
+ closePublication(f.db,scope,p.id,{version:1,confirmed:true});
+ const reopened=activateSavedPublication(f.db,scope,p.id,{version:2,confirmed:true});
+ const full=await api.post('/'+reopened.slug+'/sessions',{});
+ assert.equal(full.status,429);assert.equal((await full.json()).code,'PUBLICATION_SESSIONS_FULL');
+ const list=await (await api.get('/manage')).json();
+ assert.equal(list.items[0].sessions,500);assert.equal(list.items[0].sessionLimit,500);
+ const usage=await (await api.get('/manage/'+p.id+'/usage')).json();
+ assert.equal(usage.summary.sessions,500);
+ assert.doesNotMatch(JSON.stringify(usage),/tokenHash|accountUserId|foreign/);
+ assert.equal((await api.get('/manage/'+p.id+'/usage',{'x-workspace':'other-ws','x-user':'other'})).status,404);
+});
+
+test('100 questions offers a new session, keeps the last operation retrievable and excludes foreign runs',async t=>{
+ const f=fixture(),api=await http(t,f),p=publish(f.db,scope,f.input);
+ const {session,token}=createGuest(f.db,p.id);
+ const body={content:'PRIVATE_QUESTION',operationId:'original_operation',attachmentIds:[]};
+ const run=beginPublicRun(f.db,p,session,body).run;
+ run.status='completed';run.createdAt='2000-01-01T00:00:00Z';
+ for(let i=1;i<100;i++)f.db.publicRuns!.push({...run,id:'ended'+i,operationId:'other_operation_'+i});
+ f.db.publicRuns!.push({...run,id:'foreign',workspaceId:'other-ws',operationId:'next_operation_id'});
+ const path='/'+p.slug+'/questions',headers={Authorization:'Bearer '+token};
+ const full=await api.post(path,{...body,operationId:'next_operation_id'},headers);
+ assert.equal(full.status,429);assert.equal((await full.json()).code,'VISITOR_SESSION_FULL');
+ const old=await api.post(path,body,headers);
+ assert.equal(old.status,200);assert.equal((await old.json()).run.id,run.id);
+ const summary=await (await api.get('/'+p.slug+'/session',headers)).json();
+ assert.equal(summary.total,100);assert.equal(summary.questionLimit,100);
+ const usage=await (await api.get('/manage/'+p.id+'/usage')).json();
+ assert.equal(usage.summary.fullSessions,1);assert.equal(usage.total,100);
+ assert.doesNotMatch(JSON.stringify(usage),/PRIVATE_QUESTION/);
+ assert.equal(f.db.modelUsageRecords.length,0);
+});

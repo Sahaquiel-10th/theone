@@ -1,3 +1,4 @@
+import { occupiedShares, ownerPublicationUsage, questionLimit, shareLimit } from './publicationUsage.js';
 import express, { type Express, type RequestHandler } from "express";
 import fs from "node:fs/promises";
 import type { Store } from "./db.js";
@@ -42,7 +43,12 @@ export function installPublicSharingRoutes(app: Express, keyAuth: readonly Reque
     if(req.query.trash!==undefined&&!['0','1'].includes(String(req.query.trash)))throw new SharingError('回收站筛选无效');
     const trash=req.query.trash==='1',owned=db.publications!.filter(p=>p.workspaceId===req.workspaceId&&p.userId===req.user!.id);
     const mine = owned.filter(p => Boolean(p.deletedAt)===trash && `${p.name} ${p.description}`.toLowerCase().includes(q)).slice().reverse();
-    res.json({ ready: true, trashTotal:owned.filter(p=>p.deletedAt).length,visitorPaymentsEnabled:commercePolicy(db).visitorPaymentsEnabled,availableFeatures:availablePublicAvatarFeatures(db,{workspaceId:req.workspaceId!,userId:req.user!.id}),authorName:avatarAuthorName(db,{workspaceId:req.workspaceId!,userId:req.user!.id}),items: mine.slice((page-1)*10,page*10).map(p => ({ id:p.id,authorName:avatarAuthorName(db,p),service:p.service?{mode:p.service.mode,featureCount:p.service.features.length}:undefined,version:p.version??1,visitorPercent:(p.visitorMultiplier??0)*100, name:p.name, description:p.description, status:p.status, deletedAt:p.deletedAt,expiresAt:p.expiresAt, ...(p.status==='draft'||p.deletedAt?{}:{slug:p.slug}), budgetMicros:p.budgetMicros, perRunMicros:p.perRunMicros, attachments:p.attachments, sources:p.sources.map(s=>s.label), ...usageFor(db,p) })), total:mine.length,
+    const scope = {workspaceId:req.workspaceId!,userId:req.user!.id};
+    const visible = mine.slice((page-1)*10,page*10);
+    const usage = ownerPublicationUsage(db,scope,visible);
+    const slots = occupiedShares(db,scope).sort((a,b)=>Date.parse(a.expiresAt)-Date.parse(b.expiresAt))
+      .map(p=>({id:p.id,name:p.name,expiresAt:p.expiresAt,version:p.version??1}));
+    res.json({ ready: true, shareSlots:{limit:shareLimit,items:slots}, trashTotal:owned.filter(p=>p.deletedAt).length,visitorPaymentsEnabled:commercePolicy(db).visitorPaymentsEnabled,availableFeatures:availablePublicAvatarFeatures(db,{workspaceId:req.workspaceId!,userId:req.user!.id}),authorName:avatarAuthorName(db,{workspaceId:req.workspaceId!,userId:req.user!.id}),items: visible.map(p => ({ id:p.id,authorName:avatarAuthorName(db,p),service:p.service?{mode:p.service.mode,featureCount:p.service.features.length}:undefined,version:p.version??1,visitorPercent:(p.visitorMultiplier??0)*100, name:p.name, description:p.description, status:p.status, deletedAt:p.deletedAt,expiresAt:p.expiresAt, ...(p.status==='draft'||p.deletedAt?{}:{slug:p.slug}), budgetMicros:p.budgetMicros, perRunMicros:p.perRunMicros, attachments:p.attachments, sources:p.sources.map(s=>s.label), ...usage.get(p.id) })), total:mine.length,
       sources: db.knowledgeConnections.filter(c => c.workspaceId === req.workspaceId && c.status === "connected").map(c => ({id:c.id, provider:c.provider, name:c.providerSpaceName || c.provider})) });
   }));
   router.post("/manage", ...keyAuth, asyncRoute(async (req, res) => {
@@ -82,7 +88,9 @@ export function installPublicSharingRoutes(app: Express, keyAuth: readonly Reque
   router.get("/manage/:id/usage", ...keyAuth, asyncRoute(async(req,res)=>{
     const db=await store.read(), p=ownedPublication(db,req.workspaceId!,req.user!.id,String(req.params.id),{includeDeleted:true}), page=pageOf(req.query.page);
     const rows=db.publicRuns!.filter(r=>r.publicationId===p.id && r.workspaceId===p.workspaceId).slice().reverse();
-    res.json({total:rows.length,items:rows.slice((page-1)*10,page*10).map(r=>({id:r.id,status:r.status,createdAt:r.createdAt,completedAt:r.completedAt,...usageFor(db,p,r.id),calls:db.modelUsageRecords.filter(u=>u.conversationId===r.id&&u.workspaceId===p.workspaceId&&u.userId===p.userId).map(u=>({model:u.modelNameSnapshot||"问答模型",activity:u.activity==="public_attachment_summary"?"附件整理":"问答",spent:u.chargedMicros||0,status:u.status}))}))});
+    res.setHeader('Cache-Control','no-store');
+    const summary=ownerPublicationUsage(db,p,[p]).get(p.id);
+    res.json({summary,total:rows.length,items:rows.slice((page-1)*10,page*10).map(r=>({id:r.id,status:r.status,createdAt:r.createdAt,completedAt:r.completedAt,...usageFor(db,p,r.id),calls:db.modelUsageRecords.filter(u=>u.conversationId===r.id&&u.workspaceId===p.workspaceId&&u.userId===p.userId).map(u=>({model:u.modelNameSnapshot||"问答模型",activity:u.activity==="public_attachment_summary"?"附件整理":"问答",spent:u.chargedMicros||0,status:u.status}))}))});
   }));
   router.get("/:slug",asyncRoute(async(req,res)=>{
     const db=await store.read(); requireSharing(db);
@@ -97,8 +105,8 @@ export function installPublicSharingRoutes(app: Express, keyAuth: readonly Reque
   }));
   router.get("/:slug/session",asyncRoute(async(req,res)=>{
     const {session:s}=await authGuest(req), db=await store.read(), page=pageOf(req.query.page);
-    const all=db.publicRuns!.filter(r=>r.sessionId===s.id&&r.workspaceId===s.workspaceId).slice().reverse();
-    res.json({items:all.slice((page-1)*10,page*10).map(r=>publicRun(r,db)),total:all.length});
+    const all=db.publicRuns!.filter(r=>r.sessionId===s.id&&r.workspaceId===s.workspaceId&&r.publicationId===s.publicationId).slice().reverse();
+    res.json({questionLimit,items:all.slice((page-1)*10,page*10).map(r=>publicRun(r,db)),total:all.length});
   }));
   router.post("/:slug/uploads",asyncRoute(async(req,res)=>{
     const {publication:p,session:s}=await authGuest(req);

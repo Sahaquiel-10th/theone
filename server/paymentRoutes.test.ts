@@ -44,3 +44,56 @@ test("billing HTTP pagination is owner-scoped and rejects a foreign payment befo
   assert.equal(result.total, 24); assert.equal(result.items.length, 10); assert.ok(result.items.every((i: any) => i.workspaceId === "w" && i.userId === "a" && !("costMicros" in i)));
   assert.equal((await fetch(`${base}/api/me/payments/foreign/check`, { method: "POST", headers: { authorization: "test-key" } })).status, 404);
 });
+
+test("member and visitor recovery only show an original live QR after an exact unpaid reply, with late credit once",async t=>{
+  const payment={appId:'app',mchId:'merchant',channel:'wechat',amountFen:700,codeUrl:'weixin://wxpay/fixture',state:'pending',expiresAt:new Date(Date.now()+300000).toISOString()};
+  const row={id:'own',workspaceId:'w',userId:'a',requestedMicros:1000000,status:'pending',amountCny:7,createdAt:new Date().toISOString(),payment};
+  const db={rechargeOrders:[row,{...row,id:'foreign',workspaceId:'x'},{...row,id:'other',userId:'b'}],modelUsageRecords:[],
+    powerAccounts:[{workspaceId:'w',userId:'a',balanceMicros:0}],powerLedger:[],auditLogs:[]} as unknown as Database;
+  const app=express();app.use(express.json());
+  const remote={out_trade_no:'own',transaction_id:'fixture-tx',appid:'app',mchid:'merchant',trade_state:'NOTPAY',amount:{total:700,currency:'CNY'}};
+  let calls=0;
+  for(const prefix of ['/api/me','/api/visitors'])installPaymentRoutes(app,[(req,res,next)=>{
+    if(req.headers.authorization!=='auth')return res.sendStatus(401);
+    req.workspaceId='w';req.user={id:'a'} as any;next();
+  }],{read:async()=>db,mutate:async f=>f(db)},prefix,async method=>{assert.equal(method,'GET');calls++;return remote;});
+  const server=app.listen(0,'127.0.0.1');await once(server,'listening');
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const origin='http://127.0.0.1:'+(server.address() as any).port;
+  const headers={authorization:'auth','content-type':'application/json'};
+  const check=(base:string,id='own',resume=true)=>fetch(base+'/payments/'+id+'/check',{method:'POST',headers,body:JSON.stringify({resume,workspaceId:'x'})});
+  for(const prefix of ['/api/me','/api/visitors']){
+    const base=origin+prefix;
+    const before=calls;
+    assert.equal((await check(base,'other')).status,404);
+    assert.equal((await check(base,'foreign')).status,404);
+    assert.equal(calls,before);
+    const summary=await (await fetch(base+'/billing/history?kind=usage&workspaceId=x',{headers})).json();
+    assert.deepEqual(summary.pendingOrders.map((o:any)=>o.id),['own']);
+    assert.doesNotMatch(JSON.stringify(summary),/merchant|wxpay|codeUrl|qrCode/);
+    assert.equal((await (await check(base,'own',false)).json()).qrCode,null);
+    const result=await check(base);
+    assert.equal(result.headers.get('cache-control'),'no-store');
+    assert.match((await result.json()).qrCode,/^data:image\/png;base64,/);
+    remote.trade_state='USERPAYING';
+    const processing=await (await check(base)).json();
+    assert.equal(processing.qrCode,null);assert.equal(processing.order.checkout,'unconfirmed');
+    remote.trade_state='NOTPAY';remote.amount.total=1;
+    assert.equal((await check(base)).status,502);
+    remote.amount.total=700;
+  }
+  const base=origin+'/api/me';
+  payment.expiresAt=new Date(Date.now()-1000).toISOString();
+  const expired=await(await check(base)).json();
+  assert.equal(expired.qrCode,null);assert.equal(expired.order.checkout,'expired');
+  const history=await(await fetch(base+'/billing/history?kind=orders',{headers})).json();
+  assert.equal(history.items.length,1);assert.equal(history.items[0].checkout,'expired');
+  remote.trade_state='SUCCESS';remote.out_trade_no='foreign';
+  assert.equal((await check(base)).status,502);assert.equal(db.powerLedger.length,0);
+  remote.out_trade_no='own';
+  for(let i=0;i<2;i++){
+    const result=await(await check(base)).json();
+    assert.equal(result.order.status,'paid');assert.equal(result.qrCode,null);
+  }
+  assert.equal(db.powerLedger.length,1);assert.equal(db.powerAccounts[0].balanceMicros,1e6);
+});

@@ -1,9 +1,14 @@
 import type {AvatarAvailableFeature,AvatarServiceConfig,AvatarBusinessConfig} from './AvatarService';
-export type PublicationRow={deletedAt?:string;authorName?:string;service?:{mode:'consultation'|'knowledge';featureCount:number};id:string;version:number;slug?:string;name:string;description:string;status:string;expiresAt:string;budgetMicros:number;perRunMicros:number;spent:number;held:number;attachments:boolean;sources:string[];syncPending?:boolean};
-export type PublicationList={trashTotal?:number;authorName?:string;availableFeatures?:AvatarAvailableFeature[];ready:boolean;visitorPaymentsEnabled?:boolean;items:PublicationRow[];total:number;sources:{id:string;provider:string;name:string}[]};
+export type PublicationUsage={
+  sessions:number;sessionLimit:number;questionLimit:number;fullSessions:number;
+  publisherPaid:number;visitorPaid:number;unverified:number;spent:number;held:number;
+};
+export type ShareSlot={id:string;name:string;expiresAt:string;version:number};
+export type PublicationRow=Partial<PublicationUsage>&{deletedAt?:string;authorName?:string;service?:{mode:'consultation'|'knowledge';featureCount:number};id:string;version:number;slug?:string;name:string;description:string;status:string;expiresAt:string;budgetMicros:number;perRunMicros:number;spent:number;held:number;attachments:boolean;sources:string[];syncPending?:boolean};
+export type PublicationList={shareSlots?:{limit:number;items:ShareSlot[]};trashTotal?:number;authorName?:string;availableFeatures?:AvatarAvailableFeature[];ready:boolean;visitorPaymentsEnabled?:boolean;items:PublicationRow[];total:number;sources:{id:string;provider:string;name:string}[]};
 export type PublicationDraft={service?:AvatarServiceConfig;serviceBusiness?:AvatarBusinessConfig;name:string;description:string;prompt:string;modelId:string;sourceIds:string[];attachments:boolean;budget:number;perRun:number;days:number;confirmed:boolean;visitorPercent:number;requireLogin:boolean;allowedUsernames:string[]};
 export type PublicationReceipt={id:string;slug?:string;version?:number;expiresAt?:string;status?:'draft'|'active'|'closed'};
-export type SharingPane={kind:'create'}|{kind:'edit'|'usage'|'services'|'publish'|'close'|'delete';owner:PublicationRow};
+export type SharingPane={kind:'create'}|{kind:'close';owner:ShareSlot}|{kind:'edit'|'usage'|'services'|'publish'|'delete';owner:PublicationRow};
 export type SharingWorkspaceState={pane:SharingPane|null;linkOwnerId:string|null;queuedLinkOwnerId:string|null};
 export const initialSharingWorkspace:SharingWorkspaceState={pane:null,linkOwnerId:null,queuedLinkOwnerId:null};
 export type SharingWorkspaceAction={type:'open-pane';pane:SharingPane}|{type:'open-link';ownerId:string}|{type:'close-pane'}|{type:'saved'}|{type:'main-merged'}|{type:'close-link'};

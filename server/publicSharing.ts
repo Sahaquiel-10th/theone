@@ -1,3 +1,4 @@
+import { occupiedShares, shareLimit, sessionLimit, questionLimit } from './publicationUsage.js';
 import { publicSharingAllowed } from "./enterprisePolicy.js";
 import { createHash, randomBytes } from "node:crypto";
 import type { Database, KnowledgeConnection } from "./types.js";
@@ -99,7 +100,8 @@ export function publish(db: Database, scope: { workspaceId: string; userId: stri
   if (!Number.isInteger(days) || Number(days) < 1 || Number(days) > 90) throw new SharingError("有效期应为 1 至 90 天");
   const expiresAt=new Date(Date.now() + Number(days) * 86400000).toISOString();
   if(old)validateServiceCommitments(db,old,budgetMicros,expiresAt);
-  if (status==='active' && (!old||old.status!=='active') && db.publications!.filter(p => p.workspaceId === scope.workspaceId && p.userId === scope.userId && !p.deletedAt && p.status === "active").length >= 20) throw new SharingError("最多保留 20 个有效分享，请先关闭不需要的分享");
+  if (status==='active' && (!old||old.status!=='active') && occupiedShares(db,scope).length >= shareLimit)
+    throw new SharingError(`分享名额已用完（${shareLimit} 个）。请在「我的分身」查看分享名额，关闭一个到期或不用的分享后再开放。`,409,'PUBLICATION_SLOTS_FULL');
   if(status==='draft'&&!old&&db.publications!.filter(p=>p.workspaceId===scope.workspaceId&&p.userId===scope.userId&&!p.deletedAt&&p.status==='draft').length>=50)throw new SharingError('最多保留 50 个未分享分身，请先整理现有分身');
   const sources = publicationSources(db, scope, input.sourceIds);
   const service=validatePublicAvatarService(db,scope,input.service===undefined?old?.service:input.service);
@@ -187,8 +189,11 @@ export function restorePublication(db: Database, scope: {workspaceId: string; us
 export function createGuest(db: Database, publicationId: string,identity?:VisitorIdentity,internalApi=false) {
   const p = activePublication(db, publicationId);
   if(!internalApi)publicationAccess(db,p,identity);
-  const sessions = db.publicSessions!.filter(s => s.publicationId === p.id);
-  if (sessions.length >= 500 || sessions.filter(s => Date.now() - Date.parse(s.createdAt) < 60000).length >= 10) throw new SharingError("访问较多，请稍后再试或联系发布者", 429);
+  const sessions = db.publicSessions!.filter(s => s.publicationId === p.id && s.workspaceId === p.workspaceId);
+  if (sessions.length >= sessionLimit) throw new SharingError(
+    `这个分身已累计开启 ${sessionLimit} 段会话，无法再开新会话。请联系发布者获取新的分身链接。`,429,'PUBLICATION_SESSIONS_FULL');
+  if (sessions.filter(s => Date.now() - Date.parse(s.createdAt) < 60000).length >= 10)
+    throw new SharingError("刚刚开启的会话较多，请一分钟后再试。",429,'PUBLICATION_SESSIONS_BUSY');
   const token = randomBytes(32).toString("base64url"), id = uid("gst");
   const session: PublicSession = { id, workspaceId: p.workspaceId, userId: id, publicationId: p.id, tokenHash: digest(token), uploadBytes: 0, uploadCount: 0, createdAt: timestamp(), expiresAt: new Date(Math.min(Date.parse(p.expiresAt), Date.now() + 7 * 86400000)).toISOString() };
   session.publicationVersion=p.version??1;
@@ -231,10 +236,13 @@ export function beginPublicRun(db: Database, p: Publication, s: PublicSession, i
   if (attachmentIds.length && !p.attachments) throw new SharingError("这个分身未开放附件");
   for (const id of attachmentIds) if (!db.attachments.some(a => a.id === id && a.workspaceId === s.workspaceId && a.userId === s.id && a.status === "ready")) throw new SharingError("附件未就绪或无权访问");
   const payloadHash = digest(JSON.stringify([content, attachmentIds]));
-  const existing = db.publicRuns!.find(r => r.sessionId === s.id && r.publicationId === p.id && r.operationId === operationId);
+  const existing = db.publicRuns!.find(r => r.sessionId === s.id && r.publicationId === p.id && r.workspaceId === p.workspaceId && r.operationId === operationId);
   if (existing) { if (existing.payloadHash !== payloadHash) throw new SharingError("请勿更改已提交的问题", 409); return { run: existing, created: false }; }
-  const runs = db.publicRuns!.filter(r => r.publicationId === p.id);
-  if (runs.filter(r => r.sessionId === s.id).length >= 100 || runs.filter(r => Date.now() - Date.parse(r.createdAt) < 60000).length >= 20 || runs.filter(r => r.status === "running").length >= 2 || runs.some(r => r.sessionId === s.id && r.status === "running")) throw new SharingError("任务较多，请稍后再试", 429);
+  const runs = db.publicRuns!.filter(r => r.publicationId === p.id && r.workspaceId === p.workspaceId);
+  if (runs.filter(r => r.sessionId === s.id).length >= questionLimit)
+    throw new SharingError(s.apiGrantId?'此 API 授权已达到提问上限，请联系发布者重新签发。':
+      `本段会话已达到 ${questionLimit} 条上限，请保存需要的成果后开启新会话。`,429,'VISITOR_SESSION_FULL');
+  if (runs.filter(r => Date.now() - Date.parse(r.createdAt) < 60000).length >= 20 || runs.filter(r => r.status === "running").length >= 2 || runs.some(r => r.sessionId === s.id && r.status === "running")) throw new SharingError("任务较多，请稍后再试", 429);
   const run: PublicRun = { id: uid("pqr"), workspaceId: s.workspaceId, userId: s.id, publicationId: p.id, sessionId: s.id, operationId, payloadHash, content, attachmentIds, status: "running", createdAt: timestamp() };
   run.publicationVersion=p.version??1;
   run.apiGrantId=s.apiGrantId;run.entryPoint=s.apiGrantId?'published_api':'published_web';

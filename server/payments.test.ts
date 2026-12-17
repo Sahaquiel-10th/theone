@@ -1,8 +1,9 @@
+import {trialCatalog} from "./memberships.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import type { Database } from "./types.js";
-import { preparePayment, settlePayment } from "./payments.js";
+import { adminPendingPayment, OfferChanged, ResumeOnly, preparePayment, publicPayment, settlePayment } from "./payments.js";
 import { verifyPaymentSignature } from "./wechatPay.js";
 import { publishPricing, effectiveModel } from "./modelPricing.js";
 function fixture() {
@@ -83,4 +84,71 @@ test("price publication preserves prior request snapshot and never changes walle
   assert.equal(effectiveModel(db.models[0]).inputPowerPerMillion, 12); assert.equal(db.models[0].pricing?.label, "含 20% 服务费");
   assert.equal(db.powerAccounts[0].balanceMicros, 0); assert.equal(db.auditLogs.length, 2);
   assert.throws(() => publishPricing(db, "m", "v", {}), /超管/);
+});
+
+test("reopening a membership resolves the same live offer before the limit, scoped by workspace and owner",()=>{
+  const db=fixture(),scope={userId:'u',workspaceId:'w'},config={appId:'app',mchId:'merchant'};
+  db.settings.membershipBilling={...trialCatalog,enabled:true};
+  db.workspaceMembers.push({...db.workspaceMembers[0],workspaceId:'x'},{...db.workspaceMembers[1],workspaceId:'w'});
+  const prepare=(n:number,productId='standard-monthly',target=scope)=>preparePayment(db,target,'membership-reopen-'+n,{productId},config);
+  const first=prepare(1);
+  assert.equal(first.created,true);
+  assert.equal(prepare(2).created,false);
+  assert.equal(prepare(3).order.id,first.order.id);
+  assert.equal(db.rechargeOrders.length,1);
+  assert.notEqual(prepare(4,'standard-monthly',{...scope,workspaceId:'x'}).order.id,first.order.id);
+  assert.notEqual(prepare(5,'standard-monthly',{...scope,userId:'v'}).order.id,first.order.id);
+  prepare(6,'premium-monthly');prepare(7,'standard-annual');
+  assert.equal(prepare(8).order.id,first.order.id);
+  assert.throws(()=>prepare(9,'premium-annual'),/请先完成已有订单/);
+  const saved=db.rechargeOrders[0];
+  assert.equal(publicPayment(saved).checkout,'unconfirmed');
+  saved.payment!.codeUrl='weixin://wxpay/mock';
+  assert.equal(publicPayment(saved).checkout,'ready');
+  saved.payment!.expiresAt=new Date(Date.now()-1000).toISOString();
+  assert.equal(publicPayment(saved).checkout,'expired');
+  assert.equal(saved.status,'pending');
+  assert.notEqual(prepare(10).order.id,first.order.id);
+  assert.throws(()=>preparePayment(db,scope,'membership-old-catalog',{productId:'standard-monthly',version:0},config),OfferChanged);
+});
+
+test('an accepted resume operation survives settlement and storage reload without another purchase',()=>{
+  const db=fixture(),scope={userId:'u',workspaceId:'w'},config={appId:'app',mchId:'merchant'};
+  const operation=(n:number)=>'replay-after-close-'+n;
+  const first=preparePayment(db,scope,operation(0),5,config).order;
+  for(let i=1;i<=16;i++)assert.equal(preparePayment(db,scope,operation(i),5,config).order.id,first.id);
+  assert.throws(()=>preparePayment(db,scope,operation(17),5,config),ResumeOnly);
+  assert.equal(db.rechargeOrders[0].payment!.resumeDigests?.length,16);
+  assert.throws(()=>preparePayment(db,scope,operation(1),6,config),/不一致/);
+  settlePayment(db,{out_trade_no:first.id,appid:'app',mchid:'merchant',trade_state:'SUCCESS',amount:{total:3500,currency:'CNY'},transaction_id:'fixture-replay'});
+  const restored:Database=JSON.parse(JSON.stringify(db));
+  for(const n of [0,1,16]){
+    const replay=preparePayment(restored,scope,operation(n),5,config);
+    assert.equal(replay.created,false);assert.equal(replay.order.id,first.id);assert.equal(replay.order.status,'paid');
+  }
+  assert.equal(restored.rechargeOrders.length,1);assert.equal(restored.powerLedger.length,1);
+});
+
+test('the pending offer must match the complete product snapshot',()=>{
+  for(const change of [{tier:'premium'},{kind:'key'},{amountFen:500},{version:2},{months:3},{monthlyMicros:1}] as const){
+    const db=fixture(),scope={userId:'u',workspaceId:'w'},config={appId:'app',mchId:'merchant'};
+    db.settings.membershipBilling={...trialCatalog,enabled:true};
+    const intent={productId:'standard-monthly',version:1};
+    preparePayment(db,scope,'initial-order-snapshot',intent,config);
+    Object.assign(db.rechargeOrders[0].product!,change);
+    assert.equal(preparePayment(db,scope,'next-order-snapshot',intent,config).created,true);
+  }
+});
+
+test('public and admin receipts omit merchant secrets, internal digests and the original payment URL',()=>{
+  const db=fixture(),scope={userId:'u',workspaceId:'w'},config={appId:'private-app',mchId:'private-merchant'};
+  const order=preparePayment(db,scope,'projection-order-initial',1,config).order;
+  const payment=order.payment!;
+  Object.assign(payment,{codeUrl:'weixin://wxpay/fake',resumeDigests:['digest'],transactionId:'private-transaction'});
+  const admin=adminPendingPayment(order);
+  assert.deepEqual(admin.payment,{channel:'wechat',expiresAt:payment.expiresAt});
+  assert.equal(admin.userId,scope.userId);assert.equal(admin.workspaceId,scope.workspaceId);
+  assert.equal(adminPendingPayment({...order,payment:undefined}).payment,undefined);
+  assert.equal('payment' in publicPayment(order),false);
+  for(const view of [admin,publicPayment(order)])assert.doesNotMatch(JSON.stringify(view),/private-|digest|codeUrl|wxpay|resumeDigests|transactionId|mchId|appId/);
 });

@@ -305,9 +305,6 @@ main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-panel.sharing-hierarchy .sharing-owner-more>summary,
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-panel.sharing-hierarchy .sharing-owner-more>div>button{background:var(--fluid-input);color:var(--fluid-ink);}
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-panel.sharing-hierarchy details.sharing-owner-more{background:transparent;box-shadow:none;backdrop-filter:none;}
-main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-panel.sharing-hierarchy .sharing-owner-split{height:132px;--fluid-split-padding:12px;transition:height 260ms cubic-bezier(.22,.7,.25,1);}
-main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-panel.sharing-hierarchy .sharing-owner-split[data-split-state]:not([data-split-state=merged]),
-main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-panel.sharing-hierarchy .sharing-owner-split:has(.sharing-owner-more[open]){height:246px;}
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-panel.sharing-hierarchy .sharing-owner-main>header{align-items:center;gap:8px;}
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-panel.sharing-hierarchy .sharing-owner-main h4{font-size:14px;line-height:1.5;}
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-panel.sharing-hierarchy .sharing-owner-main .sharing-owner-description{margin:4px 0;font-size:12px;line-height:1.6;-webkit-line-clamp:1;}
@@ -321,9 +318,6 @@ main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-
 /* Author, description and usage are one compact record, not three cards.
    The editor retains every field and public guest pages keep their own scale. */
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-panel.sharing-hierarchy .sharing-owner-main .avatar-list-author{margin:3px 0;color:var(--fluid-muted);font-size:11px;line-height:1.5;}
-main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-panel.sharing-hierarchy .sharing-owner-split:has(.sharing-owner-success){height:178px;}
-main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-panel.sharing-hierarchy .sharing-owner-split:has(.sharing-owner-success):not([data-split-state=merged]),
-main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-panel.sharing-hierarchy .sharing-owner-split:has(.sharing-owner-success):has(.sharing-owner-more[open]){height:246px;}
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-panel.sharing-hierarchy .sharing-subview>header{margin-bottom:12px;}
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-panel.sharing-hierarchy .sharing-subview-back{margin-bottom:6px;}
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-panel.sharing-hierarchy .sharing-subview-body>.sharing-form,
@@ -364,9 +358,6 @@ main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-
   grid-column:1/-1;grid-row:5;
 }
 @container one-avatar-list (min-width:700px) {
-  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-panel.sharing-hierarchy .sharing-owner-split {
-    height:108px;
-  }
   main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .sharing-panel.sharing-hierarchy .sharing-owner-split[data-split-state=merged]:not(:has(.sharing-owner-more[open])) .sharing-owner-main {
     grid-template-columns:minmax(0,1fr) auto auto;
   }

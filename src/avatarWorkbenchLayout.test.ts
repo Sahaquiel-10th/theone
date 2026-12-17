@@ -64,3 +64,11 @@ test('save actions stay in the non-scrolling toolbar without fixed or sticky ove
   assert.match(rule('.sharing-hierarchy .avatar-editor-toolbar .avatar-editor-save'),/min-height:40px;/);
   assert.match(rule('.sharing-hierarchy .avatar-editor-toolbar .avatar-draft-status'),/overflow-wrap:anywhere;/);
 });
+
+test('closing from a long quota list cannot shrink a success receipt over the following card',()=>{
+  const base=readFileSync(new URL('./public-sharing.css',import.meta.url),'utf8');
+  assert.doesNotMatch(base,/\.sharing-owner-split[^{}]*\{[^}]*\bheight:\s*\d+px/);
+  const receipts=readFileSync(new URL('./publication-summary.css',import.meta.url),'utf8');
+  assert.match(receipts,/\.avatar-debug-open>\.sharing-workspace-split>\.fluid-split-secondary\s*\{[^}]*background:var\(--fluid-menu-fill/);
+  assert.match(receipts,/\[data-split-open=true\]>\.fluid-split-primary/);
+});

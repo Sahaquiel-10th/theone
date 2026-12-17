@@ -131,3 +131,57 @@ test("110 MB PPT uploads in bounded chunks and parses in the isolated worker", {
   const context = await prepareAttachmentContext([{ ...parsed, conversationId: "c" }], scope, "结论是什么", 24000, async () => { throw new Error("No summary needed"); });
   assert.match(context.text, /大型演示文稿的结论/);
 });
+
+test('5 GB of unsent uploads can be reviewed and freed individually even without a conversation', async t => {
+  const f = await fixture(t);
+  const {draftAttachmentSpace, detachDraftAttachment, ATTACHMENT_TOTAL_BYTES} = await import('./draftAttachments.js');
+  await f.store.mutate(db => {
+    db.users=[]; db.conversations=[]; db.messages=[];
+    db.attachments=Array.from({length:26},(_,n)=>({
+      id:'draft-'+n, workspaceId:scope.workspaceId, userId:scope.userId, originalName:'演示稿'+n+'.pptx', kind:'presentation',
+      mimeType:'application/octet-stream', size:(n===25?120:200)*1024**2, status:'ready',
+      storagePath:'/private/owner/'+n, extractedText:'private document content', createdAt:new Date(n).toISOString()
+    }));
+  });
+  await f.service.cleanup();
+  const read=async()=>draftAttachmentSpace(await f.store.read(),scope);
+  const space=await read();
+  assert.equal(space.files.length,26);
+  assert.equal(space.usedBytes,ATTACHMENT_TOTAL_BYTES);
+  assert.equal(space.draftBytes,space.usedBytes);
+  assert.doesNotMatch(JSON.stringify(space),/private|storagePath|workspaceId|userId|extractedText/);
+  await assert.rejects(f.service.create(scope,'补充.txt',1,'text/plain'),{code:'ATTACHMENT_SPACE_FULL'});
+  for(const owner of [{...scope,workspaceId:'elsewhere'},{...scope,userId:'other'}]){
+    assert.equal(draftAttachmentSpace(await f.store.read(),owner).usedBytes,0);
+    await assert.rejects(f.store.mutate(db=>detachDraftAttachment(db,owner,'draft-0','draft')),/不存在/);
+  }
+  assert.equal((await read()).files.length,26);
+  const freed=await f.store.mutate(db=>detachDraftAttachment(db,scope,'draft-0','draft'));
+  assert.equal(freed.bytes,200*1024**2);
+  assert.equal((await read()).usedBytes,ATTACHMENT_TOTAL_BYTES-freed.bytes);
+  await f.service.create(scope,'补充.txt',1,'text/plain');
+  assert.equal((await read()).processing,1);
+});
+
+test('a file used after the list opened is protected including old messages and other work areas', async t=>{
+  const f=await fixture(t);
+  const {draftAttachmentSpace,detachDraftAttachment}=await import('./draftAttachments.js');
+  const upload=await f.service.create(scope,'笔记.txt',5,'text/plain');
+  const db=await f.store.read();
+  db.users=[];db.messages=[];db.conversations=[];
+  const file=db.attachments[0];
+  file.status='ready';
+  assert.equal(draftAttachmentSpace(db,scope).files[0].id,upload.id);
+  assert.throws(()=>detachDraftAttachment(db,scope,file.id,'incomplete'),/变化/);
+  function protectedFile(){
+    assert.equal(draftAttachmentSpace(db,scope).files.length,0);
+    assert.throws(()=>detachDraftAttachment(db,scope,file.id,'draft'),/已被使用/);
+    assert.equal(db.attachments.length,1);
+  }
+  file.conversationId='teaching:course';protectedFile();delete file.conversationId;
+  file.sharedConversationIds=['saved'];protectedFile();delete file.sharedConversationIds;
+  file.messageId='sent';protectedFile();delete file.messageId;
+  db.messages=[{...scope,attachmentIds:[file.id]} as Database['messages'][number]];protectedFile();db.messages=[];
+  db.conversations=[{...scope,id:'main',messages:[{role:'user',attachments:[file]}]} as unknown as Database['conversations'][number]];
+  protectedFile();
+});

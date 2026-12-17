@@ -106,9 +106,21 @@ test("real chat HTTP route: Key gating, durable replay, attachment followup and 
     if (state.attachment.status === "ready") break;
     await new Promise(resolve => setTimeout(resolve, 50));
   }
+  assert.equal((await get('/api/attachments','')).status,401);
+  const unsent=await get('/api/attachments?workspaceId=space-b',cookie);
+  assert.match(unsent.headers.get('cache-control')??'',/no-store/);
+  const draftSpace=await unsent.json() as any;
+  assert.equal(draftSpace.files[0].id,attachmentId);
+  assert.doesNotMatch(JSON.stringify(draftSpace),/storagePath|PRIVATE_FIXTURE_DOCUMENT/);
+  const otherSpace=await (await get('/api/attachments?workspaceId=space-a',otherCookie)).json() as any;
+  assert.equal(otherSpace.files.length,0);assert.equal(otherSpace.usedBytes,0);
+  const removeDraft=(Cookie:string)=>fetch(base+'/api/attachments/'+attachmentId+'?mode=draft',{method:'DELETE',headers:{Cookie}});
+  assert.equal((await removeDraft(otherCookie)).ok,false);
   const input = { operationId: crypto.randomUUID(), content: "Summarize the attachment", modelId: "model", attachmentIds: [attachmentId], webSearch: false };
   const first = await post("/api/chat", input, cookie); assert.equal(first.status, 200, await first.clone().text());
   const answer = await first.json() as any;
+  assert.equal(((await (await get('/api/attachments',cookie)).json()) as any).files.length,0);
+  assert.equal((await removeDraft(cookie)).ok,false);
   assert.equal(answer.conversation.messages.length, 2);
   assert.equal(answer.message.finishReason, "length");
   assert.ok(((await (await get("/api/me/profile", cookie)).json()) as any).profile.onboarding.completedAt);

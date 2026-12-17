@@ -7,7 +7,7 @@ import { installQianhuiRoutes } from './qianhuiRoutes.js';
 import { QianhuiSourceService } from './qianhuiSource.js';
 import { installIndustryRoutes } from './industryRoutes.js';
 import { createIndustryModelRunner } from './industryModel.js';
-import { industryAttachmentReferenced } from './industryState.js';
+import { draftAttachmentSpace, detachDraftAttachment } from './draftAttachments.js';
 import { installCommerceRoutes } from './commerceRoutes.js';
 import { readCommerceImages, saveCommerceImage } from './commerceStorage.js';
 import { createReviewReplyRouter } from './reviewReplyRoutes.js';
@@ -102,7 +102,7 @@ import { effectiveModel, publishPricing, cancelScheduledPricing, publicPrices } 
 import {ExecutionPreparationStops,assertPreparedLocalExecutionActive} from './executionPreparation.js';
 import {workBatchBudget} from './executionBatchBudget.js';
 import {dependencyState,resolveWorkDependency} from './workDependencies.js';
-import { publicPayment } from "./payments.js";
+import { adminPendingPayment, publicPayment } from "./payments.js";
 import { runtimeUpdateWasCompleted } from "./runtimeUpdate.js";
 import { codexGateway, managedExecutorDistribution } from "./runtime.js";
 import { installCodexGatewayRoutes } from "./codexGateway.js";
@@ -408,6 +408,10 @@ app.post("/api/folders", ...keyAuth, asyncRoute(async (req, res) => {
   await store.mutate((db) => db.conversationFolders.push(folder)); res.json({ folder });
 }));
 
+app.get("/api/attachments", ...keyAuth, asyncRoute(async (req, res) => {
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json(draftAttachmentSpace(await store.read(), {workspaceId:req.workspaceId!, userId:req.user!.id}));
+}));
 app.post("/api/attachments", ...keyAuth, (_req, res) => res.status(409).json({ error: "附件上传已升级，请刷新页面后重试" }));
 app.post("/api/attachments/uploads", ...keyAuth, asyncRoute(async (req, res) => {
   const attachment = await attachmentService.create({ workspaceId: req.workspaceId!, userId: req.user!.id }, req.body.filename, req.body.size, req.body.mimeType);
@@ -466,7 +470,11 @@ app.get("/api/attachments/:id/content", ...keyAuth, requireGeneralAttachment, as
   fs.createReadStream(attachment.storagePath).on("error", () => res.destroy()).pipe(res);
 }));
 app.delete("/api/attachments/:id", ...keyAuth, requireGeneralAttachment, asyncRoute(async (req, res) => {
-  let storagePath = ""; await store.mutate((db) => { const index = db.attachments.findIndex((item) => item.id === req.params.id && item.workspaceId === req.workspaceId && item.userId === req.user!.id); if (index === -1) throw new Error("附件不存在"); if (db.attachments[index].messageId) throw new Error("对话中的附件不能删除"); if (industryAttachmentReferenced(db, {workspaceId:req.workspaceId!,userId:req.user!.id}, String(req.params.id))) throw new Error("附件仍被行业工作台记录使用，请保留原件"); storagePath = db.attachments[index].storagePath; db.attachments.splice(index, 1); }); if (storagePath) await removeAttachmentFiles(storagePath); res.json({ ok: true });
+  const owner = {workspaceId:req.workspaceId!, userId:req.user!.id};
+  const mode = req.query.mode === 'draft' ? 'draft' : req.query.mode === 'incomplete' ? 'incomplete' : 'legacy';
+  const removed = await store.mutate(db => detachDraftAttachment(db, owner, String(req.params.id), mode));
+  if (removed.path) await removeAttachmentFiles(removed.path);
+  res.json({ok:true, removedBytes:removed.bytes});
 }));
 
 app.get("/api/conversations", ...keyAuth, asyncRoute(async (req, res) => {
@@ -1342,7 +1350,7 @@ app.get("/api/admin/operations", ...admin, asyncRoute(async (_req, res) => {
   const usage = db.modelUsageRecords.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 200).map((item) => ({ ...item, username: db.users.find((user) => user.id === item.userId)?.username || "未知用户", modelName: db.models.find((model) => model.id === item.modelId)?.name || "已删除模型" }));
   const ledger = db.powerLedger.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 200).map((item) => ({ ...item, username: db.users.find((user) => user.id === item.userId)?.username || "未知用户" }));
   const logs = db.auditLogs.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 200).map((item) => ({ ...safeAdminAuditLog(item), actorName: db.users.find((user) => user.id === item.actorUserId)?.username || "系统" }));
-  res.json({ health, pendingOrders: pendingOrders.map((item) => ({ ...item, username: db.users.find((user) => user.id === item.userId)?.username || "未知用户" })), usage, userUsage: adminUsageSummaries(db), ledger, logs, settings: { rechargeCnyPerPower: db.settings.rechargeCnyPerPower }, summary: { users: db.users.length, reviewCalls: db.modelUsageRecords.filter((item) => item.status === "needs_review").length, unknownCostCalls: db.modelUsageRecords.filter((item) => item.costMicros === undefined).length, balanceMicros: db.powerAccounts.reduce((sum, item) => sum + item.balanceMicros, 0), chargedMicros: db.modelUsageRecords.reduce((sum, item) => sum + (item.chargedMicros ?? 0), 0), costMicros: db.modelUsageRecords.reduce((sum, item) => sum + (item.costMicros ?? 0), 0) } });
+  res.json({ health, pendingOrders: pendingOrders.map((item) => ({ ...adminPendingPayment(item), username: db.users.find((user) => user.id === item.userId)?.username || "未知用户" })), usage, userUsage: adminUsageSummaries(db), ledger, logs, settings: { rechargeCnyPerPower: db.settings.rechargeCnyPerPower }, summary: { users: db.users.length, reviewCalls: db.modelUsageRecords.filter((item) => item.status === "needs_review").length, unknownCostCalls: db.modelUsageRecords.filter((item) => item.costMicros === undefined).length, balanceMicros: db.powerAccounts.reduce((sum, item) => sum + item.balanceMicros, 0), chargedMicros: db.modelUsageRecords.reduce((sum, item) => sum + (item.chargedMicros ?? 0), 0), costMicros: db.modelUsageRecords.reduce((sum, item) => sum + (item.costMicros ?? 0), 0) } });
 }));
 app.get("/api/admin/users/:id/usage", ...admin, asyncRoute(async (req, res) => {
   const db = await store.read();

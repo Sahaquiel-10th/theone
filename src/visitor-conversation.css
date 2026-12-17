@@ -1,0 +1,66 @@
+.public-sharing-page .public-composer { grid-template-columns:minmax(0,1fr); }
+.public-sharing-page .public-composer>small { color:var(--avatar-secondary); font-size:12px; }
+.public-sharing-page .visitor-choose {
+  position:relative;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  box-sizing:border-box;
+  overflow:hidden;
+  color:var(--avatar-ink);
+  font-size:13px;
+  font-weight:500;
+  min-height:44px;
+  border-radius:8px;
+  border:1px solid var(--avatar-line);
+  background:var(--avatar-paper);
+  padding:8px 14px;
+}
+.public-sharing-page .visitor-choose:hover { background:var(--avatar-moss); }
+.public-sharing-page .visitor-choose:focus-within { outline:2px solid var(--avatar-sage); outline-offset:3px; }
+.public-sharing-page .visitor-choose[aria-disabled=true] { opacity:.55; pointer-events:none; }
+.public-sharing-page .visitor-choose input[type=file] {
+  position:absolute; inset:0; width:100%; height:100%; margin:0; padding:0; opacity:0; cursor:pointer;
+}
+.public-sharing-page .visitor-choose input::file-selector-button { cursor:pointer; }
+.visitor-file-list { border-top:1px solid var(--avatar-line); }
+.public-sharing-page .visitor-file {
+  display:flex; gap:8px; padding:12px 0;
+  border-bottom:1px solid var(--avatar-line);
+  align-items:center; flex-wrap:wrap; justify-content:flex-start;
+}
+.visitor-file>div { display:grid; min-width:0; flex:1 1 152px; gap:2px; }
+.visitor-file strong { font-size:14px; font-weight:550; }
+.visitor-file span,.visitor-remaining { color:var(--avatar-secondary); font-size:13px; }
+.visitor-file[data-state=ready] span { color:#3d644d; }
+.visitor-file[data-state=failed] span { color:var(--avatar-danger); }
+.public-sharing-page .visitor-file :is(button:not(.primary),.visitor-choose) { padding:8px 12px; min-height:42px; }
+.public-sharing-page .visitor-file button:last-child { background:transparent; border-color:transparent; color:var(--avatar-secondary); }
+.public-sharing-page .visitor-file button:last-child:not(:disabled):hover { background:var(--avatar-moss); color:var(--avatar-ink); }
+.visitor-file-summary { margin:12px 0 0; color:var(--avatar-secondary); font-size:13px; font-variant-numeric:tabular-nums; }
+.visitor-remaining { display:block; font-weight:400; }
+.visitor-full-link { display:inline-block; margin-top:12px; color:var(--avatar-ink); font-size:14px; text-underline-offset:4px; }
+.visitor-full { margin-top:24px; border-radius:12px; padding:20px; background:var(--avatar-moss); overflow-wrap:anywhere; }
+.visitor-full h2 { margin:0 0 8px; font-size:18px; line-height:1.4; font-weight:600; }
+.visitor-full p { margin:4px 0; font-size:14px; line-height:1.65; }
+.visitor-full h2+p+p { color:var(--avatar-secondary); font-size:13px; }
+.visitor-draft { margin:16px 0; padding:12px 16px; border-radius:8px; font-size:13px; background:var(--avatar-paper); }
+.visitor-draft p { white-space:pre-wrap; }
+.visitor-session-actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:16px; }
+.visitor-session-actions+p { padding-top:8px; }
+.visitor-restart .settings-dialog-body>label { display:flex; align-items:flex-start; gap:8px; font-size:14px; }
+.visitor-restart .settings-dialog-body input[type=checkbox] { width:18px; height:18px; flex:0 0 auto; }
+@media(max-width:480px) {
+  .public-sharing-page .visitor-file[data-state=failed]>div { flex:1 0 100%; }
+  .public-sharing-page .visitor-full { padding:16px; }
+  .public-sharing-page .visitor-session-actions button { flex:1 0 auto; padding-inline:12px; }
+}
+.public-sharing-page .public-composer footer .primary,
+.public-sharing-page .visitor-session-actions .primary,
+.one-settings-dialog.visitor-restart .primary { width:auto; margin-block:0; min-width:92px; }
+.public-sharing-page .public-composer footer { align-items:center; }
+.visitor-capacity,.visitor-refreshed { margin:12px 0 20px; padding:12px 16px; color:var(--avatar-ink); background:var(--avatar-moss); border-radius:8px; font-size:14px; }
+.visitor-refreshed { display:flex; gap:8px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
+.visitor-refreshed span { flex:1 1 128px; }
+.public-sharing-page .visitor-refreshed button:not(.primary) { padding:8px 12px; }
+.public-sharing-page .settings-pagination :is(span,button) { color:var(--avatar-secondary); }
