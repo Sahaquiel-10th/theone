@@ -18,7 +18,7 @@
 ## 2026-10-18 能力发现与固定流程
 
 - 新增服务器提供给调度的 function `discover_capabilities({query,industry?,category?,outputKind?,offset?})`，不是公共 HTTP 执行入口。query 最多 300 字，每页最多 8 个；返回当前已授权能力的 name/description/真实调用标识/倍率与发现信息，以及 total/nextOffset。行业影响排序，不隔绝通用能力。返回不包含提示词、凭据、平台正文或执行结果。明确只回答、不执行的请求也允许只读查目录。
-- 原官方功能草稿/认定/发布接口与执行 AI 草稿/发布接口增加可选 `discovery`：`industries/scenarios/aliases` 各最多 12 项，每项 60 字；`avoidWhen` 最多 500 字。描述不增加权限，草稿不影响已发布行为。
+- 原官方功能草稿/认定/发布接口与执行 AI 草稿/发布接口增加可选 `discovery`：`industries/scenarios/aliases` 各最多 12 项，每项 60 字；`avoidWhen` 最多 500 字，`examples` 最多 3 项，`acceptance` 最多 4 项，后两者每项最多 100 字。描述不增加权限，草稿不影响已发布行为。
 - `GET /api/admin/capabilities` 增加 `kind:workflow` 的个人使用说明卡片，展示固定阶段及触发入口；仍由超管 Key 保护。其策划模型/提示词复用 welcome_manual 配置，图片通道沿用 image_generation。
 - 资料完成继续使用原引导接口，不新增浏览器可指定任意流程、用户、Workspace 或免费次数的接口。服务端记录固定流程版本并通过已有任务引擎生成；旧接收回执与未决尝试不重跑。
 
@@ -261,6 +261,8 @@ Launcher 声明设备与 installationId 后完成签名认证。每次受保护�
 ## 模型与电力（当前）
 
 - `GET /api/models`：只返回已开放模型的 ID、展示名、类型和默认标记，不返回供应商配置、Key、系统提示词或采购成本；
+- `GET /api/me/model-quality` 返回本用户在当前空间的指南制作偏好 `enabled`、实际可用性 `active`、原因 `reason` 和可选的 `revision`。不返回网关、密钥或型号。仅限有效 Key 会话及空间成员。
+- `PATCH /api/me/model-quality` 只接受布尔值 `enabled` 和版本 `revision`。开启时必须与当前可用配置匹配，关闭时不依赖候选可用性。只改变当前用户在当前空间的偏好。丢失回执后用 GET 核对。网页功能只有已发布版本明确声明 `allowGuideModelChoice` 且满足[实测条件](ONE-GOAL-QUALITY-20261217.md)时才可使用。
 - `PATCH /api/me/model`：用户在设置深层选择自己的默认模型；
 - `GET /api/me/billing`：只返回当前 Workspace 用户的余额、账单、充值订单和用量；
 - `POST /api/me/recharge-orders`：创建充值订单。支付通道未接入前订单保持待处理；

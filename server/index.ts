@@ -1,3 +1,4 @@
+import {qualityStatus,saveQuality} from './modelQuality.js';
 import {installStudentLearningRoutes} from './studentLearningRoutes.js';
 import {FeatureConfigError} from './officialFeatures.js';
 import {legacySkillSelectionInput,prepareLegacySkillSelection,verifyLegacySkillSelection,legacySkillContext,legacySkillFeaturePrice,legacySkillKnowledgeScope,requireLegacySkillKnowledge,assertLegacySkillModel,legacySkillTools,LegacySkillSelectionError,type LegacySkillSnapshot} from './legacySkillSelection.js';
@@ -379,6 +380,14 @@ app.get("/api/models", ...keyAuth, asyncRoute(async (req, res) => {
   const db = await store.read(); const available = db.models.filter((model) => model.enabled && model.apiKey);
   const defaultModel = available.find((model) => model.id === req.user?.preferredModelId) ?? available.find((model) => model.isDefault) ?? available.find((model) => model.kind === "chat") ?? available[0];
   res.json({ models: available.slice().sort((a, b) => Number(b.id === defaultModel?.id) - Number(a.id === defaultModel?.id)).map(publicModel), defaultModelId: defaultModel?.id ?? "" });
+}));
+app.get("/api/me/model-quality", ...keyAuth, asyncRoute(async (req,res)=>{
+  res.set("Cache-Control","no-store").json(qualityStatus(await store.read(),{workspaceId:req.workspaceId!,userId:req.user!.id}));
+}));
+app.patch("/api/me/model-quality", ...keyAuth, asyncRoute(async (req,res)=>{
+  const scope={workspaceId:req.workspaceId!,userId:req.user!.id};
+  const result=await store.mutate(db=>saveQuality(db,scope,req.body));
+  res.set("Cache-Control","no-store").json(result);
 }));
 app.patch("/api/me/model", ...keyAuth, asyncRoute(async (req, res) => {
   const modelId = requiredString(req.body.modelId, "模型");

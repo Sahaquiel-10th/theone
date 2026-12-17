@@ -60,7 +60,11 @@ export function FeatureEditor({api,featureId,onChanged}:{api:typeof Api;featureI
     {values.skillAttribution!==undefined?<label>来源、许可与署名记录<textarea rows={5} maxLength={30000} disabled={busy} value={values.skillAttribution} onChange={e=>setValues({...values,skillAttribution:e.target.value})}/></label>:null}
     <DiscoveryMetadataEditor value={values.discovery} disabled={busy} onChange={discovery=>setValues({...values,discovery})}/>
     {values.experience?.mode==='image'?<p className="hint">图片功能请认定后上架给自己，在功能入口上传参考图并验证；后台文字试运行不调用图片模型。</p>:null}
-    <FeatureBuilder api={api} values={values} onChange={setValues} disabled={busy}/>
+    <FeatureBuilder api={api} values={values} onChange={next=>setValues(next.integration==='question_answer'&&next.tools?.some(t=>t.id==='oneHtml')?next:{...next,allowGuideModelChoice:undefined})} disabled={busy}/>
+    {values.integration==='question_answer'&&values.tools?.some(t=>t.id==='oneHtml')?<label>
+      <span><input type="checkbox" disabled={busy} checked={!!values.allowGuideModelChoice} onChange={e=>setValues({...values,allowGuideModelChoice:e.target.checked||undefined})}/> 允许 ONE 为分支指南网页选择模型</span>
+      <small>仅对已开启此偏好的用户生效。模型须通过同题对照，其他任务沿用本功能模型。现有上架版本不变。</small>
+    </label>:null}
     <button type="button" className="primary" disabled={busy|| (!!featureId&&!detail)} onClick={()=>void act("save")}>保存草稿</button>
     {saved&&detail?<FeatureTrial key={`${id}:${detail.revision}`} api={api} id={id} revision={detail.revision} usageMultiplier={values.usageMultiplier??.6} disabled={busy||changed||!values.modelId||values.experience?.mode==='image'||detail.status==='paused'}/>:null}
     {saved&&detail&&!detail.workspaceId?<FeatureRelease key={`release:${detail.revision}`} api={api} record={detail} disabled={busy||changed} onChanged={async()=>{const next=await api<Detail>(`/api/admin/official-features/${id}`);setDetail(next);setHistory(next);setValues(next.draft);onChanged();}}/>:null}

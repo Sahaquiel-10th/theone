@@ -10,6 +10,8 @@ import { executorDefaults, setupDefaultExecutors, updateExecutor } from "./execu
 import { defaultTaskValues } from "./aiTaskConfig.js";
 import type { OfficialFeatureRecord } from "./officialFeatures.js";
 
+import {compactDiscovery,initialCapabilityContext} from "./capabilityDiscovery.js";
+
 function fixture(): Database {
   const models = [
     { id: "gpt", model: "gpt-6.1", name: "GPT", kind: "chat", isDefault: true },
@@ -116,4 +118,24 @@ test("unified management routes require administrator Key, setup uses authentica
   assert.deepEqual(db.settings.executorProfiles, before);
   const catalog = await (await fetch(url, { headers })).json(); assert.ok(catalog.items.some((card: any) => card.executorId === "writing"));
   assert.doesNotMatch(JSON.stringify(catalog), /SECRET_DO_NOT_EXPOSE|private-provider|PRIVATE_MODEL_PROMPT/);
+});
+
+test('published samples reach only the entitled workspace, including when a different draft exists',()=>{
+ const db=fixture(),own=feature('own','a'),other=feature('b-only','b');
+ db.settings.officialFeatures=[own,other];
+ own.history[0].values.discovery={examples:['门店巡检清单'],acceptance:['逐项标明日期']};
+ own.history[0].values.knowledgeMode='required';
+ own.draft={...own.draft,discovery:{examples:['UNPUBLISHED']}};
+ other.history[0].values.discovery={examples:['OTHER_OUTPUT']};
+ const cards=routingCapabilities(db,{workspaceId:'wa',userId:'a'});
+ const selected=initialCapabilityContext(cards,'门店巡检清单',['b-only']);
+ const hint=compactDiscovery(selected.find(c=>c.featureId==='own')!);
+ assert.deepEqual(hint.discovery?.examples,['门店巡检清单']);
+ assert.deepEqual(hint.discovery?.acceptance,['逐项标明日期']);
+ assert.equal(hint.knowledgeMode,'required');
+ assert.doesNotMatch(JSON.stringify(selected.map(compactDiscovery)),/PRIVATE|UNPUBLISHED|OTHER_OUTPUT|SECRET_DO_NOT_EXPOSE/);
+ const otherHints=routingCapabilities(db,{workspaceId:'wb',userId:'b'}).map(compactDiscovery);
+ assert.match(JSON.stringify(otherHints),/OTHER_OUTPUT/);
+ assert.doesNotMatch(JSON.stringify(otherHints),/门店巡检清单|逐项标明日期/);
+ assert.throws(()=>routingCapabilities(db,{workspaceId:'wb',userId:'a'}),/空间/);
 });

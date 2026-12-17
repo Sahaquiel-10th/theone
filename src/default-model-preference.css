@@ -31,3 +31,8 @@ main.one-fluid-workspace .fluid-formal-work-layer .account-panel.account-advance
 .account-panel .one-model-preference .settings-picker button.settings-picker-trigger{
   width:100%;min-width:0;max-width:420px;justify-content:space-between;
 }
+.one-guide-quality{display:grid;gap:6px;padding-block-start:12px;border-block-start:1px solid color-mix(in srgb,currentColor 12%,transparent)}
+.one-guide-quality>div{display:flex;align-items:center;justify-content:space-between;gap:4px 12px;flex-wrap:wrap;font-size:14px}
+.one-guide-quality button{border:1px solid color-mix(in srgb,currentColor 25%,transparent);font:inherit;font-size:13px;color:inherit;background:transparent;cursor:pointer;padding:8px 12px;min-height:40px;border-radius:12px;justify-self:start}
+.one-guide-quality button:hover{background:color-mix(in srgb,currentColor 6%,transparent)}
+.one-guide-quality button:disabled{cursor:wait;opacity:.65}

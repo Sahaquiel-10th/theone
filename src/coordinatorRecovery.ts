@@ -2,7 +2,7 @@ import {COORDINATOR_INPUT_TOO_LONG_COPY} from './coordinatorInput.js';
 /** Public, reviewed diagnostics only. Never attach raw provider errors or arguments. */
 export const coordinatorFailureCodes = [
   'model_unavailable','model_timeout','model_rate_limited','model_auth','model_request_rejected',
-  'model_empty','model_invalid_response','model_incomplete','model_filtered','tool_incomplete','step_limit','tool_limit','tool_invalid','artifact_input_invalid',
+  'model_empty','model_invalid_response','model_incomplete','model_filtered','tool_incomplete','step_limit','tool_limit','tool_invalid','artifact_input_invalid','artifact_missing',
   'tool_parameters_failed','input_template_required','tool_configuration_unavailable','tool_effect_unconfirmed',
   'feature_unavailable','model_unconfigured','power_insufficient','budget_exceeded','billing_unavailable',
   'key_required','source_authorization','source_unavailable','source_context_unavailable','notion_authorization','notion_unconfirmed',
@@ -41,6 +41,7 @@ const failureCopy:Record<CoordinatorFailureCode,string>={
   step_limit:'这轮停在任务安排这一步，已经达到本轮步骤上限。请把接下来要做的一步单独交给我；有任务卡时，先打开看看已有进展。',
   tool_limit:'这轮停在调用功能这一步：模型一次给了过多或重复的指令，新的指令没有执行。请把下一步单独交给我，不用重做已有成果。',
   tool_invalid:'这一步的功能参数没接好，尚未执行。原要求已保留；你不用猜参数或重新选择功能。请查看本次问题记录，由 ONE 检查内部配置后再继续。',
+  artifact_missing:'这一步没有生成可打开的文件，原要求还在。请在这件任务里告诉我“只补缺的文件”，我会先核对已有成果。',
   artifact_input_invalid:'这份文件的生成格式没有通过检查，尚未进入保存。已有成果仍保留；这一步已停止，请先查看已有内容，不用猜列名、公式或反复重发要求。',
   tool_parameters_failed:'这一步的参数在内部修正后仍没接好，当前已停止，不会反复生成。原要求和已有成果保留；可以先查看已有内容，问题记录供支持人员处理。',
   input_template_required:'这一步需要你提供本次要填写的模板。请上传这次使用的 XLSX 文件，或明确选择已经授权的那一份；已有成果保留，补齐后再从这一步继续。',

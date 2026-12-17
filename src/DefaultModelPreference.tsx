@@ -1,16 +1,20 @@
-import {useEffect,useRef} from 'react';
+import {GuideModelPreference} from './GuideModelPreference';
+import type {QualityRequest} from './modelQuality';
+import {useEffect,useRef,useState} from 'react';
 import type {ModelPreference} from './modelPreference';
 import {ChevronDown} from 'lucide-react';
 import {SearchPicker} from './SettingsControls';
 import './default-model-preference.css';
 
-export function DefaultModelPreference({value,pinnedId,onSelect,onCheck}:{
+export function DefaultModelPreference({value,pinnedId,onSelect,onCheck,api}:{
+  api?:QualityRequest;
   value:ModelPreference;
   pinnedId?:string;
   onSelect:(id:string)=>Promise<void>;
   onCheck:()=>Promise<void>;
 }){
   const {models,defaultModelId,phase,requestedId}=value;
+  const [open,setOpen]=useState(false);
   const panel=useRef<HTMLDetailsElement>(null);
   function showSelection(){
     if(panel.current?.open&&panel.current.getClientRects().length)
@@ -31,7 +35,7 @@ export function DefaultModelPreference({value,pinnedId,onSelect,onCheck}:{
     :phase==='unknown'?`暂时无法确认保存结果。本页仍使用「${current}」作为偏好。`
     :phase==='unchanged'?(requested?`未切换到「${requested}」。仍用「${current}」。`:'所选模型暂不可用，请从列表重新选择。')
     :'';
-  return <details ref={panel} onToggle={showSelection} className="account-panel account-span-full account-advanced-settings">
+  return <details ref={panel} onToggle={e=>{setOpen(e.currentTarget.open);showSelection();}} className="account-panel account-span-full account-advanced-settings">
     <summary><span>高级设置 · 默认模型</span>
       <span className="model-current">{phase==='unknown'?'待核对':current}</span><ChevronDown size={15} aria-hidden="true"/>
     </summary>
@@ -46,7 +50,8 @@ export function DefaultModelPreference({value,pinnedId,onSelect,onCheck}:{
       </div>:null}
       {pinned&&pinnedId!==defaultModelId?<p><strong>当前对话或草稿仍使用「{pinned}」。</strong></p>:null}
       <p>从主对话的下一条消息起使用这项偏好。新对话也会沿用，进行中的任务不变。</p>
-      <p>分身和 Skills 可以单独指定模型。ONE 也会根据任务需要选用模型。</p>
+      <p>分身和已指定模型的功能沿用各自设置。</p>
+      {api&&open?<GuideModelPreference api={api} current={defaultModelId} disabled={busy}/>:null}
     </div>
   </details>;
 }

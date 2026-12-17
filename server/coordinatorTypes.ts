@@ -2,6 +2,8 @@ import type { ExecutorValues } from "./executorProfiles.js";
 import type { OfficialFeatureValues } from "./officialFeatures.js";
 import type { CredentialBinding } from "./featureCredentials.js";
 export type WorkRun = {
+  guideModelPaused?:true;
+  guideModelChoice?:import('./modelQuality.js').GuideModelChoice;
   /** Exact original input is bound by the server, never copied by the router. */
   inputSource?:import('./taskInputSource.js').TaskInputSourceReference;
   materialScope?:'current'|'conversation';

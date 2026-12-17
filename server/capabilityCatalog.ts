@@ -21,6 +21,7 @@ export type CapabilityCard = {
   description: string;
   category?:string;
   discovery?:DiscoveryMetadata;
+  knowledgeMode?:'none'|'optional'|'required';
   sourceId?:string;
   workflowId?:string;
   entryPoints?:string[];
@@ -138,7 +139,7 @@ function featureCard(db: Database, record: NonNullable<Database["settings"]["off
   const available = record.status === "approved" && !!release && !!version && !!model;
   return {
     id: `feature:${record.id}`, kind: "feature", mode, name: values.name, description: values.description,
-    category:values.category??'general',discovery:values.discovery,
+    category:values.category??'general',discovery:values.discovery,knowledgeMode:values.knowledgeMode,
     version: version?.version ?? 0, modelId: values.modelId, modelName: model?.name,
     available, unavailableReason: available ? undefined : record.status === "paused" ? "已停用" : !release ? "尚未上架给使用者" : "发布版本或执行模型不可用",
     outputKinds: mode === "image" ? ["image"] : ["text"], tools: values.tools?.map((tool) => tool.id) ?? [],
