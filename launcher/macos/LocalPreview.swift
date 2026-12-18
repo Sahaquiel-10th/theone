@@ -11,6 +11,7 @@ final class LocalPreview: @unchecked Sendable {
     private var startupReplied = false
     private var stopped = false
     private var address: String?
+    private let verifiedDocument: String?
     private let files: MacLocalFiles
     private let entry: String
     private let prefix: String
@@ -18,11 +19,15 @@ final class LocalPreview: @unchecked Sendable {
     private let present: @Sendable () -> Bool
     private let expires = Date().addingTimeInterval(30 * 60)
 
-    init(root: String, entry: String, present: @escaping @Sendable () -> Bool) throws {
+    init(root: String, entry: String, digest: String? = nil, present: @escaping @Sendable () -> Bool) throws {
         guard !entry.hasPrefix("/"), !entry.contains("\\"), !entry.split(separator: "/").contains(where: { $0 == ".." || $0.hasPrefix(".") }),
               ["html", "htm"].contains(URL(fileURLWithPath: entry).pathExtension.lowercased()) else { throw LocalFileFailure.message("请选择授权目录内的 HTML 相对路径") }
         self.files = try MacLocalFiles(root: root)
-        _ = try files.read(entry)
+        let body = try files.read(entry)
+        if let digest {
+            guard ProposalFile.validated(entry), ProposalFile.digest(body)==digest else {throw LocalFileFailure.message("proposal_changed")}
+            verifiedDocument=try ProposalFile.isolated(body)
+        } else {verifiedDocument=nil}
         self.entry = URL(fileURLWithPath: entry).lastPathComponent
         let parts = entry.split(separator: "/").dropLast()
         self.prefix = parts.isEmpty ? "" : parts.joined(separator: "/") + "/"
@@ -115,6 +120,10 @@ final class LocalPreview: @unchecked Sendable {
         guard let path = raw.removingPercentEncoding, path.hasPrefix("/\(token)/") else { return response("404 Not Found") }
         let relative = String(path.dropFirst(token.count + 2))
         guard !relative.isEmpty, !relative.split(separator: "/").contains(where: { $0 == ".." || $0.hasPrefix(".") }), let mime = Self.mime(relative) else { return response("404 Not Found") }
+        if let verifiedDocument {
+            guard relative==entry else {return response("404 Not Found")}
+            return response("200 OK",verifiedDocument,mime)
+        }
         do { return response("200 OK", try files.read(prefix + relative), mime) }
         catch { return response("404 Not Found") }
     }
@@ -148,9 +157,9 @@ actor LocalPreviewManager {
     func stopAll() { for preview in previews.values { preview.stop() }; previews.removeAll() }
     func stop(_ taskId: String) { previews.removeValue(forKey: taskId)?.stop() }
     func status(_ taskId: String) -> String { previews[taskId]?.currentURL() ?? "" }
-    func start(_ taskId: String, root: String, entry: String, present: @escaping @Sendable () -> Bool) async throws -> String {
+    func start(_ taskId: String, root: String, entry: String, digest: String? = nil, present: @escaping @Sendable () -> Bool) async throws -> String {
+        let preview = try LocalPreview(root: root, entry: entry, digest:digest, present: present)
         stopAll()
-        let preview = try LocalPreview(root: root, entry: entry, present: present)
         previews[taskId] = preview
         do {
             let url = try await preview.start()
@@ -161,5 +170,122 @@ actor LocalPreviewManager {
             if previews[taskId] === preview { stop(taskId) } else { preview.stop() }
             throw error
         }
+    }
+}
+
+// Inspect the requested static document entirely on the original Mac.
+// No file URL, browser profile, page JavaScript or external requests.
+import WebKit
+import CryptoKit
+
+enum ProposalFile {
+    static func validated(_ path: String) -> Bool {
+        path.range(of: #"^ONE-提案-[a-f0-9]{16}\.html$"#,options:.regularExpression) != nil
+    }
+    static func digest(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+    static func body(root: String, path: String) throws -> String {
+        guard validated(path), let text = try? MacLocalFiles(root: root).read(path), !text.isEmpty else {
+            throw LocalFileFailure.message("proposal_missing")
+        }
+        return text
+    }
+    static let policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; connect-src 'none'"
+    static func isolated(_ html: String) throws -> String {
+        // Reject active content before even loading our isolated view. The CSP
+        // also governs CSS, SVG subresources and browser preloads.
+        let forbidden = #"(?i)<\s*(?:script|iframe|object|embed|base|link|frame|form|audio|video|source|portal)\b|<\s*meta\b[^>]*http-equiv|\s(?:srcset|ping|on[a-z]{3,})\s*=|@import\b"#
+        guard html.range(of: forbidden,options:.regularExpression)==nil else { throw LocalFileFailure.message("proposal_content") }
+        return "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"\(policy)\">"+html
+    }
+}
+
+@MainActor
+enum ProposalReview {
+    private static func evaluate(_ web: WKWebView, _ script: String) async throws -> Any {
+        try await withCheckedThrowingContinuation { continuation in
+            web.evaluateJavaScript(script, in: nil, in: .defaultClient) { result in
+                continuation.resume(with: result)
+            }
+        }
+    }
+
+    private static let inspect = #"""
+    (()=>{
+      const body=document.body, root=document.documentElement;
+      if(!document.title.trim() || !body?.querySelector('h1')?.innerText.trim() ||
+         !document.querySelector('meta[name=viewport]') || body.innerText.trim().length<40 ||
+         document.querySelector('script,iframe,object,form,base,link,embed') ||
+         [...document.querySelectorAll('[src]')].some(i=>!/^data:image\/(?:jpeg|jpg|png|gif|webp);base64,/i.test(i.getAttribute('src'))) ||
+         [...document.images].some(i=>!i.complete||!i.naturalWidth))return 'proposal_content';
+      if(root.scrollWidth>innerWidth+2||body.scrollWidth>innerWidth+2||
+         [...body.querySelectorAll('p,td,th,h1,h2,h3,li')].some(e=>e.clientWidth&&e.scrollWidth>e.clientWidth+2&&getComputedStyle(e).overflowX==='hidden'))return 'proposal_layout';
+      const targets=[...document.querySelectorAll('[id]')].map(i=>i.id);
+      if(new Set(targets).size!==targets.length)return 'proposal_links';
+      for(const el of document.querySelectorAll('[href]')){
+         const raw=el.getAttribute('href');
+         if(!raw?.startsWith('#')||raw.length<2)return 'proposal_links';
+         try{if(!document.getElementById(decodeURIComponent(raw.slice(1))))return 'proposal_links';}catch{return 'proposal_links'}
+      }
+      const groups=[...document.querySelectorAll('[data-one-total]')];
+      const money=(node,cents)=>{
+        if(!node||!/^-?\d+$/.test(cents)||!Number.isSafeInteger(+cents))return false;
+        const raw=node.innerText.trim().replace(/^[¥￥]\s*/,'').replace(/元$/,'').trim();
+        if(!/^-?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(raw))return false;
+        return Math.round(Number(raw.replaceAll(',',''))*100)===+cents;
+      };
+      if(!groups.length&&/(?:总计|小计|合计|总价|共计)\s*[：:]?\s*[¥￥]?\s*\d/.test(body.innerText))return 'proposal_amount';
+      if([...document.querySelectorAll('[data-one-cents],[data-one-sum]')].some(x=>!x.closest('[data-one-total]')))return 'proposal_amount';
+      for(const g of groups){
+        const parts=[...g.querySelectorAll('[data-one-cents]')],sum=g.dataset.oneTotal;
+        if(!parts.length||g.querySelector('[data-one-total]')||g.querySelectorAll('[data-one-sum]').length!==1||
+           !money(g.querySelector('[data-one-sum]'),sum)||parts.some(n=>!money(n,n.dataset.oneCents))||
+           parts.reduce((v,n)=>v+BigInt(n.dataset.oneCents),0n)!==BigInt(sum))return 'proposal_amount';
+      }
+      const print=[...document.styleSheets].some(s=>[...s.cssRules].some(r=>r.media?.mediaText.includes('print')&&r.cssRules?.length));
+      return print?JSON.stringify({title:document.title.trim(),count:groups.length}):'proposal_print';
+    })()
+    """#
+
+    static func run(root: String,path: String) async throws -> String {
+        let html = try ProposalFile.body(root: root, path:path)
+        let page = try ProposalFile.isolated(html)
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        let web = WKWebView(frame: CGRect(x:0,y:0,width:1280,height:880),configuration:config)
+        defer { web.stopLoading() }
+        guard web.loadHTMLString(page,baseURL:nil) != nil else {throw LocalFileFailure.message("proposal_content")}
+        var result: [String:Any] = [:]
+        for width in [1280,390,320] {
+            web.setFrameSize(NSSize(width:CGFloat(width),height:880))
+            var ready = false
+            for _ in 0..<100 {
+                try await Task.sleep(nanoseconds: 50_000_000)
+                if !web.isLoading, let complete = try? await evaluate(web, "document.readyState==='complete' && !!document.body && innerWidth===\(width)") as? Bool, complete {
+                    ready = true; break
+                }
+            }
+            guard ready, let value = try await evaluate(web, inspect) as? String else {throw LocalFileFailure.message("proposal_layout")}
+            if value.hasPrefix("proposal_") { throw LocalFileFailure.message(value) }
+            guard let report = try JSONSerialization.jsonObject(with: Data(value.utf8)) as? [String:Any],
+                  let title=report["title"] as? String, let groups=report["count"] as? Int else { throw LocalFileFailure.message("proposal_content") }
+            result=["title":title,"path":path,"digest":ProposalFile.digest(html),"layout":true,"links":true,"amountGroups":groups]
+        }
+        web.setFrameSize(NSSize(width:794,height:1123))
+        // Render the print stylesheet in an isolated world before creating
+        // the PDF. The bytes are discarded on this device.
+        let printReady = try await evaluate(web, #"""
+          (()=>{
+             for(const s of document.styleSheets)for(const r of s.cssRules)
+               if(r.media?.mediaText.includes("print"))r.media.mediaText="all";
+             return document.body.innerText.trim().length>=40&&document.documentElement.scrollWidth<=796;
+          })()
+        """#)
+        guard printReady as? Bool == true, let pdf=try? await web.pdf(configuration: WKPDFConfiguration()),pdf.count>300 else { throw LocalFileFailure.message("proposal_print") }
+        guard try ProposalFile.body(root:root,path:path)==html else {throw LocalFileFailure.message("proposal_changed")}
+        result["print"]=true
+        return String(decoding: try JSONSerialization.data(withJSONObject:result),as:UTF8.self)
     }
 }

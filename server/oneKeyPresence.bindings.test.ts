@@ -4,19 +4,37 @@ import {WebSocket} from 'ws';
 import {OneKeyPresence,executionTaskBinding} from './oneKeyPresence.js';
 import {ExecutionRoundChangedError} from './executionService.js';
 import {executionConnectors} from './connectors/execution.js';
+import {terminalReceiptCapability} from './executionTerminalReceipt.js';
 
 const installationId='a'.repeat(32);
 const task={id:'task-a',workspaceId:'workspace-a',userId:'user-a',deviceId:'device-a',installationId,
   status:'queued',targetName:'/synthetic/original',providerThreadId:'thread-original',reportRound:2};
 function fixture(capabilities=['task_directory_binding_v1']){
   const db={oneKeyDevices:[{id:task.deviceId,workspaceId:task.workspaceId,userId:task.userId,status:'active'}],executionTasks:[{...task}]};
-  const presence=new OneKeyPresence({read:async()=>db} as any),frames:any[]=[];
+  const presence=new OneKeyPresence({read:async()=>db,mutate:async(fn:(database:typeof db)=>unknown)=>fn(db)} as any),frames:any[]=[];
   const socket={readyState:WebSocket.OPEN,send(payload:string,callback:(e?:Error)=>void){frames.push(JSON.parse(payload));callback();}};
   (presence as any).sockets.set(task.deviceId,socket);
   (presence as any).states.set(socket,{authenticated:true,installationId,capabilities:new Set(capabilities),runtime:{platform:'macos'}});
   (presence as any).gatewayConfiguration=async()=>undefined;
   return{db,presence,socket,frames};
 }
+test('proposal execution attaches private excerpts only to an authorized gateway frame, never the attempt record',async()=>{
+ const f=fixture(['task_directory_binding_v1',terminalReceiptCapability]);
+ const stored=f.db.executionTasks[0];
+ Object.assign(stored,{provider:'codex',proposal:{round:2,path:'synthetic.html'},instruction:'saved'});
+ let attachments=0;
+ const handoff={instruction:'saved',attach(){attachments++;return 'saved plus synthetic private excerpt';}};
+ const start=()=>f.presence.startExecution(task.deviceId,task.id,'saved',installationId,2,handoff);
+ await assert.rejects(start,/个人账号/);assert.equal(attachments,0);
+ (f.presence as any).gatewayConfiguration=async()=>({enabled:true});
+ await assert.rejects(()=>f.presence.startExecution(task.deviceId,task.id,'saved',installationId,2),/个人账号/);
+ assert.equal(f.frames.length,0);
+ await start();
+ assert.equal(attachments,1);
+ assert.equal(f.frames[0].instruction,'saved plus synthetic private excerpt');
+ assert.ok(f.frames[0].attemptId);
+ assert.doesNotMatch(JSON.stringify(f.db),/private excerpt/);
+});
 test('server task binding is a whitelist of exact durable owner, original folder and original thread',()=>{
   assert.deepEqual(executionTaskBinding({...task,gatewayToken:'must-not-leak',instruction:'private-content'} as any,true),
     {workspaceId:task.workspaceId,userId:task.userId,deviceId:task.deviceId,installationId,taskId:task.id,targetName:task.targetName,providerThreadId:task.providerThreadId});

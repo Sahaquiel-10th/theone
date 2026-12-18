@@ -1,5 +1,5 @@
 import type { Store } from "../db.js";
-import type { KnowledgeConnection } from "../types.js";
+import type { Database, KnowledgeConnection } from "../types.js";
 import { ConnectorRegistry } from "../connectors/registry.js";
 import { getnoteConnector } from "../connectors/getnote.js";
 import type { KnowledgeChunk } from "./provider.js";
@@ -85,11 +85,14 @@ export class KnowledgeService {
     return result.chunks;
   }
 
-  async recallWithDiagnostics(workspaceId: string, query: string, topK = 5, allowedConnectionIds?: readonly string[], userId?: string, options?:{retry?:boolean;dateRange?:KnowledgeDateRange}): Promise<KnowledgeRecallResult> {
+  async recallWithDiagnostics(workspaceId: string, query: string, topK = 5, allowedConnectionIds?: readonly string[], userId?: string, options?:{retry?:boolean;dateRange?:KnowledgeDateRange;assertCurrent?:(db:Database)=>void}): Promise<KnowledgeRecallResult> {
     topK = Number.isFinite(topK) ? Math.max(1, Math.min(10, Math.floor(topK))) : 5;
     if (options?.dateRange && !validKnowledgeDateRange(options.dateRange)) throw new Error('知识检索日期范围无效');
     const dateRange = options?.dateRange;
     const db = await this.store.read();
+    // A scoped handoff may bind a particular account, not only a connector
+    // row ID. Check against the snapshot the adapter is actually going to use.
+    options?.assertCurrent?.(db);
     if (companyWorkspace(db, workspaceId)) {
       if (!userId) throw new Error("企业知识检索缺少员工身份");
       const permitted = db.knowledgeConnections.filter(c => c.workspaceId === workspaceId && ["connected", "error"].includes(c.status) && canReadKnowledge(db, {workspaceId,userId}, c.id)).map(c => c.id);
@@ -119,6 +122,7 @@ export class KnowledgeService {
       for(;;){
         attempts++;
         const fresh=await this.store.read();
+        options?.assertCurrent?.(fresh);
         if(snapshot&&userId&&(!fresh.knowledgeConnections.some(c=>c.id===snapshot.id&&c.workspaceId===workspaceId&&['connected','error'].includes(c.status)&&c.clientId===snapshot.clientId&&c.encryptedApiKey===snapshot.encryptedApiKey&&c.encryptedAccessToken===snapshot.encryptedAccessToken)||!canReadKnowledge(fresh,{workspaceId,userId},snapshot.id)))throw new Error('知识授权已撤销');
         try {
           const count=dateRange?10:topK;

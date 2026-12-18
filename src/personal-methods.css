@@ -1,0 +1,83 @@
+/* Keep the result controls next to the work, outside the scrolling composer. */
+.method-result {display:grid;gap:4px;margin-top:7px;min-width:0;max-width:100%;font:inherit;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+.method-result-actions,.method-next,.method-result-actions>span {display:flex;align-items:center;flex-wrap:wrap;gap:2px 9px;min-width:0}
+.method-result-actions>span {gap:4px;color:var(--fluid-muted,var(--studio-muted,#546760))}
+.method-result-actions>span[role=alert] {flex-basis:100%;color:inherit}
+.method-result button,.one-studio .method-result button,.one-settings-dialog .method-result button {
+ display:inline-flex;gap:5px;align-items:center;justify-content:flex-start;cursor:pointer;
+ font:inherit;line-height:1.6;text-align:left;white-space:normal;overflow-wrap:anywhere;
+ min-width:0;max-width:100%;min-height:34px;padding:5px 3px;color:inherit;background:transparent;border:0;border-radius:6px
+}
+.method-result button svg,.method-result-actions>span svg {flex:none}
+.method-next {flex-wrap:nowrap;gap:4px;font-size:12px;color:var(--fluid-muted,var(--studio-muted,#546760))}
+.method-next>button[aria-label] {flex:none;min-width:30px;justify-content:center}
+.method-result button:hover,.one-studio .method-result button:hover {text-decoration:underline;text-underline-offset:4px}
+.one-studio .studio-composer .composer-feature-picker>header .personal-methods-open {
+ min-height:28px;margin-left:auto;font:inherit;font-size:12px;padding:3px 8px;
+ border:1px solid var(--fluid-line,var(--studio-line,#cbd8d3));border-radius:9px;background:transparent;color:inherit
+}
+.one-settings-dialog.personal-methods {
+ --m-ink:#203833;--m-muted:#516760;--m-line:#ccd8d2;--m-paper:#fffefa;
+ --m-tint:#e9f0ec;--m-focus:#266952;--m-error:#8c3423;
+ width:min(540px,calc(100vw - 24px));max-height:calc(100dvh - 32px);
+ background:var(--m-paper);color:var(--m-ink);border-color:var(--m-line);
+ line-height:1.65;overscroll-behavior:contain;overflow-wrap:anywhere
+}
+.personal-methods>header {position:sticky;top:0;z-index:1;padding:20px 24px 12px;background:var(--m-paper)}
+.personal-methods .settings-dialog-body {padding:6px 24px 24px}
+.personal-methods .settings-dialog-body>[tabindex] {outline:none}
+.personal-methods .method-form,.personal-methods .method-editor {box-sizing:border-box;display:flex;flex-direction:column;align-items:stretch;min-width:0;width:100%;gap:14px;padding:0;margin:0;border:0}
+.personal-methods .method-form :is(h3,p,ul,li) {list-style:none;margin:0;padding:0;max-width:100%;min-width:0}
+.personal-methods .method-form h3 {font-size:17px;line-height:1.5}
+.personal-methods .method-form small,.personal-methods .method-muted {color:var(--m-muted);font-size:13px;display:block}
+.personal-methods .method-form .method-instructions {padding:14px 15px;font-size:14px;line-height:1.75;white-space:pre-wrap;border-radius:14px;background:var(--m-tint)}
+.personal-methods .method-actions,.personal-methods .method-tabs {display:flex;align-items:center;gap:4px 7px;flex-wrap:wrap}
+dialog.one-settings-dialog.personal-methods .method-form button,dialog.one-settings-dialog.personal-methods .method-feedback button {
+ display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:38px;
+ padding:6px 12px;border:1px solid transparent;border-radius:10px;
+ background:transparent;color:var(--m-ink);font:inherit;font-size:14px;line-height:1.55;
+ text-align:left;white-space:normal;overflow-wrap:anywhere;min-width:0;max-width:100%;cursor:pointer
+}
+dialog.one-settings-dialog.personal-methods .method-form button.method-back {align-self:flex-start;padding-inline:0;color:var(--m-muted);min-height:30px}
+dialog.one-settings-dialog.personal-methods .method-form button.primary {width:auto;margin:0;background:var(--m-ink);color:var(--m-paper);padding:8px 16px;min-height:42px}
+dialog.one-settings-dialog.personal-methods .method-form button[aria-pressed=true] {background:var(--m-tint);border-color:var(--m-line);font-weight:600}
+dialog.one-settings-dialog.personal-methods .method-form button.method-secondary {color:var(--m-ink);border-color:var(--m-line)}
+dialog.one-settings-dialog.personal-methods .method-form button:not(:disabled):hover {background:var(--m-tint);color:var(--m-ink)}
+dialog.one-settings-dialog.personal-methods .method-form button.primary:hover {background:var(--m-focus);color:#fff}
+dialog.one-settings-dialog.personal-methods .method-form button:disabled {opacity:.6;cursor:wait}
+.personal-methods .method-form .method-card {display:flex;align-items:center;gap:9px;padding:10px 0;border-top:1px solid var(--m-line)}
+.personal-methods .method-form .method-card>button.method-secondary {flex:none}
+.personal-methods .method-form .method-card>button.method-preview {flex:1;justify-content:space-between;border:0;padding:8px 6px}
+.personal-methods .method-preview>span {display:grid;gap:3px;text-align:left;min-width:0}
+.personal-methods .method-preview>svg {flex:none;color:var(--m-muted)}
+.personal-methods .method-preview .method-excerpt {display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:2;font-size:13px;line-height:1.6}
+.personal-methods .method-form .method-choice {display:grid;gap:7px;border-top:1px solid var(--m-line);padding:12px 0}
+.personal-methods .method-search {display:flex;align-items:center;gap:8px;padding-inline:12px;border:1px solid var(--m-line);border-radius:12px}
+.personal-methods .method-form .method-search input {flex:1;min-width:0;min-height:40px;border:0;outline:none;background:none;color:inherit;padding:6px 0}
+.personal-methods .method-editor>label {display:grid;gap:7px;font-weight:600}
+.personal-methods .method-editor :is(input,textarea) {
+ box-sizing:border-box;min-width:0;width:100%;min-height:42px;padding:9px 11px;
+ background:var(--m-paper);color:inherit;font:inherit;font-size:14px;font-weight:400;line-height:1.6;
+ border:1px solid var(--m-line);border-radius:10px;resize:vertical
+}
+.personal-methods .method-checks {display:grid;gap:5px}
+.personal-methods .method-checks label {display:flex;align-items:center;gap:10px;min-height:40px;cursor:pointer}
+.personal-methods .method-checks input {flex:none;height:18px;width:18px;accent-color:var(--m-focus)}
+.personal-methods .method-feedback {display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 0 13px;padding:10px 12px;background:var(--m-tint);border-radius:12px}
+.personal-methods .method-feedback>span {flex:1;min-width:0}
+.personal-methods .method-feedback.is-problem {color:var(--m-error)}
+dialog.one-settings-dialog.personal-methods .method-feedback button {padding:0;min-height:30px;text-decoration:underline;text-underline-offset:4px}
+.personal-methods :is(button,textarea,input):focus-visible,.personal-methods .method-search:focus-within,.method-result button:focus-visible {outline:2px solid var(--m-focus,var(--fluid-focus,#266952));outline-offset:2px}
+@media(max-width:540px){
+ .personal-methods>header {padding:14px 15px 10px}
+ .personal-methods .settings-dialog-body {padding:6px 15px 20px}
+ .personal-methods .method-tabs {gap:4px}
+ dialog.one-settings-dialog.personal-methods .method-tabs button {padding:6px 8px;font-size:13px;min-height:42px}
+ dialog.one-settings-dialog.personal-methods .method-form button,.personal-methods .method-form .method-checks label {min-height:42px}
+ .personal-methods .method-editor :is(input,textarea),.personal-methods .method-form .method-search input {font-size:16px}
+ .one-studio .method-result button,.one-settings-dialog .method-result button {min-height:40px}
+}
+@media(prefers-color-scheme:dark){
+ .one-settings-dialog.personal-methods {--m-ink:#e4efe7;--m-paper:#20312f;--m-muted:#b3c9bf;--m-line:#49635d;--m-tint:#304741;--m-focus:#497e69;--m-error:#ffceab}
+ .one-settings-dialog.personal-methods .settings-icon-button {color:var(--m-ink)}
+}

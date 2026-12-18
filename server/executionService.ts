@@ -1,5 +1,6 @@
 import type { Database, ExecutionEvent, ExecutionTask, Message, MessageRecord } from "./types.js";
 import { createHash } from "node:crypto";
+import {proposalView} from './localProposal.js';
 import {executionNeedsReview} from '../src/executionReview.js';
 import {localExecutionCapabilityGuidance} from './localDocumentPolicy.js';
 import {resolveTaskInputSource,formatTaskInputSource,TaskInputSourceError,type TaskInputSource} from './taskInputSource.js';
@@ -120,7 +121,7 @@ export function saveExecutionReceipt(database: Database, task: ExecutionTask) {
 
 /** Bounded, owned results for dispatcher reads; output remains untrusted data. */
 export function executionReceipts(database: Database, workspaceId: string, userId: string, conversationId?: string) {
-  return database.messages.filter(m => m.workspaceId === workspaceId && m.userId === userId && (!conversationId || m.conversationId === conversationId) && m.id.startsWith("execution_receipt_"))
+  return database.messages.filter(m => m.workspaceId === workspaceId && m.userId === userId && (!conversationId || m.conversationId === conversationId) && (m.id.startsWith("execution_receipt_")||m.id.startsWith("execution_proposal_")))
     .sort((a,b) => a.createdAt.localeCompare(b.createdAt)).slice(-3).map(m => ({ conversationId: m.conversationId, receiptId: m.id, content: m.content.slice(0, 6000), createdAt: m.createdAt }));
 }
 
@@ -227,8 +228,8 @@ export function buildExecutionCompilerMessages(records: MessageRecord[], sourceM
 export function publicExecutionTask(task: ExecutionTask, scope?: ExecutionDeviceScope) {
   const { instruction: _instruction, deviceId: _deviceId, deliveryAttempt: _attempt,
     terminalReceipt: _receipt, transportInterruption: _transport, executionSafetyHold: _hold,
-    executorFailure: _executorFailure, ...safe } = task;
-  return { ...safe, resultDeliveryPending: executionDeliveryPending(task), requiresExecutionCheck: Boolean(task.executionSafetyHold),
+    proposal: _proposal, executorFailure: _executorFailure, ...safe } = task;
+  return { ...safe, ...(task.proposal?{proposal:proposalView(task,scope)}:{}),resultDeliveryPending: executionDeliveryPending(task), requiresExecutionCheck: Boolean(task.executionSafetyHold),
     ...(scope ? {blocksCurrentDevice: executionBlocksDevice(task, scope)} : {}) };
 }
 

@@ -24,7 +24,7 @@ export function executionConnectors(presence: ExecutionPresence, local: LocalExe
       if (provider === "local_agent" ? !isLocal : !(presence.supportsCodex?.(device.id, scope.installationId) ?? !isLocal)) return { state: "unavailable", code: "RUNTIME_NOT_SELECTED", message: "当前启动器没有此执行能力", evidence: "transport" };
       return { state: "transport_ready", code: "TRANSPORT_CONNECTED", message: "本机通道在线；运行环境、账号和目录权限仍需执行时确认", evidence: "transport" };
     },
-    async dispatch(action, task, instruction, expectedRound) {
+    async dispatch(action, task, instruction, expectedRound, handoff) {
       if (action === "cancel") {
         if (provider === "local_agent") await local.cancel(task.id, expectedRound);
         else await presence.cancelExecution(task.deviceId, task.id, task.installationId, expectedRound);
@@ -33,8 +33,8 @@ export function executionConnectors(presence: ExecutionPresence, local: LocalExe
       const round = expectedRound ?? task.reportRound ?? 0;
       assertExecutionDispatchRound(task, round);
       if (provider === "local_agent") await local.start(task.id, action === "continue" ? instruction : undefined, round);
-      else if (action === "start") await presence.startExecution(task.deviceId, task.id, task.instruction, task.installationId, round);
-      else await presence.continueExecution(task.deviceId, task.id, instruction!, task.installationId, round);
+      else if (action === "start") await presence.startExecution(task.deviceId, task.id, task.instruction, task.installationId, round, handoff);
+      else await presence.continueExecution(task.deviceId, task.id, instruction!, task.installationId, round, handoff);
     }
   }));
 }

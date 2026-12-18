@@ -2,15 +2,15 @@ import {useEffect, useRef, useState} from 'react';
 import {previewReceiptMatches, previewUnavailableMessage,staticPreviewAvailability, type PreviewReply} from './staticPreviewState';
 import type {LocalDeviceReadiness} from './localDeviceReadiness';
 
-export function StaticPreviewPanel({taskId, request,readiness}: {taskId: string; readiness?:LocalDeviceReadiness;request: (action: 'start' | 'stop' | 'status', path?: string) => Promise<PreviewReply>}) {
+export function StaticPreviewPanel({taskId,request,readiness,entry='index.html'}: {taskId: string;entry?:string; readiness?:LocalDeviceReadiness;request: (action: 'start' | 'stop' | 'status', path?: string) => Promise<PreviewReply>}) {
   const availability=staticPreviewAvailability(readiness);
-  const [path, setPath] = useState('index.html');
+  const [path, setPath] = useState(entry);
   const [url, setUrl] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const generation = useRef(0);
   const requestRef = useRef(request); requestRef.current = request;
-  useEffect(() => { generation.current++; setUrl(''); setMessage(''); setPath('index.html'); setBusy(false); return () => { generation.current++; }; }, [taskId]);
+  useEffect(() => { generation.current++; setUrl(''); setMessage(''); setPath(entry); setBusy(false); return () => { generation.current++; }; }, [taskId,entry]);
   useEffect(() => {
     if (!url || busy) return;
     let cancelled = false;

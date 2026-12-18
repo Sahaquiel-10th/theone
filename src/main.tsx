@@ -29,6 +29,10 @@ import {ResponseProgress} from './ResponseProgress';
 import {LocalTaskEmptyState} from './LocalTaskEmptyState';
 import {WorkspaceStartup} from './WorkspaceStartup';
 import {workspaceStartupMode,workspaceDestinationPending} from './workspaceStartupState';
+import {PersonalMethods,type MethodCommands} from './PersonalMethods';
+import {IndustryExamples} from './IndustryExamples';
+import {useLocalProposals,type ProposalView} from './LocalProposalDelivery';
+import './industry-examples.css';
 import {IndustryWorkspaces} from './IndustryWorkspaces';
 import {primaryWorkspaceNavigation} from './industryWorkspaceState';
 import {closeWorkspacePanel,openWorkspacePanel,exitIndustryPageNavigation,industryWorkspaceFromHref,observeWorkspaceViewport,openIndustryPageNavigation,readIndustryPageNavigation,syncIndustryPageNavigation,type IndustryPageLocation,type OnePageSurface} from './industryPageNavigation';
@@ -301,6 +305,7 @@ type AppCapabilities = {
 
 type ExecutionTask = {
   startedAt?:string;
+  proposal?:ProposalView;
   executionUsage?:ExecutionUsageSummary;
   activity?:ExecutionEvent[];
   id: string;
@@ -433,6 +438,7 @@ function executionStatusLabel(task: ExecutionTask | null, preparing = false) {
   if (task.resultDeliveryPending) return task.status === 'cancelled' ? '已请求停止，等待本机确认' : '本机结果还没确认，正在等反馈';
   if (task.status === "queued" || task.status === "selecting_target") return "正在连接本机";
   if (task.status === "running") return "正在替你工作";
+  if(task.status==="completed"&&task.proposal)return task.proposal.checkedAt?"方案已核对":"网页待核对";
   if (task.status === "completed") return "本轮结果已返回";
   if (task.status === "cancelled") return "任务已停止";
   return "这一步还没做成";
@@ -620,10 +626,11 @@ function ExecutionDisclosure({ task, events, readNotice, stale, preparing, expan
   const busy = preparing || isExecutionRunning(task);
   const recovery = executionRecovery(task);
   const uncertain=stale&&busy&&!preparing;
+  const unverified=!!task?.proposal&&!task.proposal.checkedAt&&task.status==='completed';
   return <section id={`${idPrefix}-current-execution`} className={`execution-disclosure ${status} ${expanded ? "is-expanded" : ""}`} aria-label="本机执行">
     <div className="execution-disclosure-header">
       <button className="execution-disclosure-toggle" type="button" aria-expanded={expanded} aria-controls={`${idPrefix}-execution-content`} onClick={onToggle}>
-        <span className={`task-indicator ${uncertain ? "needs_input" : busy ? "running" : status}`} aria-hidden="true">{status === "completed" ? <Check size={12} /> : null}</span>
+        <span className={`task-indicator ${uncertain||unverified ? "needs_input" : busy ? "running" : status}`} aria-hidden="true">{status === "completed"&&!unverified ? <Check size={12} /> : null}</span>
         <span><strong>{uncertain?'最新进度待核对':awaitingInput ? '等你确认后继续' : executionNeedsReview(task) ? '这轮有个问题，结果需要核对' : executionStatusLabel(task, preparing)}</strong><small>{uncertain?`上次确认 · ${executionStatusLabel(task)}`:preparing ? "正在连接这台电脑…" : awaitingInput ? "本机已暂停，要求和已有文件保留" : recovery?.title || (task?.status === "completed" ? "看看做了什么" : latestStep || "看看正在做什么")}</small></span>
         <span className="execution-expand-label">{expanded ? "收起" : "展开"}</span><ChevronDown size={15} />
       </button>
@@ -634,7 +641,7 @@ function ExecutionDisclosure({ task, events, readNotice, stale, preparing, expan
       <div className="execution-disclosure-clip" inert={!expanded} aria-hidden={!expanded}>
         <div id={`${idPrefix}-execution-content`} className="execution-disclosure-body">
           {!preparing&&task?.targetName ? <p className="execution-current-step">工作文件夹：{task.targetName}（可在设置 → 本机执行中更换）</p> : null}
-          {task && !busy && task.targetName ? <StaticPreviewPanel key={task.id} taskId={task.id} readiness={localReadiness} request={(action, path) => api(`/api/executions/${encodeURIComponent(task.id)}/preview`, {method: 'POST', body: JSON.stringify({action, path})})}/> : null}
+          {task && !busy && task.targetName ? <StaticPreviewPanel key={task.id} taskId={task.id} entry={task.proposal?.path} readiness={localReadiness} request={(action, path) => api(`/api/executions/${encodeURIComponent(task.id)}/preview`, {method: 'POST', body: JSON.stringify({action, path})})}/> : null}
           {!busy && recovery ? <div className="execution-problem" role="status"><p>{recovery.message}</p>{recovery.canContinue && onContinue ? <button type="button" disabled={continuationDisabled} onClick={event=>onContinue(event.currentTarget)}>核对后继续这件事</button> : onCheck ? <button type="button" onClick={onCheck}>检查本机状态</button> : null}{task?<ExecutionReconcileStop actorRole={actorRole} task={task} disabled={recoveryDisabled} onReconcile={async request=>{const result=await api<{task:ExecutionTask;events:ExecutionEvent[]}>(request.path,{method:'POST',body:JSON.stringify(request.body)});onReconciled?.(result.task,result.events);}}/>:null}{task?.finalResponse?<MessageMarkdown>{task.finalResponse}</MessageMarkdown>:null}</div> : !busy && task?.status === "completed" && task.finalResponse ? <div className="markdown-body"><MessageMarkdown>{task.finalResponse}</MessageMarkdown></div> : null}
           {task&&!preparing?<ExecutionUsage task={task}/>:null}
           {steps.length > 0 ? <details className="execution-step-history"><summary>过程记录 · {steps.length} 条</summary><ol>{steps.slice(-30).map(event => <li key={event.id} className={event.kind}>{event.text}</li>)}</ol>{steps.length > 30 ? <small>最近 30 条</small> : null}</details> : null}
@@ -831,6 +838,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
   const draftModelId=draftModel(modelState,draftModelOverride);
   const [draftAgentId, setDraftAgentId] = useState("");
   const [draftWorkspaceId, setDraftWorkspaceId] = useState("");
+  const methodCommands=useRef<MethodCommands>(null);
   const [content, setContent] = useState("");
   const [composerFocused,setComposerFocused]=useState(false);
   const [composerCursor,setComposerCursor]=useState(0);
@@ -990,6 +998,13 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
     api,userId:user.id,workspaceId:executionWorkspace,visible:()=>document.visibilityState==='visible',
     issue:setExecutionIssue,receive:tasks=>setExecutionTasks(items=>mergeTaskSnapshots(items,tasks)),
   }),[api,user.id,executionWorkspace]);
+  const renderProposal=useLocalProposals(executionTasks,api,()=>{
+    void watch.check();
+    if(coordinator.enabled){
+      void coordinator.refresh();
+      if(thingId)void coordinator.load(thingId,true).catch(()=>undefined);
+    }
+  });
   const [outputDestination, setOutputDestination] = useState<DocumentDestination>('chat');
   const [selectedExecutionId, setSelectedExecutionId] = useState("");
   const [executionMode, setExecutionMode] = useState(false);
@@ -2175,6 +2190,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
       if(inputError){setError(inputError);return false;}
       if(uploadingAttachments||pendingAttachments.some(a=>a.status&&a.status!=='ready')){setError('请等待附件解析完成');return;}
       if(coordinator.changingTopic||coordinator.state.pending||(!rawText.trim()&&!pendingAttachments.length))return;
+      if(!localExecution&&methodCommands.current?.handle(rawText,coordinator.state.boundTask||undefined))return false;
       const text=rawText.trim()||(pendingAttachments.length?'请分析上传的附件。':''),files=[...pendingAttachments],features=[...featureForNext];
       try{
         if(reviewTopicDraft.current){
@@ -2697,7 +2713,11 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
           }catch(error){setError(error instanceof Error?error.message:'暂时无法确认续写状态，请先查看对话中的提交结果。');}
         }:undefined}
         hasEarlierHistory={coordinator.hasEarlierHistory} loadingHistory={coordinator.loadingHistory} onLoadHistory={coordinator.enabled?coordinator.loadHistory:undefined} inlineEntries={inlineEntries} visible={(view==='chat'||view==='features'||view==='account')} messages={preview.state.dialogue} tasks={preview.state.tasks} pending={Boolean(preview.state.pending)} completed={coordinator.settlement?.status==='completed'&&!coordinator.error} progress={coordinator.enabled?coordinator.progress:null} onStop={coordinator.enabled?coordinator.stop:undefined}
-        renderPreparation={message=><LocalPreparation key={message.id} api={api} disabled={preparingExecution||executionBusy} onSettings={openLocalSettings}/>}
+        renderPreparation={message=>message.proposalSetup?<div className="local-preparation">
+          <p>{message.text}</p>
+          {message.proposalSetup==='source'?<button type="button" className="coordinator-task-link" onClick={()=>openSurface('knowledge')}>查看知识库连接</button>
+           :<button type="button" className="coordinator-task-link" onClick={openLocalSettings}>查看这台电脑的工具和目录</button>}
+        </div>:<LocalPreparation key={message.id} api={api} disabled={preparingExecution||executionBusy} onSettings={openLocalSettings}/>}
         onRestore={async message=>{
           const sequence=++restoreSequence.current;
           const {userId,workspaceId}=restoreContext;
@@ -2865,6 +2885,10 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
     const availableResults=coordinator.details[thingId]?.jobs.at(-1)?.availableResults;
     const pauseNotice=taskPauseNotice(thingId);
     const panel=<ThingsPanel
+        renderLocalProposal={messageId=>{
+          const task=executionTasks.find(t=>t.conversationId===thingId&&t.proposal?.messageId===messageId);
+          return task?renderProposal(task):null;
+        }}
         one={undefined}
         fluid={preview.enabled}
         onCloseDetail={()=>setThingId('')}
@@ -2924,7 +2948,25 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
       else await coordinator.refresh();
     }}/>;
 
+  function putDraft(text:string,expected:string){
+    if(currentDraftRef.current.content!==expected||uploadingAttachments||coordinator.changingTopic||coordinator.state.pending||
+       composeMode!=='chat'||currentModel?.kind!=='chat'||!!(composeNew&&draftAgentId))
+      return '请先回到主对话，核对当前草稿后再使用。';
+    if(featureForNext.length)return '请先移除输入框中已选的 Skills，避免沿用其他任务的工具。';
+    if(industryPage.open)openSurface('chat');
+    closeTaskReview();returnToMain();setContent(text);setError('');setOutputDestination('chat');
+    requestAnimationFrame(()=>{
+      const field=document.getElementById('one-studio-input');
+      if(field instanceof HTMLTextAreaElement&&field.value===text&&field.selectionStart===field.selectionEnd&&field.selectionEnd===text.length){
+        field.setSelectionRange(0,0);
+        field.scrollTop=0;
+      }
+    });
+  }
   return (
+    <PersonalMethods ref={methodCommands} api={api} enabled={!demo.enabled&&coordinator.enabled} key={JSON.stringify([user.id,executionWorkspace])}
+      draft={content} topic={coordinator.snapshot?.topicId} tasks={coordinator.snapshot?.tasks??[]} onDraft={putDraft}>
+    <IndustryExamples enabled={!demo.enabled&&coordinator.enabled} draft={content} topic={coordinator.snapshot?.topicId} onDraft={putDraft}>
     <main onClickCapture={event=>{if(event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;const anchor=event.target instanceof Element?event.target.closest('a[href]'):null;if(!anchor||anchor.hasAttribute('download')||anchor.getAttribute('target')==='_blank')return;const href=anchor.getAttribute('href')||'',workspace=industryWorkspaceFromHref(href,window.location.href);if(workspace!==undefined){event.preventDefault();openIndustryPage(workspace);return;}const id=internalTaskId(href,window.location.href);if(id){event.preventDefault();void openLinkedTask(id);}}} onPointerDownCapture={event=>{if(event.target instanceof HTMLElement)executionPointerRef.current={element:event.target,point:{x:event.clientX,y:event.clientY}};else if(event.target instanceof SVGElement)executionPointerRef.current={element:event.target.closest('button')!,point:{x:event.clientX,y:event.clientY}};}} onKeyDownCapture={()=>{executionPointerRef.current=null;}} data-industry-navigation="true" data-industry-page={industryPage.open} data-fluid-desktop={fluidDesktop} data-fluid-material={fluidMaterial} data-fluid-accent={fluidAccent} data-fluid-scene={fluidScene} data-fluid-dialogue={fluidHasDialogue?'active':'empty'} data-sidebar-open={sidebarOpen} className={`app-shell one-shell one-studio attention-workspace ${industryPage.open?"is-industry-page":""} ${fluidEnabled?"one-fluid-workspace":""} ${preview.enabled&&(view==='chat'||view==='features'||view==='account')?`coordinator-preview ${view==='features'?'coordinator-tools-open':view==='account'?'coordinator-settings-open coordinator-task-open':active?'coordinator-task-open':''}`:''} ${view==='things'?'studio-things':''} ${view==='features'?'studio-discover':''} ${studioIdle ? "studio-idle" : "studio-open"} ${focusedTask && view === "chat" && !studioIdle ? "studio-focused" : ""} ${activeExecutionMode ? "execution-shell" : ""}`}>
       <header className="one-chrome" hidden={fluidEnabled}>
         <button className="one-brand-button" type="button" onClick={()=>industryPage.open?openSurface('chat'):startNewChat()} title="回到 ONE">
@@ -3233,6 +3275,8 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
       </>:null}
       {preview.enabled?<FeatureHandoff transfer={featureTransfer} target={()=>document.querySelector<HTMLElement>('.studio-composer .composer-energy-shell')}  onComplete={()=>setFeatureTransfer(current=>current?.id===featureTransfer?.id?null:current)}/>:null}
     </main>
+    </IndustryExamples>
+    </PersonalMethods>
   );
 }
 

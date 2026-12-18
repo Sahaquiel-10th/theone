@@ -78,6 +78,40 @@ private final class KeyState: @unchecked Sendable {
         precondition(Date().timeIntervalSince(beforeStop) < 1)
         do { _ = try await pending.value; preconditionFailure("late startup resurrected stopped preview") } catch {}
         let lateStatus = await slow.status("slow"); precondition(lateStatus.isEmpty)
+        let path="ONE-提案-abcd012345678901.html"
+        let content="""
+        <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>梧桐公共空间提案</title><style>body{font:16px sans-serif}@media print{h1{color:black}}</style></head>
+        <body><h1>园区午间计划</h1><p>请先核对以下两项费用，项目负责人确认档期与举办场地后按本次方案验收。</p>
+        <a href="#price">看金额</a><section id="price" data-one-total="15000"><b data-one-cents="10000">100</b> 加 <b data-one-cents="5000">50</b> = <b data-one-sum>150</b></section></body></html>
+        """
+        let entry=root.appendingPathComponent(path)
+        try content.write(to:entry,atomically:true,encoding:.utf8)
+        let hash=ProposalFile.digest(content)
+        let location=try await manager.start("verified",root:root.path,entry:path,digest:hash,present:{true})
+        try "changed".write(to:entry,atomically:true,encoding:.utf8)
+        let verified=try await get(location)
+        precondition(verified.0==200 && verified.1.contains("梧桐公共空间提案") && !verified.1.contains("changed"))
+        let nearby = try await get(location.components(separatedBy:"/").dropLast().joined(separator:"/")+"/private.html")
+        precondition(nearby.0==404)
+        do { _ = try await manager.start("stale",root:root.path,entry:path,digest:hash,present:{true});preconditionFailure("stale file opened") }catch{}
+        await manager.stopAll()
+        for active in ["<script>alert(1)</script>","<meta http-equiv='refresh' content='0'>","<iframe src='https://invalid.example'></iframe>"] {
+            do { _ = try ProposalFile.isolated(active);preconditionFailure("active content admitted") }catch{}
+        }
+        // The command-line CI runner may not have an Aqua session. Exercise
+        // the actual isolated WKWebView when a GUI session is available.
+        if ProcessInfo.processInfo.environment["ONE_PROPOSAL_WEBKIT"]=="1" {
+            try content.write(to:entry,atomically:true,encoding:.utf8)
+            let output=try await ProposalReview.run(root:root.path,path:path)
+            precondition(output.contains(hash) && output.contains("梧桐公共空间提案") && !output.contains("负责人"))
+            for (old,new,reason) in [("#price","#missing","proposal_links"),("15000","15001","proposal_amount"),("body{","body{min-width:980px;","proposal_layout"),("@media print","@media screen","proposal_print")] {
+                try content.replacingOccurrences(of:old,with:new).write(to:entry,atomically:true,encoding:.utf8)
+                do { _ = try await ProposalReview.run(root:root.path,path:path);preconditionFailure("expected failure") }
+                catch { precondition(error.localizedDescription==reason,"expected \(reason) instead of \(error)") }
+            }
+            print("PASS: WebKit proposal read-back including failed links, sums, narrow layout and print")
+        }
         print("PASS: local image CSP, blocked external capabilities, loopback HTTP, token, host, traversal, symlink, Chinese filename, Key removal and stop")
     }
 }

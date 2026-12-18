@@ -5,6 +5,9 @@ import { MessageMarkdown, ImagePreview, hasInlineImage } from "./MessageMarkdown
 import { TaskReadAllButton } from './TaskReadAllButton';
 import { remainingResultAttachments } from './taskMessagePresentation';
 import "./things-panel.css";
+import "./personal-methods.css";
+import {MethodsButton,useResultMethods} from './PersonalMethods';
+import type {MethodTarget} from './personalMethodActions';
 import { transferStateLabel } from "./noviceUx";
 import { ArrowLeft, ChevronLeft, ChevronRight, Search, Zap } from "lucide-react";
 import { ActionMenu } from './ActionMenu';
@@ -42,6 +45,7 @@ export function ThingsPanel({
   executionDisabled = false,
   executionPreparing = false,
   executionContent,
+  renderLocalProposal,
   destinationPicker,
   sendLabel = '发送',
   onExecuteDraft,
@@ -78,6 +82,7 @@ export function ThingsPanel({
   executionDisabled?: boolean;
   executionPreparing?: boolean;
   executionContent?: ReactNode;
+  renderLocalProposal?: (messageId:string)=> ReactNode;
   destinationPicker?: ReactNode;
   sendLabel?: string;
   onExecuteDraft?: (id: string, text: string, source: HTMLElement) => Promise<void>;
@@ -101,6 +106,21 @@ export function ThingsPanel({
   const pages = Math.max(1, Math.ceil(found.length / 10)),
     current = Math.min(page, pages);
   const draft = drafts[selectedId] || "";
+  const input=useRef<HTMLTextAreaElement>(null);
+  const draftState=useRef({id:selected?.id,draft});draftState.current={id:selected?.id,draft};
+  const methodTarget:MethodTarget={
+    taskId:selected?.id,draft,
+    onDraft(next,expected){
+      if(!selected||!input.current?.isConnected||draftState.current.id!==selected.id||draftState.current.draft!==expected
+        ||input.current.disabled||inFlight.current.has(selected.id))
+        return '任务或草稿有变化，请回到原任务核对。';
+      onDraftChange(selected.id,next);
+      setErrors(old=>({...old,[selected.id]:''}));
+      requestAnimationFrame(()=>{if(draftState.current.id===selected.id)input.current?.focus();});
+    },
+  };
+  const methods=useResultMethods(selected,methodTarget,selected?.taskState!=='active'&&
+    !['interrupted','failed','partial','cancelled','needs_input','paused','prepared_local'].includes(selected?.outcome??''));
   const {scroll: messagesRef, onScroll,showStart} = useFollowLatest(selectedId, Boolean(selected));
   const openedAvailable=useRef('');
   useEffect(()=>{
@@ -190,7 +210,7 @@ export function ThingsPanel({
               {workbenchLabel?<button type="button" className="task-continue-button" onClick={() => onWorkbench(selected.id)}>
                 {workbenchLabel}
               </button>:null}
-              {onRemove?<ActionMenu label="更多任务操作"><button type="button" onClick={()=>{if(confirm('删除任务并停止待办？历史保留，可恢复；已发生的操作不会撤销。'))void onRemove(selected.id).catch(e=>setErrors(old=>({...old,[selected.id]:e.message})));}}>删除任务</button></ActionMenu>:null}
+              {onRemove?<ActionMenu label="更多任务操作"><MethodsButton target={methodTarget}/><button type="button" onClick={()=>{if(confirm('删除任务并停止待办？历史保留，可恢复；已发生的操作不会撤销。'))void onRemove(selected.id).catch(e=>setErrors(old=>({...old,[selected.id]:e.message})));}}>删除任务</button></ActionMenu>:null}
               </div>
             </header>
             {taskNotice ? <div className="things-task-notice">{taskNotice}</div> : null}
@@ -199,10 +219,14 @@ export function ThingsPanel({
               {selected.messagesLoaded === false ? (
                 <p>正在打开…</p>
               ) : selected.messages.length ? (
-                selected.messages.map((message, index) => (
+                selected.messages.map((message, index) => {
+                  const proposal=message.role==='assistant'&&message.id?renderLocalProposal?.(message.id):null;
+                  // A verified delivery replaces the plain-text fallback on this device.
+                  const checkedCard=proposal&&message.id?.startsWith('execution_proposal_');
+                  return (
                   <article key={message.id || index} className={message.role}>
                     <small>{message.originalContent ? 'ONE 交给这个任务的要求' : message.role === "user" ? "你" : "ONE"}</small>
-                    {message.role === "assistant" ? (
+                    {checkedCard?null:message.role === "assistant" ? (
                       <div className="markdown-body things-assistant-markdown"><MessageMarkdown privateImagesOnly codeTools>{message.content}</MessageMarkdown></div>
                     ) : (
                       <p>{message.content}</p>
@@ -211,8 +235,13 @@ export function ThingsPanel({
                     {privateImageUrl(message.imageUrl) ? <>{!hasInlineImage(message.content,message.imageUrl!) ? <ImagePreview src={message.imageUrl!} alt="这件任务生成的图片"/> : null}<a className="one-task-result-link" href={message.imageUrl} download>保存图片 ↗</a></> : null}
                     <MessageAttachments files={remainingResultAttachments(message.attachments,privateImageUrl(message.imageUrl))}/>
                     {message.role === "assistant" ? <MessageSources message={message}/> : null}
+                    {message.role==='assistant'&&message.id?<>
+                      {proposal}
+                      {methods.render(message.id)}
+                    </>:null}
                   </article>
-                ))
+                  );
+                })
               ) : !availableContent ? (
                 <p>此任务还没有消息。</p>
               ) : null}
@@ -229,6 +258,7 @@ export function ThingsPanel({
                     original = draft;
                   const inputError=coordinatorInputFeedback(original);
                   if(inputError){setErrors(old=>({...old,[id]:inputError}));return;}
+                  if(methods.handle?.(original,id,methodTarget))return;
                   inFlight.current.add(id);
                   setSending((old) => [...old, id]);
                   setErrors(old=>({...old,[id]:''}));
@@ -244,7 +274,9 @@ export function ThingsPanel({
                 }}
               >
                 <textarea
+                  ref={input}
                   rows={2}
+                  data-multiline={draft.includes("\n")||undefined}
                   aria-label="直接继续此任务"
                   aria-invalid={Boolean(coordinatorInputFeedback(draft))||undefined}
                   aria-describedby={coordinatorInputHint(draft)?'one-task-input-length':undefined}

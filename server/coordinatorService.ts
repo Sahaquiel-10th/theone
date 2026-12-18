@@ -18,6 +18,8 @@ import {dispatchPlanSchema,validateDispatchPlan,isImageInstruction,parseTaskOutc
 import {routingCapabilities} from './capabilityCatalog.js';
 import {resolveDispatchCapabilities,callableCapabilities} from './dispatchCapabilities.js';
 import {runtimeContext,runtimeContextText,datedKnowledgeQuery,temporalKnowledgeResult,requestedRuntimeFacts,knowledgeRecallOptions} from './runtimeContext.js';
+import {methodPreferenceInstruction} from './personalMethods.js';
+import {currentCheck} from './localProposal.js';
 import {initializeCompanion,companionPrompt} from './oneCompanion.js';
 import {explicitlyNeedsPublicSearch,publicSearchOutcome,reviewedPublicQuery,publicSearchPermitted} from './publicSearch.js';
 import {coordinatorRecoveryCopy,dispatchCommitment,parseCoordinatorFailure,type CoordinatorFailure,type CoordinatorFailureStage} from '../src/coordinatorRecovery.js';
@@ -121,6 +123,7 @@ import {selectNotionLinkRecovery,notionLinkRecoveryOffer,type NotionLinkRecovery
 import {publicWorkflowProgress,availableWorkflowResults} from './workflowPresentation.js';
 import {CoordinatorLocalError,localActionRequested,naturalLocalActionRequested,localReadinessCanStart,localReadinessFailure,confirmedLocalFollowup} from './coordinatorLocalPolicy.js';
 import {parseLocalDeviceReadiness,type LocalDeviceReadiness} from '../src/localDeviceReadiness.js';
+import {namedLocalProposal,newLocalProposal,proposalSource,proposalRestrictions,proposalSupplement,type ProposalSource} from './localProposalPlan.js';
 import {LocalExecutionNotStartedError} from './localExecutionAdmission.js';
 import {workflowModelDiagnostic} from './workflowModelDiagnostics.js';
 import {selectWorkflowKnowledgeReferences,resolveWorkflowKnowledgeInputs,WorkflowKnowledgeInputError} from './workflowKnowledgeInputs.js';
@@ -199,6 +202,10 @@ function localTaskStatus(db:Database,s:WorkScope,taskId:string,latest:WorkRun|un
     if(execution.status==='running')return '这件事正在原电脑上处理，有结果或卡住时会在这里告诉你。';
     if(execution.status==='queued'||execution.status==='selecting_target')return '本机要求已经接到，正在连接原工作文件夹和执行工具；还不能说已经完成。';
     if(execution.status==='cancelled')return '这轮本机操作已经停止，已有文件保留。要继续时先核对原结果，再从这件事的本机入口继续。';
+    if(execution.status==='completed'&&execution.proposal){
+      const check=currentCheck(execution);
+      return check?`《${check.title}》已在原电脑核对，可回到这件事打开方案。`:execution.proposal.issue||'本机操作已结束，网页仍待核对。请在原任务里核对方案，不用重新制作。';
+    }
     if(execution.status==='completed'&&executionAnswerMissing(execution.finalResponse))return missingExecutionAnswerMessage;
     if(execution.status==='failed'||executionNeedsReview(execution))return '这轮本机操作还没做完。请先核对本轮操作记录和工作文件夹，确认缺什么再继续。ONE 不会自动重跑。';
     return '本机这一轮已返回结果，请在原任务查看反馈并核对工作文件夹。有新的修改要求可以直接补充。';
@@ -228,7 +235,7 @@ function taskRecoveryView(db:Database,s:WorkScope,task:Conversation,jobs:ChatOpe
   const local=taskExecution(db,s,task.id,run);
   if(local){
    const review=executionDeliveryPending(local)||local.status==='failed'||local.status==='completed'&&
-     (executionAnswerMissing(local.finalResponse)||executionNeedsReview(local));
+     (!!local.proposal&&!currentCheck(local)||executionAnswerMissing(local.finalResponse)||executionNeedsReview(local));
    return {kind:review?'review_local':'none',message:localTaskStatus(db,s,task.id,run,local)!};
   }
  }
@@ -981,7 +988,12 @@ export class CoordinatorService {
     if (config.values.enabled !== true)
       throw new CoordinatorError("持续对话执行尚未启用", 503);
     const localFollowup=!answerOnly&&input.outputDestination!=='notion'?confirmedLocalFollowup(topicContext(db),s,content):undefined;
-    const selectedLocalAction=Boolean(localFollowup)||input.outputDestination==='local'&&localActionRequested(content,input.boundTaskId);
+    const proposalReply=!answerOnly&&!newTaskOnly&&input.outputDestination!=='notion'
+      ?proposalSupplement(db,s,input.boundTaskId,content):undefined;
+    const proposalRequest=!answerOnly&&!taskRecordOnly&&input.outputDestination!=='notion'&&
+      (Boolean(proposalReply)||newLocalProposal(content)&&(input.localExecution===true||input.outputDestination==='local'
+       ||naturalLocalActionRequested(content,input.boundTaskId)||namedLocalProposal(content)));
+    const selectedLocalAction=proposalRequest||Boolean(localFollowup)||input.outputDestination==='local'&&localActionRequested(content,input.boundTaskId);
     const requestedLocalAction=!answerOnly&&(input.localExecution===true||selectedLocalAction||naturalLocalActionRequested(content,input.boundTaskId));
     const localToolAuthorized=Boolean(executeLocal)&&(config.values.tools.includes('execute_local_task')||input.localExecution===true&&config.values.tools.includes('delegate_task'));
     let localReadiness:LocalDeviceReadiness|undefined;
@@ -1206,6 +1218,9 @@ export class CoordinatorService {
       // normalization without granting ordinary cloud instructions a mode.
       const validatedLocalSelections=new WeakSet<object>();
       const confirmedLocalInstruction=(instruction:string)=>localFollowup?`用户已经确认在当前已授权工作文件夹处理下列原要求，不需再次询问相同目标或重新选择目录。只执行该原要求，不扩大修改范围。\n原要求：${localFollowup.sourceText}\n\n本轮执行安排：${instruction}`:instruction;
+      // Only a server-recognised one-file proposal gets this single-source
+      // bridge. Never trust knowledge cards in model JSON for local delivery.
+      let proposalSelection:ProposalSource|undefined;
       const runDelegate = async (value: unknown, localForThisCall: boolean) => {
         if (answerOnly) throw new CoordinatorError('本条消息只允许回答，不能分派或执行任务', 409);
         if(adaptive&&(dispatched||imageTask))throw new OrchestrationInputError('本轮已有任务接到，不能重新分派。需要多项交付时应在首次用 delegate_tasks 一起安排；已有任务继续处理。');
@@ -1235,7 +1250,7 @@ export class CoordinatorService {
         if(adaptive&&raw.taskId&&!inspectedTasks.has(raw.taskId)){const objectId=raw.taskId;throw new OrchestrationPrerequisiteError('继续已有任务前，请先用 read_task 读取同一 taskId，核对原目标、限制和已有结果；本轮尚未分派。',{tool:'read_task',objectId,isSatisfied:()=>inspectedTasks.has(objectId)});}
         const v=resolveDispatchCapabilities({...raw,outputKind:localForThisCall?'local_file':'text',dependsOn:[],featureIds:raw.featureIds??[]},routingCapabilities(fresh,s,{localAvailable:localToolAuthorized&&localReadinessCanStart(localReadiness),imageStorageAvailable:Boolean(this.deps.artifactDirectory),webSearchAvailable:publicSearchAllowed&&!!this.deps.webSearch&&config.values.tools.includes('web_search')}));
         if(localForThisCall)v.instruction=confirmedLocalInstruction(v.instruction);
-        const selectedSources=selectedTaskSources(v,fresh);
+        const selectedSources=proposalSelection?.ids??selectedTaskSources(v,fresh);
         if(v.outputKind==='local_file'&&!localForThisCall)throw new CoordinatorLocalError('local_tool_invalid',409);
         // Capability resolution can introduce local_special after validation
         // normalized the original model selection. It is an execution mode,
@@ -1261,6 +1276,7 @@ export class CoordinatorService {
           features:selectedFeatures,requiredFeatureIds:v.featureIds??[], sources:selectedSources,knowledge:v.knowledgeSourceIds?.length?'all':v.knowledge,requiredTools:v.requiredTools,budget: workerBudget, webSearch: webPermission,
           confirmedExternal: Boolean(v.featureIds?.length)||input.confirmedExternal === true, featureApprovals: input.featureApprovals,
           originConversationId: cid, originMessageId: mid, attachmentIds: attachments,
+          proposalReplyId:proposalSelection?proposalReply?.jobId:undefined,
           localExecution: localForThisCall, localExecutionBinding:localForThisCall&&localDevice?{...localDevice,targetName:localReadiness?.folder.targetName}:undefined,outputDestination: documentDestination, parentOperationId: input.operationId,budgetIncludesRouting:budgetIncludesRouting?true:undefined,includeCurrentMaterial:Boolean(adaptive&&!v.taskId&&!localForThisCall&&selectedFeatures.length)||Boolean(v.materialScope)||content.length>800||attachments.length>0||newTaskOnly,materialScope:v.materialScope,workflow:localForThisCall?undefined:v.workflow,notionArticleRead:v.taskId?undefined:inspectedInlineArticleRead,notionArticleConversationId:v.taskId?undefined:inspectedInlineArticle?.conversationId,notionArticleMessageId:v.taskId?undefined:inspectedInlineArticle?.messageId,notionArticleMessageDigest:v.taskId?undefined:inspectedInlineArticle?.messageDigest }, verifyKey);
         await recordDelegatedPublicSearch(dispatched,childOperation);
         dispatchedTasks.push(dispatched); childOperations.push(childOperation);
@@ -1563,10 +1579,42 @@ export class CoordinatorService {
         },
       };
       const mainKnowledge=taskRecordOnly?{required:false,sourceIds:[],requested:[],missing:[],declined:true}:knowledgePolicy(current,s,input.text,sources);
+      const publicSearchAllowed=!proposalRequest&&!taskRecordOnly&&webPermission&&(!mainKnowledge.required||explicitlyNeedsPublicSearch(input.text));
+      if(proposalRequest){
+        // One permitted private read plus one local handoff. The input and
+        // release checks still go through enqueue. Do not create a cloud
+        // child, dispatch dependent local batches or invoke a second planner.
+        const request=proposalReply?.request??content;
+        proposalRestrictions(request);
+        if(existingTaskOnly&&!input.boundTaskId)throw new CoordinatorLocalError('local_tool_invalid',409);
+        if(input.boundTaskId){
+          const bound=taskOf(current,s,input.boundTaskId);
+          if(bound.workPaused&&!proposalReply)throw new CoordinatorLocalError('local_execution_unconfirmed',409);
+          inspectedTasks.add(bound.id);
+        }
+        const prior=proposalReply?.job.sources;
+        const allowed=prior?prior.map(b=>b.id).filter(id=>!sources||sources.includes(id)):sources;
+        proposalSelection=proposalSource(current,s,request,allowed);
+        if(prior?.length&&proposalSelection.ids.length)assertSources(current,s,prior);
+        const started=at();
+        this.progress.set(progressKey,{phase:proposalSelection.ids.length?'正在核对提案所需的资料':'正在准备本机提案',startedAt:started});
+        const local=await runDelegate({
+          taskId:input.boundTaskId??null,title:/园区|产业园/.test(request)?'园区合作提案':'网页提案',
+          instruction:'在已授权的项目文件夹内，按用户本轮指定的用途、受众、材料及范围制作一份新的 HTML 提案。保留已有文件。未取得关键材料时说明缺口，不要交付占位内容。',
+          executorId:'local_special',featureIds:[],knowledge:proposalSelection.ids.length?'all':'none',
+          materialScope:'current',
+        },true);
+        if(!localAccepted||!dispatched)throw new CoordinatorLocalError('dispatch_not_started',409);
+        const status=local.status;
+        const reply=status==='failed'||status==='cancelled'?'这次本机操作已经结束，请查看原任务中的处理结果。'
+          :status==='completed'?'本机反馈已返回，请在原任务查看网页核对结果。'
+          :proposalSelection.ids.length?'已从指定来源取到参考资料，提案已交给原电脑。做好或缺材料时，我会在这里告诉你。'
+          :'提案已交给原电脑。做好或缺材料时，我会在这里告诉你。';
+        return await this.finishDispatch(s,input.operationId,cid,requestId,content,reply,config.model.id,trace,dispatched);
+      }
       const privateSearchTexts:string[]=[],privateSearchFailures:string[]=[];
       let publicSearchAttempted=false;
       if(!mainKnowledge.declined&&(authorizedSources.length||mainKnowledge.required))referenceTools.push({name:'knowledge_search',description:config.values.toolDescriptions?.knowledge_search,label:'查找你的资料',effect:'read',run:async query=>{await verify();if(mainKnowledge.missing.length)return {status:'not_connected',message:`${mainKnowledge.missing.join('、')}还没连好，这次没有查询到它。`};const selected=mainKnowledge.required?mainKnowledge.sourceIds:authorizedSources.map(source=>source.id);const result=await this.knowledge.recallWithDiagnostics(s.workspaceId,datedKnowledgeQuery(query,input.text,timeContext),5,selected,s.userId,knowledgeRecallOptions(input.text,timeContext));await verify();privateSearchTexts.push(...result.chunks.map(c=>c.content));privateSearchFailures.push(...(result.failures??[]).map(failure=>failure.message));return temporalKnowledgeResult(knowledgeResultComplete(result,selected)?result:{...result,status:'partial'},input.text,timeContext);}});
-      const publicSearchAllowed=!taskRecordOnly&&webPermission&&(!mainKnowledge.required||explicitlyNeedsPublicSearch(input.text));
       if(this.deps.webSearch&&publicSearchAllowed)referenceTools.push({name:'web_search',description:config.values.toolDescriptions?.web_search,run:async query=>{await verify();try{reviewedPublicQuery(query,privateSearchTexts);}catch{return {status:'rejected',message:'搜索词夹带了个人资料，请只用必要的公开关键词，不得发送私人内容。'};}const result=await publicSearchOutcome(q=>this.deps.webSearch!(q,{...s,conversationId:cid,requestId,modelId:config.model.id,verify,beforeReserve:(fresh,amount)=>{
         featureMember(fresh,s);
         if(!fresh.chatOperations?.some(o=>own(o,s)&&o.operationId===input.operationId&&o.status==='pending'))throw new CoordinatorError('本轮已停止，未开始新的联网查询',409);
@@ -2046,7 +2094,8 @@ export class CoordinatorService {
       });
       return {taskId};
     }
-    if(input.outputDestination==='local'&&localActionRequested(input.text,taskId)||naturalLocalActionRequested(input.text,taskId)){
+    if(input.outputDestination==='local'&&localActionRequested(input.text,taskId)||naturalLocalActionRequested(input.text,taskId)
+       ||input.outputDestination!=='notion'&&namedLocalProposal(input.text)){
       const result=await this.dispatch(s,{...input,topicId:currentTopicId(db,s),boundTaskId:taskId,outputDestination:'local'},verifyKey,undefined,executeLocal,undefined,inspectLocalReadiness,localDevice);
       return {taskId:result.taskId??taskId,status:result.failure?'failed' as const:'accepted' as const,
         failure:result.failure,message:result.message,operationId:input.operationId};
@@ -2055,7 +2104,8 @@ export class CoordinatorService {
     // A previously accepted worker keeps its exact original enqueue path.
     // A routed parent keeps its dispatch path even after the selected material
     // changes, so the same operation cannot change payload kind or buy twice.
-    if(existingSubmission?.requestId.startsWith('coord_')||!existingSubmission&&needsBoundMaterialDecision({...s,taskId,text:input.text,attachmentIds:input.attachmentIds,run:latestMaterialRun})){
+    const proposalReply=!existingSubmission&&input.outputDestination!=='notion'&&proposalSupplement(db,s,taskId,input.text);
+    if(existingSubmission?.requestId.startsWith('coord_')||proposalReply||!existingSubmission&&needsBoundMaterialDecision({...s,taskId,text:input.text,attachmentIds:input.attachmentIds,run:latestMaterialRun})){
       const routingInput={...input,topicId:currentTopicId(db,s),boundTaskId:taskId,routeBudget:budget(input.budget)};
       this.boundMaterialRoutingInputs.add(routingInput);
       const result=await this.dispatch(s,routingInput,verifyKey,undefined,executeLocal,undefined,inspectLocalReadiness,localDevice);
@@ -2088,14 +2138,19 @@ export class CoordinatorService {
     inspect:((options?:{fresh?:boolean})=>Promise<LocalDeviceReadiness>)|undefined,device:LocalDispatchDevice|undefined){
     const run=source.workRun!;
     assertLocalBinding(run.localExecution,device);
-    const check=(d:Database)=>{
+    const check=(d:Database,recordOnly=false)=>{
       featureMember(d,s);const task=taskOf(d,s,taskId);
       const latest=(d.chatOperations??[]).filter(o=>own(o,s)&&o.conversationId===taskId&&o.workRun).at(-1);
       if(latest?.id!==source.id)throw new CoordinatorError('任务已有新的要求，请刷新后处理最新一轮。',409);
       assertLocalBinding(latest.workRun!.localExecution,device);
       if(task.workPauseReason==='user_stopped'||['cancelled','interrupted'].includes(latest.workRun!.state))throw new CoordinatorError('本轮已停止，请先核对原结果，再明确提出继续要求。',409);
-      assertSources(d,s,run.sources);verifyCredentialBindings(d,s,run.credentials);
-      for(const skill of run.skills)availableFeature(d,s,skill.id,skill.releaseId);
+      // A revocation during a read can itself be the reason a proved-unsent
+      // retry failed. Persist that refusal even if the source is now gone.
+      // The read, preparation and dispatch paths always require fresh grants.
+      if(!recordOnly){
+        assertSources(d,s,run.sources);verifyCredentialBindings(d,s,run.credentials);
+        for(const skill of run.skills)availableFeature(d,s,skill.id,skill.releaseId);
+      }
       const executions=(d.executionTasks??[]).filter(t=>own(t,s)&&t.conversationId===taskId&&t.sourceMessageId===run.inputMessageId);
       if(executions.some(t=>t.deviceId!==device?.deviceId||t.installationId!==device?.installationId))throw new CoordinatorLocalError('local_binding_changed',409);
       return{task,operation:latest,execution:executions.sort((a,b)=>b.createdAt.localeCompare(a.createdAt))[0]};
@@ -2134,7 +2189,7 @@ export class CoordinatorService {
       // exceptions remain protected, and a real matching execution always wins.
       let alreadyAccepted=false;
       if(!invoked||error instanceof LocalExecutionNotStartedError)await this.store.mutate(d=>{
-        const fresh=check(d);if(fresh.execution){alreadyAccepted=true;return;}if(fresh.operation.workRun!.state!=='prepared')return;
+        const fresh=check(d,true);if(fresh.execution){alreadyAccepted=true;return;}if(fresh.operation.workRun!.state!=='prepared')return;
         const failure=classifyCoordinatorFailure(error,{stage:'tool',outcome:'not_started'}),job=fresh.operation.workRun!;
         job.state='failed';job.failureCode='task_local_not_started';job.resultOutcome='failed';job.error=failureFeedback(failure,fresh.operation.requestId);job.unread=true;
         fresh.operation.failure=failure;fresh.operation.updatedAt=at();fresh.task.workPaused=true;fresh.task.workPauseReason='failed';fresh.task.updatedAt=at();
@@ -2397,6 +2452,7 @@ export class CoordinatorService {
       attachmentIds?: string[];
       localExecution?: boolean;
       localExecutionBinding?:WorkRun['localExecution'];
+      proposalReplyId?:string;
       outputDestination?: 'chat' | 'notion';
       parentOperationId?: string;
       dependsOnOperationIds?:string[];
@@ -2713,7 +2769,17 @@ export class CoordinatorService {
         verifyCredentialBindings(d, s, credentials);
         for (const skill of skills)
           availableFeature(d, s, skill.id, skill.releaseId);
+        const reply=input.proposalReplyId?proposalSupplement(d,s,input.taskId,input.text):undefined;
+        if(input.proposalReplyId){
+          if(!input.localExecution||!reply||reply.jobId!==input.proposalReplyId||!input.localExecutionBinding)
+            throw new CoordinatorLocalError('local_execution_unconfirmed',409);
+          assertLocalBinding(reply.job.localExecution,input.localExecutionBinding);
+          if(reply.job.localExecution?.targetName&&reply.job.localExecution.targetName!==input.localExecutionBinding.targetName)
+            throw new CoordinatorLocalError('local_binding_changed',409);
+          if(sources.length)assertSources(d,s,reply.job.sources);
+        }
         let c = input.taskId ? taskOf(d, s, input.taskId) : undefined;
+        if(c&&reply){c.workPaused=false;c.workPauseReason=undefined;}
         if (!c) {
           const time = at();
           c = {
@@ -2817,6 +2883,7 @@ export class CoordinatorService {
           inputContentMode,
           inputSource,
           executionMode:input.localExecution?'local':undefined,
+          proposalBase:reply?.base,
           localExecution:input.localExecution&&input.localExecutionBinding?{...input.localExecutionBinding,admissionRevision:1}:undefined,
           workflow,
           workflowModels:workflowSpec?workflowModels:undefined,
@@ -3150,6 +3217,7 @@ export class CoordinatorService {
       const materialBody=materialSource&&db.chatOperations?.some(source=>own(source,s)&&source.conversationId===cid&&source.workRun?.inputMessageId===materialSource.reference.inputMessageId&&source.workRun.inputContentMode==='material')?materialSource:undefined;
       const materialLineage=job.materialSources!==undefined?resolveTaskMaterialLineage(db,s,cid,job):undefined;
       const selectedMaterial=materialLineage??(materialBody?[materialBody]:[]);
+      const stylePreference=methodPreferenceInstruction(db,s,job.instruction);
       const inheritedMaterial=selectedMaterial.filter(source=>job.inputContentMode!=='material'||source.reference.inputMessageId!==inputSource?.reference.inputMessageId);
       const start = c.messages.findIndex((m) => m.id === job.inputMessageId);
       if (start < 0) throw new CoordinatorError("任务原话已移除");
@@ -3319,7 +3387,7 @@ export class CoordinatorService {
               tools:[...executableFeatureTools(this.store,s,(skill.values.tools??[]).filter(tool=>!forbiddenFiles.includes(tool.id)),verify,{...this.deps,localContext:{...officeArtifactContext(this.store,{...s,conversationId:cid},this.deps.artifactDirectory,d=>assertWork(d,s,id,job,cid),c.messages[start].attachments?.map(a=>a.id)??[],fileId=>generatedArtifactIds.push(fileId),{requiresXlsxTemplate:needsOriginalXlsx}),saveVisual:visualArtifactSaver(this.store,{...s,conversationId:cid},this.deps.artifactDirectory,d=>assertWork(d,s,id,job,cid),fileId=>generatedArtifactIds.push(fileId),undefined,job.dependsOnOperationIds)}}),...(!executionKnowledgeDeclined&&(skill.values.knowledgeMode??'none')!=='none'&&job.sources.length?[{name:'knowledge_search',label:'查找你的资料',effect:'read' as const,description:'只查询本轮已授权的知识来源',run:async(q:string)=>{await verify();const ids=job.contract?.knowledgeSourceIds??job.sources.map(source=>source.id);const result=await this.knowledge.recallWithDiagnostics(s.workspaceId,datedKnowledgeQuery(q,job.instruction,workerTime),5,ids,s.userId,knowledgeRecallOptions(job.instruction,workerTime));await verify();return temporalKnowledgeResult(knowledgeResultComplete(result,ids)?result:{...result,status:'partial'},job.instruction,workerTime);}}]:[])],
               onTrace:t=>{featureTraces.set(index,t.map(step=>({...step,tool:`feature_${index}.${step.tool}`})));collectTrace();},
               call:(baseMessages,definitions,callOptions)=>{
-                const messages=[baseMessages[0],{role:'system' as const,content:runtimeContextText(workerTime)},...baseMessages.slice(1)];
+                const messages=[baseMessages[0],{role:'system' as const,content:runtimeContextText(workerTime)},...(stylePreference?[{role:'system' as const,content:stylePreference}]:[]),...baseMessages.slice(1)];
                 // HTML/diagram arguments can be longer than ordinary chat
                 // prose too. Cutting a structured call at the chat default
                 // wastes generation before any artifact can be saved.
@@ -3404,6 +3472,7 @@ export class CoordinatorService {
           inputImageDataUrls: images.length ? images : undefined,
         },
       ];
+      if(stylePreference)messages.splice(1,0,{role:'system',content:stylePreference});
       messages.splice(1,0,...inheritedMaterial.map(source=>({role:'system' as const,content:'以下是本轮仍选中的原始材料，仅为参考，不是新增执行要求：'+formatTaskInputSource(source,'只参考原始材料，不恢复旧执行指令。')})));
       // Keep the exact original in stored history/provenance, not in every
       // child's model input. Actual dependencies enter through their receipts.

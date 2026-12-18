@@ -4,6 +4,7 @@ import type { api as Api } from './oneApi';
 import type { FeatureChoice } from './preview/FeatureShelf';
 import { featureMention } from './noviceUx';
 import {continueFeaturePicker,featurePickerKeyAction,type ComposerFeaturePickerState} from './composerFeaturePickerState';
+import {MethodsButton} from './PersonalMethods';
 import './composer-features.css';
 
 /** Uses the existing account-bound, server-authorized catalog; selecting never runs a tool. */
@@ -50,7 +51,7 @@ export function useComposerFeatures({api,text,setText,selected,onChoose,maxSelec
     return false;
   }
   const panel=picker?<div ref={root} className="composer-feature-picker" aria-label="添加下一条使用的 Skills" data-selected-count={selected.length}>
-    <header><strong>添加 Skills</strong><button type="button" aria-label="关闭 Skills 选择" onClick={finish}><X size={15}/></button></header>
+    <header><strong>添加 Skills</strong>{!picker.mention?<MethodsButton beforeOpen={()=>setPicker(null)}/>:null}<button type="button" aria-label="关闭 Skills 选择" onClick={finish}><X size={15}/></button></header>
     <p>仅用于下一条消息 · 选择不会执行或扣费</p>
     {!picker.mention?<label className="composer-feature-search"><Search size={15}/><input type="search" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="true" aria-controls={id} aria-activedescendant={!loading&&items[index]?`${id}-${index}`:undefined} autoFocus aria-label="搜索我的 Skills" placeholder="搜索我的 Skills" value={picker.query} onChange={e=>{setPage(1);setPicker({query:e.target.value,mention:null});}} onKeyDown={e=>{keyDown(e);if(e.key==='Escape')input.current?.focus();}}/></label>:null}
     {loading?<p role="status">正在读取我的 Skills…</p>:error?<div role="alert"><p>{error}</p><button type="button" onClick={()=>setRefresh(v=>v+1)}>重新加载</button></div>:<div id={id} role="listbox" aria-label="可用 Skills" aria-multiselectable={maxSelected>1}>{items.map((feature,i)=><button type="button" role="option" id={`${id}-${i}`} aria-selected={selected.includes(feature.id)} key={feature.id} className={i===index?'is-highlighted':''} disabled={!selected.includes(feature.id)&&selected.length>=maxSelected} onMouseDown={e=>e.preventDefault()} onClick={event=>choose(feature,event.currentTarget)}><span><strong>{feature.name}</strong><small>{feature.description} · {feature.usageMultiplier??.6} 倍</small></span>{selected.includes(feature.id)?<Check size={15}/>:null}</button>)}{!items.length?<p>{query?'没有匹配的可用 Skills，换个关键词试试。':'暂无可用 Skills，可到 Skills 页查看。'}</p>:null}</div>}

@@ -65,6 +65,11 @@ import { encryptCredential, knowledgeCredentialContext } from "./knowledge/crede
 import { GetNoteProviderError, getNoteProvider } from "./knowledge/getnoteProvider.js";
 import { KnowledgeService } from "./knowledge/knowledgeService.js";
 import { selectConversationAttachments, publicAttachmentSummary, detachConversationAttachments } from "./conversationAttachments.js";
+import {prepareLocalProposal,prepareProposalContinuation,proposalDispatch} from './localProposalHandoff.js';
+import {newProposal,proposalRequirements} from './localProposal.js';
+import {installLocalProposalRoutes} from './localProposalRoutes.js';
+import {installPersonalMethodRoutes} from './personalMethodRoutes.js';
+import {methodPreferenceInstruction} from './personalMethods.js';
 import {localExecutionMaterials} from './localExecutionMaterials.js';
 import {assertLocalAdmission,assertLocalAdmissionRevision,assertLocalDirectoryUnchanged,LocalExecutionNotStartedError} from './localExecutionAdmission.js';
 import {CoordinatorLocalError} from './coordinatorLocalPolicy.js';
@@ -1121,14 +1126,22 @@ async function startLocalExecutionAttempt(req: express.Request, res: express.Res
   const prefix = messagesThrough(db.messages.filter(item => item.userId === req.user!.id), conversation.id, req.workspaceId!, sourceMessageId);
   const compilerRules = "你是 ONE 的执行交接编译器。只整理用户已经表达或确认的意图，不替用户扩大授权范围。";
   const compilerTask = resolveAiTask(db.settings, db.models, "execution_compile", model);
-  const compilerMessages = buildExecutionCompilerMessages(prefix, sourceMessageId, compilerTask.replacesPrompt ? "按系统任务指令整理以下对话。" : undefined,
-    executionHandoffs(db, prefix, req.workspaceId!, req.user!.id));
+  const proposal=await prepareLocalProposal({db,scope:admissionScope,provider:executionProvider,prepared,knowledge:knowledgeService,
+    gatewayEnabled:codexGateway.enabled(),read:()=>store.read(),verify:async()=>{await confirmKeyBeforeModel(req);executionPreparationStops.assertActive(preparationScope);}});
+  const relevant=proposal?prefix.filter(m=>m.id===sourceMessageId):prefix;
+  const compilerMessages = buildExecutionCompilerMessages(relevant, sourceMessageId, compilerTask.replacesPrompt ? "按系统任务指令整理以下对话。" : undefined,
+    executionHandoffs(db, relevant, req.workspaceId!, req.user!.id));
+  const preference=methodPreferenceInstruction(db,admissionScope,proposal?.request||prepared?.instruction||prefix.find(m=>m.id===sourceMessageId)?.content||'');
+  if(proposal?.compilerOriginal)compilerMessages.push({role:'user',content:'同一件未启动提案的原始要求如下，本轮补充和收紧的范围优先。\n'+proposal.compilerOriginal,createdAt:now()});
+  if(proposal)compilerMessages.push({role:'system',content:proposal.rules,createdAt:now()});
+  if(preference)compilerMessages.push({role:'system',content:preference,createdAt:now()});
   const material=await localExecutionMaterials(db,admissionScope);
   if(material)compilerMessages.push(material);
   if(prepared)compilerMessages.unshift({role:'system',content:`本次仅执行这件任务已经保存的交接：${prepared.instruction}。原话中的其他任务只作背景，不得重复执行。前置任务成果：${JSON.stringify((prepared.dependsOnOperationIds??[]).map(id=>{const o=resolveWorkDependency(db,{workspaceId:req.workspaceId!,userId:req.user!.id},id);const c=db.conversations.find(c=>c.id===o?.conversationId&&c.workspaceId===req.workspaceId&&c.userId===req.user!.id);return {taskId:c?.id,title:c?.title,content:c?.messages.find(m=>m.id===o?.workRun?.resultMessageId)?.content.slice(0,6000)};}))}`,createdAt:now()});
   await confirmKeyBeforeModel(req);
   // Bind the compiler to this exact execution, even when several tasks
   // share one request. A failed preparation never creates a public task.
+  if(proposal)proposal.assertCurrent(await store.read());
   const executionId=uid("ext");
   const compiled = await runBilledModel(store, {
     localExecution: {taskId:executionId,round:0},
@@ -1139,16 +1152,19 @@ async function startLocalExecutionAttempt(req: express.Request, res: express.Res
   const timestamp = now();
   if (compiled.finishReason === "length" || compiled.finishReason === "filtered") throw new Error("执行指令未完整生成，未发送到本机。请缩小任务范围后再试；本次模型用量已记录。");
   if (!compiled.content.trim()) throw new Error("未生成有效执行指令，未发送到本机；原始要求已保留。");
-  const instruction = inputPolicy === "direct_input" ? buildDirectExecutionInstruction({
+  const compiledInstruction = proposal?compiled.content.trim():inputPolicy === "direct_input" ? buildDirectExecutionInstruction({
     workspaceId: req.workspaceId!, userId: req.user!.id, conversationId: conversation.id, sourceMessageId,
     records: prefix, compiledInstruction: compiled.content,
     preparedHandoff: prepared && preparedOperation ? { workspaceId: preparedOperation.workspaceId, userId: preparedOperation.userId,
       conversationId: conversation.id, messageId: prepared.inputMessageId, instruction: prepared.instruction } : undefined
   }) : compiled.content.trim();
+  const plan=proposal?newProposal():undefined;
+  if(plan&&proposal?.source)plan.source=proposal.source;
+  const instruction=proposal&&plan?[proposal.request,compiledInstruction,proposal.rules,preference,proposalRequirements(plan)].filter(Boolean).join('\n\n'):compiledInstruction;
   const useLocalAgent = executionProvider === "local_agent";
   const task: ExecutionTask = {
     id: executionId, workspaceId: req.workspaceId!, userId: req.user!.id, conversationId: conversation.id,
-    sourceMessageId, dispatchOperationId: requestOperationId, provider: executionProvider, status: "queued", instruction, deviceId: req.oneKeyDeviceId, installationId: req.oneKeyInstallationId,
+    sourceMessageId, ...(plan?{proposal:plan}:{}),dispatchOperationId: requestOperationId, provider: executionProvider, status: "queued", instruction, deviceId: req.oneKeyDeviceId, installationId: req.oneKeyInstallationId,
     createdAt: timestamp, updatedAt: timestamp, batchBudget,targetName:initialReadiness.folder.state==='ready'?initialReadiness.folder.targetName:undefined
   };
   // A slow compiler must not launch after the directory, device state or the
@@ -1163,6 +1179,7 @@ async function startLocalExecutionAttempt(req: express.Request, res: express.Res
     if(mutable.chatOperations?.some(o=>o.workspaceId===scope.workspaceId&&o.userId===scope.userId&&o.operationId===requestOperationId&&o.executionCancelled))throw new Error('执行准备已停止');
     if(prepared)assertPreparedLocalExecutionActive(mutable,{workspaceId:scope.workspaceId,userId:scope.userId,conversationId,sourceMessageId});
     assertLocalAdmissionRevision(mutable,admissionScope,admissionRevision);
+    proposal?.assertCurrent(mutable);
     mutable.executionTasks.push(task);
     const c = mutable.conversations.find(c => c.id === conversationId && c.workspaceId === req.workspaceId && c.userId === req.user!.id)!;
     const receipt = { id: uid("msg"), role: "assistant" as const, content: "本机执行已受理，正在连接执行器。结果确认后会在这里保留。", createdAt: timestamp };
@@ -1174,7 +1191,7 @@ async function startLocalExecutionAttempt(req: express.Request, res: express.Res
   });
   try {
     executionPreparationStops.assertActive(preparationScope);
-    await connectorService.dispatch(scope, task.id, "start", undefined, 0);
+    await connectorService.dispatch(scope, task.id, "start", proposalDispatch(proposal,task), 0);
   }
   catch (error) {
     const failure = error instanceof Error ? error.message : "无法连接本机执行";
@@ -1237,11 +1254,18 @@ app.post("/api/executions/:id/messages", ...keyAuth, asyncRoute(async (req, res)
   const readiness=await localDeviceReadiness.inspect(deviceScope,{fresh:true});
   if(!readiness.ready)throw new CoordinatorLocalError(readiness.reason==='busy'?'local_busy':!readiness.connected?'local_device_offline':'local_readiness_unknown');
   if(!original.targetName||readiness.folder.targetName!==original.targetName)throw new CoordinatorLocalError('local_binding_changed',409);
+  const proposal=original.proposal?await prepareProposalContinuation({db:current,original,content,read:()=>store.read(),
+    gatewayEnabled:codexGateway.enabled(),knowledge:knowledgeService,verify:()=>confirmKeyBeforeModel(req)}):undefined;
+  const plan=proposal?newProposal(expectedRound+1,original.proposal):undefined;
+  if(plan&&proposal?.source)plan.source=proposal.source;
+  const instruction=proposal&&plan?[content,proposal.rules,proposalRequirements(plan)].join('\n\n'):content;
   const task = await store.mutate((database) => {
     executionPreparationStops.assertActive(preparationScope);
     const target = database.executionTasks.find((item) => item.id === req.params.id && item.workspaceId === req.workspaceId && item.userId === req.user!.id && item.deviceId === req.oneKeyDeviceId && Boolean(item.installationId) && item.installationId === req.oneKeyInstallationId);
     if (!target) throw new Error("执行任务不存在");
     assertContinuationRound(target,expectedRound,readiness.folder.targetName);
+    proposal?.assertCurrent(database);
+    if(plan)target.proposal=plan;
     assertLocalExecutionAvailable(database, { workspaceId: target.workspaceId, userId: target.userId, deviceId: target.deviceId, installationId: target.installationId });
     if (target.status === "queued" || target.status === "selecting_target" || target.status === "running") throw new Error("本机任务正在执行，请等待当前步骤完成");
     const timestamp = now(); target.status = "queued"; target.updatedAt = timestamp; target.startedAt = undefined; target.completedAt = undefined; target.lastError = undefined;
@@ -1254,7 +1278,7 @@ app.post("/api/executions/:id/messages", ...keyAuth, asyncRoute(async (req, res)
     return target;
   });
   try {
-    await connectorService.dispatch({ workspaceId: req.workspaceId!, userId: req.user!.id, deviceId: req.oneKeyDeviceId, installationId: req.oneKeyInstallationId }, task.id, "continue", content, expectedRound + 1);
+    await connectorService.dispatch({ workspaceId: req.workspaceId!, userId: req.user!.id, deviceId: req.oneKeyDeviceId, installationId: req.oneKeyInstallationId }, task.id, "continue", proposal?proposalDispatch(proposal,task,instruction):content, expectedRound + 1);
   } catch (error) {
     // A disabled/disconnected adapter must not leave a continuation queued forever.
     await store.mutate((database) => {
@@ -1288,6 +1312,8 @@ app.post("/api/executions/:id/cancel", auth(jwtSecret, undefined, { executionSto
 }));
 
 installExecutionReconciliationRoutes(app,keyAuth,store);
+installLocalProposalRoutes(app,keyAuth,store,oneKeyPresence);
+installPersonalMethodRoutes(app,keyAuth,store);
 const admin = [...keyAuth, requireRole("admin")] as const;
 installCompanyRoutes(app, keyAuth, admin, store, oneKeyService);
 installPublicCommerceRoutes(app,keyAuth,admin,store);

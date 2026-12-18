@@ -10,6 +10,7 @@ export const coordinatorFailureCodes = [
   'local_device_offline','local_folder_missing','local_folder_denied','local_folder_unavailable','local_executor_unready',
   'local_busy','local_attachments_unsupported','local_tool_unavailable','local_readiness_unknown','local_tool_invalid',
   'local_binding_changed','local_execution_unconfirmed','local_workflow_unsupported',
+  'local_proposal_offline','local_proposal_query','local_proposal_scope','local_proposal_connection','local_proposal_unavailable','local_proposal_nomatch','local_proposal_original','local_proposal_executor','local_proposal_gateway',
   'dispatch_not_started','storage_unavailable','transport_unknown','invalid_receipt','receipt_not_found','stopped','internal_error',
 ] as const;
 export type CoordinatorFailureCode = typeof coordinatorFailureCodes[number];
@@ -71,6 +72,15 @@ const failureCopy:Record<CoordinatorFailureCode,string>={
   local_tool_invalid:'这次还没开始改文件：没能确定当前这句话对应哪个项目或文件。请补一句名称和要改的内容；已选工作文件夹会保留。',
   local_binding_changed:'这件事原来的 Key、电脑或工作文件夹和当前连接对不上。请恢复原设备与原目录后核对；我不会悄悄换个位置继续改文件。',
   local_execution_unconfirmed:'本机要求已经交出去了，但电脑是否收到还没确认。请先核对这一次的原回执，不要重复发送；确认前不会另起一轮改文件。',
+  local_proposal_offline:'本机这条制作流程需要通过 ONE 调用模型，不能完全离线处理。尚未取材或改文件。可以先去掉敏感内容，再明确允许使用模型。',
+  local_proposal_query:'还不知道要用哪份资料，尚未查询或改文件。请补充项目名、资料标题或关键字，再继续这项提案。',
+  local_proposal_scope:'制作一份本机提案时，一次只用一个知识来源。请指定一个已连接的平台，或直接把需要的内容附到本条消息。还没改文件。',
+  local_proposal_connection:'指定的知识来源未连接，或授权范围发生变化。请在设置里核对原连接，再继续这项提案。也可以明确改用本条附件。尚未操作文件。',
+  local_proposal_unavailable:'这次没能完整查到指定的资料，未开始制作。请稍后回到原任务继续，或明确改用本条附件。',
+  local_proposal_nomatch:'这次没找到可直接引用的相关资料，尚未开始制作。请在原任务补充项目名或资料标题，再继续。',
+  local_proposal_original:'这次需要查看原件，附件摘要不够。请把原件放进选定的项目文件夹，在原任务说明文件名再继续。原要求仍保留。',
+  local_proposal_executor:'这份本机提案需要 Codex。请在支持 Codex 的电脑上准备好工具，或改为在对话中生成可下载的网页。还没改文件。',
+  local_proposal_gateway:'本机提案需要 ONE 的统一执行通道。当前还没连好，未使用个人账号。可改为在对话中生成网页，或请管理员检查本机执行设置。',
   local_workflow_unsupported:'这次计划里，云端步骤和本机操作还不能自动接着跑，计划尚未开始。可以合并成一件本机任务，或明确分阶段处理；不用重新配置连接和工作文件夹。',
   account_unavailable:'当前账号或工作区暂时不可用，这一步还不能继续。请重新登录；如果还是这样，请联系管理员检查账号和工作区。',
   input_too_long:COORDINATOR_INPUT_TOO_LONG_COPY,

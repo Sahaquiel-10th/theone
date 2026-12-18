@@ -170,12 +170,13 @@ ol{list-style:none;padding:0}
  header .wrap,.proposal header .wrap,.guide header .wrap,.report header .wrap{padding:0 0 18px}
  header *,th,.proposal table th,.guide .heading span{color:black!important}
  .proposal h1:before{display:none}
+ .proposal .lead{text-wrap:balance}
  .proposal h1,h1{font-size:23pt}
  h2{font-size:16pt}
  h1,h2,h3,.heading,summary{break-after:avoid}
  dl div,tr,.timeline li,.steps li,details,aside,footer{break-inside:avoid}
  section,.proposal section{padding-top:20px}
- .heading{margin-bottom:12px}
+ .heading{margin-bottom:12px;break-inside:avoid;page-break-inside:avoid}
  .table{overflow:visible}
  table{table-layout:fixed;font-size:9pt}
  th,td{min-width:0;padding:5pt}

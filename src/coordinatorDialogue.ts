@@ -9,6 +9,12 @@ type FailureReply={scope:string;operationId:string;text:string;createdAt?:string
 export type RejectedSubmission={operationId:string;failure:unknown;requestId?:string};
 function preparation(failure:unknown,id?:string){
  const info=parseCoordinatorFailure(failure);
+ if(info?.outcome==='not_started'&&id){
+  if(['local_proposal_connection','local_proposal_scope','local_proposal_unavailable'].includes(info.code))
+    return {localPreparation:id,proposalSetup:'source' as const};
+  if(info.code==='local_proposal_executor')return {localPreparation:id,proposalSetup:'executor' as const};
+  if(info.code==='local_proposal_original')return {localPreparation:id,proposalSetup:'folder' as const};
+ }
  return info?.outcome==='not_started'&&['local_device_offline','local_executor_unready','local_folder_missing','local_folder_unavailable','local_folder_denied','local_readiness_unknown'].includes(info.code)?{localPreparation:id}:{};
 }
 export function rejectedSubmission(message:StoredMessage):RejectedSubmission|undefined{

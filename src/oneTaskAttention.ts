@@ -2,6 +2,7 @@ type TaskSnapshot = {
   resultDeliveryPending?:boolean;
   requiresExecutionCheck?:boolean;
   reportRound?:number;
+  proposal?:{checkedAt?:string};
   id: string;
   conversationId: string;
   status: string;
@@ -59,7 +60,9 @@ export function getSettledTaskTransitions<T extends TaskSnapshot>(previous: T[],
     return Boolean(before
       && before.conversationId === task.conversationId
       && (before.reportRound??0)===(task.reportRound??0)
-      && (runningStatuses.has(before.status)||before.resultDeliveryPending||before.requiresExecutionCheck)
+      && (runningStatuses.has(before.status)||before.resultDeliveryPending||before.requiresExecutionCheck
+        ||!!before.proposal&&!before.proposal.checkedAt&&!!task.proposal?.checkedAt)
+      && (task.status!=='completed'||!task.proposal||!!task.proposal.checkedAt)
       && !task.resultDeliveryPending&&!task.requiresExecutionCheck
       && settledStatuses.has(task.status)
       && task.updatedAt >= before.updatedAt);

@@ -80,6 +80,7 @@ struct SocketMessage: Decodable {
     let gateway: CodexGatewayConfiguration?
     let taskBinding: ExecutionTaskBinding?
     let previewPath: String?
+    let proposalDigest: String?
     let owner: ExecutionOwner?
     let workspaceId: String?
     let userId: String?
@@ -95,7 +96,7 @@ struct SocketAuthResponse: Encodable {
     let type: String
     let challengeId: String
     let signature: String
-    let capabilities = ["runtime_update_v1", "local_configuration_v1", "local_tools_v1", "codex_exec_v1", "execution_round_v1", "codex_gateway_v1", "managed_codex_v1", "static_preview_v1", "static_preview_status_v1", "execution_terminal_receipt_v1", "task_directory_binding_v1"]
+    let capabilities = ["runtime_update_v1", "local_configuration_v1", "local_tools_v1", "codex_exec_v1", "execution_round_v1", "codex_gateway_v1", "managed_codex_v1", "static_preview_v1", "static_preview_status_v1", "proposal_review_v1", "execution_terminal_receipt_v1", "task_directory_binding_v1"]
     let platform = "macos"
     let architecture: String
     let launcherVersion: String
@@ -1595,18 +1596,23 @@ func serveProofs(_ transport: LauncherLiveSocket, credentialUrl: URL, deviceId: 
             try? acknowledgeMacRecovery(credential: credentialUrl, journal: macRecoveryJournal(deviceId: deviceId), requestId: requestId)
         } else if message.type == "execution_terminal_ack" {
             execution.acknowledge(message)
-        } else if ["preview_start", "preview_stop", "preview_status"].contains(message.type), let requestId = message.requestId, let taskId = message.taskId {
+        } else if ["preview_start", "preview_stop", "preview_status", "proposal_review", "proposal_open"].contains(message.type), let requestId = message.requestId, let taskId = message.taskId {
           Task {
             guard transport.active, !Task.isCancelled else { return }
             do {
                 var output = ""
-                if message.type == "preview_start" {
+                if ["preview_start", "proposal_review", "proposal_open"].contains(message.type) {
                     guard let binding = message.taskBinding, let path = message.previewPath else { throw LocalFileFailure.message("原任务目录绑定尚未确认，未打开其他文件夹；请重新连接后再试。") }
                     let root = try binding.authorizedRoot(defaults: oneDefaults(), workspaceId: execution.owner.workspaceId,
                         userId: execution.owner.userId, deviceId: deviceId, installationId: installationId(), taskId: taskId)
-                    output = try await previews.start(taskId, root: root, entry: path, present: {
-                        transport.active && (try? signNonce(Data("one-static-preview".utf8).base64EncodedString(), credentialUrl: credentialUrl, deviceId: deviceId)) != nil
-                    })
+                    if message.type == "proposal_review" {
+                        output = try await ProposalReview.run(root:root,path:path)
+                    } else {
+                        if message.type == "proposal_open" && message.proposalDigest == nil {throw LocalFileFailure.message("proposal_changed")}
+                        output = try await previews.start(taskId, root: root, entry: path, digest:message.proposalDigest, present: {
+                            transport.active && (try? signNonce(Data("one-static-preview".utf8).base64EncodedString(), credentialUrl: credentialUrl, deviceId: deviceId)) != nil
+                        })
+                    }
                 } else if message.type == "preview_status" { output = await previews.status(taskId) }
                 else { await previews.stop(taskId) }
                 let response = LocalConfigurationResponse(type: "local_ready", taskId: taskId, requestId: requestId, targetName: nil, output: output, error: nil)

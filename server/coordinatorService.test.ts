@@ -22,6 +22,9 @@ import {sourceBinding} from './publicSharing.js';
 import {localExecutionCapabilityGuidance} from './localDocumentPolicy.js';
 import {updateAccountProfile} from './betaProfile.js';
 import {LocalExecutionNotStartedError} from './localExecutionAdmission.js';
+import {prepareLocalProposal,proposalDispatch} from './localProposalHandoff.js';
+import {CoordinatorLocalError} from './coordinatorLocalPolicy.js';
+import {newProposal} from './localProposal.js';
 import {taskRecovery as recoveryForSteps} from '../src/taskRecovery.js';
 import {resolveTaskInputSource} from './taskInputSource.js';
 import JSZip from 'jszip';
@@ -1245,6 +1248,122 @@ async function localLifecycleFixture(tool:'delegate_task'|'delegate_tasks'='dele
  return{...f,service};
 }
 
+test('a single local proposal saves only the requested source and starts exactly one local handoff',async()=>{
+ for(const requested of [false,true]){
+  const f=await localLifecycleFixture();let starts=0;
+  await f.store.mutate(db=>db.knowledgeConnections.push(...(['notion','getnote'] as const).map(provider=>({
+    id:'source-'+provider,workspaceId:a.workspaceId,provider,status:'connected' as const,clientId:'synthetic',createdAt:'1',updatedAt:'1',
+  }))));
+  const text=(requested?'用 Notion 里的青禾园区客户资料和':'用')+'项目文件夹里的报价，做一份园区网页提案，保留旧稿。';
+  const result=await f.service.dispatch(a,input('operation_local_proposal_'+requested,text),key,undefined,
+    async()=>{starts++;return{id:'local-proposal',status:'queued'};},undefined,readyLocalProbe,lifecycleDevice);
+  assert.equal(result.failure,undefined);
+  assert.equal(starts,1);assert.equal(result.taskIds.length,1);
+  const jobs=(await f.store.read()).chatOperations!.filter(o=>o.workRun);
+  assert.equal(jobs.length,1);
+  const run=jobs[0].workRun!;
+  assert.equal(run.executionMode,'local');assert.equal(run.state,'prepared');assert.equal(run.workflow,undefined);
+  assert.deepEqual(run.sources.map(s=>s.id),requested?['source-notion']:[]);
+ }
+});
+test('a missing proposal original can be supplied from the same task after a proved preflight failure',async()=>{
+ const f=await localLifecycleFixture();let starts=0;
+ const text='请在项目文件夹制作一份园区 HTML 提案，必须打开附件原件。';
+ const execute=async(conversationId:string,sourceMessageId:string)=>{
+   const db=await f.store.read(),scope={...a,...lifecycleDevice,conversationId,sourceMessageId};
+   const prepared=db.chatOperations!.find(o=>o.workRun?.inputMessageId===sourceMessageId)!.workRun!;
+   try{
+    const proposal=await prepareLocalProposal({db,scope,prepared,provider:'codex',gatewayEnabled:true,verify:key,
+      read:()=>f.store.read(),knowledge:{recallWithDiagnostics:async()=>{throw Error('no lookup authorized');}}});
+    assert.equal(proposal?.compilerOriginal,text);
+    assert.match(proposal!.request,/报价.xlsx/);
+    assert.match(proposal!.rules,/不能代替原件/);
+    starts++;return{id:'proposal-ready',status:'queued'};
+   }catch(error){
+    if(error instanceof CoordinatorLocalError)throw new LocalExecutionNotStartedError({code:error.code,stage:'tool',outcome:'not_started'});
+    throw error;
+   }
+ };
+ const first=await f.service.dispatch(a,input('operation_proposal_original_missing',text),key,undefined,execute,undefined,readyLocalProbe,lifecycleDevice);
+ assert.equal(first.failure?.code,'local_proposal_original');
+ const taskId=first.taskId!;
+ const reply={operationId:'operation_proposal_original_present',text:'原件已放好，文件名是“报价.xlsx”，请继续制作。'};
+ await f.service.direct(a,taskId,reply,key,execute,readyLocalProbe,lifecycleDevice);
+ const saved=await f.store.read(),runs=saved.chatOperations!.filter(o=>o.workRun&&o.conversationId===taskId).map(o=>o.workRun!);
+ assert.equal(starts,1);
+ assert.equal(runs.length,2);assert.equal(runs[0].state,'failed');assert.equal(runs[1].state,'prepared');
+ assert.deepEqual(runs[1].proposalBase,runs[0].inputSource);
+ assert.equal(runs[1].localExecution?.deviceId,lifecycleDevice.deviceId);
+ assert.equal(saved.conversations.find(c=>c.id===taskId)?.workPaused,false);
+});
+
+test('a proposal retry reuses only its own original and connector, passing excerpts once after the successful lookup',async()=>{
+ const f=await localLifecycleFixture();
+ await f.store.mutate(db=>db.knowledgeConnections.push({id:'k',workspaceId:a.workspaceId,provider:'notion',status:'connected',clientId:'client',createdAt:'1',updatedAt:'1'}));
+ const text='请用 Notion 里的青禾园区客户资料和项目文件夹中的报价，做一份园区 HTML 提案。';
+ let ready=false,starts=0;
+ const calls:string[]=[];
+ const execute=async(conversationId:string,sourceMessageId:string)=>{
+  const db=await f.store.read(),scope={...a,...lifecycleDevice,conversationId,sourceMessageId};
+  const prepared=db.chatOperations!.find(o=>o.workRun?.inputMessageId===sourceMessageId)!.workRun!;
+  const proposal=await prepareLocalProposal({db,scope,prepared,provider:'codex',gatewayEnabled:true,verify:key,read:()=>f.store.read(),
+    knowledge:{recallWithDiagnostics:async(ws,q,_,allowed,userId,options)=>{
+     assert.equal(ws,a.workspaceId);assert.equal(userId,a.userId);
+     assert.deepEqual(allowed,['k']);calls.push(q);options?.assertCurrent?.(db);
+     const status=ready?'used':'no_match';
+     return {status,failures:[],coverage:[{provider:'notion',connectionId:'k',status,attempts:1}],
+       chunks:ready?[{title:'青禾园区需求',content:'青禾园区希望今年试点两个楼栋。'}]:[]};
+    }}}
+  ).catch(error=>{
+    if(error instanceof CoordinatorLocalError)throw new LocalExecutionNotStartedError({code:error.code,stage:'tool',outcome:'not_started'});
+    throw error;
+  });
+  assert.ok(proposal?.source);assert.equal(proposal.compilerOriginal,text);
+  const task={...scope,id:'exec-once',provider:'codex' as const,status:'queued' as const,proposal:{...newProposal(),source:proposal.source},
+   instruction:proposal.request+'\n'+proposal.rules,targetName:'/QA/selected',createdAt:'1',updatedAt:'1'};
+  assert.doesNotMatch(task.instruction,/两个楼栋/);
+  const wire=proposalDispatch(proposal,task)!;
+  assert.match(wire.attach(db,task),/两个楼栋/);
+  starts++;
+  return task;
+ };
+ const first=await f.service.dispatch(a,input('operation_proposal_source_missing',text),key,undefined,execute,undefined,readyLocalProbe,lifecycleDevice);
+ assert.equal(first.failure?.code,'local_proposal_nomatch');
+ assert.equal(starts,0);assert.equal(calls.length,2);
+ ready=true;
+ const reply={operationId:'operation_proposal_source_present',text:'关键词是「青禾园区试点」，继续制作。'};
+ await f.service.direct(a,first.taskId!,reply,key,execute,readyLocalProbe,lifecycleDevice);
+ await f.service.direct(a,first.taskId!,reply,key,execute,readyLocalProbe,lifecycleDevice);
+ assert.equal(starts,1);
+ assert.equal(calls.length,3);assert.match(calls.at(-1)!,/青禾园区试点/);
+ assert.doesNotMatch(JSON.stringify(await f.store.read()),/两个楼栋/);
+});
+
+test('a revoked source during proposal retry leaves a recoverable refusal, and a local-only correction does not read it',async()=>{
+ const f=await localLifecycleFixture();
+ await f.store.mutate(db=>db.knowledgeConnections.push({id:'k',workspaceId:a.workspaceId,provider:'notion',status:'connected',clientId:'client',createdAt:'1',updatedAt:'1'}));
+ const first=await f.service.dispatch(a,input('operation_proposal_revocation_pending','用 Notion 里的园区客户资料和项目文件夹里的报价，制作园区网页提案。'),key,undefined,
+   async()=>{throw new LocalExecutionNotStartedError({code:'local_proposal_unavailable',stage:'tool',outcome:'not_started'});},undefined,readyLocalProbe,lifecycleDevice);
+ const prior=(await f.store.read()).chatOperations!.find(op=>op.workRun)!;
+ await assert.rejects(()=>f.service.retryLatest(a,first.taskId!,prior.id,undefined,key,undefined,async()=>{
+   await f.store.mutate(db=>{db.knowledgeConnections[0].status='revoked';});
+   throw new LocalExecutionNotStartedError({code:'local_proposal_connection',stage:'tool',outcome:'not_started'});
+ },readyLocalProbe,lifecycleDevice),LocalExecutionNotStartedError);
+ const refused=(await f.store.read()).chatOperations!.find(o=>o.id===prior.id)!;
+ assert.equal(refused.workRun!.state,'failed');
+ assert.equal(refused.failure?.code,'local_proposal_connection');
+ let starts=0;
+ await f.service.direct(a,first.taskId!,{operationId:'operation_proposal_local_instead',text:'不用知识库，只用项目文件夹里的报价，继续制作。'},key,async(conversationId,sourceMessageId)=>{
+   const db=await f.store.read(),scope={...a,...lifecycleDevice,conversationId,sourceMessageId};
+   const prepared=db.chatOperations!.find(o=>o.workRun?.inputMessageId===sourceMessageId)!.workRun!;
+   assert.deepEqual(prepared.sources,[]);
+   const proposal=await prepareLocalProposal({db,scope,prepared,provider:'codex',gatewayEnabled:true,verify:key,read:()=>f.store.read(),
+     knowledge:{recallWithDiagnostics:async()=>{throw Error('not authorized');}}});
+   assert.ok(proposal);assert.equal(proposal.source,undefined);
+   starts++;return{id:'local-only',status:'queued'};
+ },readyLocalProbe,lifecycleDevice);
+ assert.equal(starts,1);
+});
 test('local HTML delivery uses the authorized local executor, not a mandatory cloud HTML feature',async()=>{
  for(const tool of ['delegate_task','delegate_tasks'] as const){
   const f=await localLifecycleFixture(tool);let starts=0;

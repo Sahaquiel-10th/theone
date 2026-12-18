@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Archive } from 'lucide-react';
+import {useResultMethods} from './PersonalMethods';
 import { ApiError } from './oneApi';
 import { SettingsDialog } from './SettingsControls';
 import { MessageMarkdown, ImagePreview, hasInlineImage } from './MessageMarkdown';
@@ -82,6 +83,7 @@ export function TaskLinkDialog({ review, onClose, onRetry, onHistory, onRestore 
   onRestore: () => Promise<void>;
 }) {
   const [restore, setRestore] = useState<'idle' | 'saving' | 'done' | 'unknown'>('idle');
+  const methods=useResultMethods(review.status==='archived'?{id:review.id,messages:review.conversation.messages}:undefined);
   if (review.status === 'opening') return <SettingsDialog title="正在打开任务…" onClose={onClose}>
     <p role="status">正在读取原记录。关闭后会留在当前页面。</p>
   </SettingsDialog>;
@@ -116,6 +118,7 @@ export function TaskLinkDialog({ review, onClose, onRetry, onHistory, onRestore 
           : <div className="markdown-body"><MessageMarkdown privateImagesOnly>{message.content}</MessageMarkdown></div>}
         {image && !hasInlineImage(message.content, image) && <ImagePreview src={image} alt="ONE 生成的图片"/>}
         <MessageAttachments files={message.attachments}/>
+        {message.role==='assistant'?methods.render(message.id):null}
       </article>;
     })}
   </SettingsDialog>;

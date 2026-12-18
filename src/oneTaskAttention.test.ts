@@ -191,3 +191,12 @@ test("a late confirmation never settles a newer round or an unrelated conversati
     assert.deepEqual(getSettledTaskTransitions([pending], [{ ...confirmed, ...patch }]), []);
   }
 });
+
+test('only checked proposals get the completed alert, including a later check after a clean process exit',()=>{
+ const running={...task('proposal','chat','running'),proposal:{}};
+ const pending={...running,status:'completed'};
+ const ready={...pending,proposal:{checkedAt:pending.updatedAt}};
+ assert.deepEqual(getSettledTaskTransitions([running],[pending]),[]);
+ assert.deepEqual(getSettledTaskTransitions([pending],[ready]),[ready]);
+ assert.deepEqual(getSettledTaskTransitions([ready],[ready]),[]);
+});

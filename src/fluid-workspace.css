@@ -638,7 +638,7 @@ main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid
 }
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"]:has(:is(.fluid-activity-panel,.fluid-local-panel)[data-open="true"]) .studio-suggestions { display: none; }
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-canvas .composer-row { flex-wrap: nowrap; min-height: 68px; }
-main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-canvas .composer-row textarea { flex: 1 1 0; height: auto!important; min-width: 0; min-height: 40px; max-height: 120px; }
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-canvas .composer-row textarea { flex: 1 1 0; min-width: 0; min-height: 40px; max-height: min(120px, 24dvh); }
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-canvas .composer-execute { display: grid; place-items: center; flex: 0 0 36px; width: 36px; min-width: 36px; height: 36px; padding: 0; border-radius: 50%; }
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-canvas .composer-execute span { display: none; }
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .fluid-canvas > .studio-surface:not([hidden]) {

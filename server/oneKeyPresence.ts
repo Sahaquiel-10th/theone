@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import {proposalMatches,proposalTask,currentCheck,type ProposalOwner} from './localProposal.js';
 import { activeMember, companyWorkspace } from "./enterprisePolicy.js";
 import type { Server } from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
@@ -6,6 +7,7 @@ import type { Store } from "./db.js";
 import { uid } from "./security.js";
 import type { CodexGatewayConfiguration } from "./codexGateway.js";
 import type { ExecutionTask } from "./types.js";
+import type { LocalProposalDispatch } from "./localProposalHandoff.js";
 import { appendExecutionEvent, assertExecutionDispatchRound, executionDeliveryPending, executionTerminal, requestExecutionCancellation, saveExecutionReceipt } from "./executionService.js";
 import { validInstallationId } from "./oneKeyInstallation.js";
 import { compareRuntimeVersions, validRuntimeVersion, type RuntimeArchitecture, type RuntimeIdentity, type RuntimePlatform, type SignedRuntimeUpdate } from "./runtimeUpdate.js";
@@ -328,6 +330,29 @@ export class OneKeyPresence {
     });
   }
 
+  /** The caller never specifies a file or a URL. Read the one deliverable
+   * named in this task round, in the original installation and working root. */
+  async inspectProposal(scope:ProposalOwner,task:ExecutionTask,open:boolean) {
+    await this.requireProof({...scope,method:'POST',path:`/api/executions/${task.id}/proposal`});
+    const socket=await this.ownedSocket(scope), state=this.states.get(socket)!;
+    const latest=proposalTask(await this.store.read(),scope,task.id,task.reportRound??0);
+    if(!latest?.proposal||!proposalMatches(task,latest))throw new Error('proposal_changed');
+    if(!state.capabilities.has('proposal_review_v1')||!state.capabilities.has('task_directory_binding_v1'))
+      throw new Error('proposal_upgrade');
+    if([...this.pendingLocal.values()].some(p=>p.socket===socket&&(p.change||p.previewAction&&p.previewAction!=='status')))throw new Error('proposal_busy');
+    const check=currentCheck(latest);
+    if(open&&!check)throw new Error('proposal_changed');
+    const requestId=uid('prv');
+    const response=await this.configurationResult(requestId,{deviceId:scope.deviceId,socket,taskId:task.id,configuration:true,
+      previewAction:open?'start':'status',userId:scope.userId,workspaceId:scope.workspaceId},
+      {type:open?'proposal_open':'proposal_review',taskId:task.id,requestId,taskBinding:executionTaskBinding(latest),
+        previewPath:latest.proposal.path,proposalDigest:open?check!.digest:undefined},
+      35_000,'proposal_timeout');
+    if(await this.ownedSocket(scope)!==socket)throw new Error('proposal_changed');
+    return response.output??'';
+  }
+
+
   async staticPreview(scope: { deviceId: string; installationId?: string; workspaceId: string; userId: string }, taskId: string, action: 'start' | 'stop' | 'status', path?: string) {
     await this.requireProof({ ...scope, method: 'POST', path: `/api/executions/${taskId}/preview` });
     if (!['start', 'stop', 'status'].includes(action)) throw new OneKeyPresenceError('无效预览操作');
@@ -420,7 +445,7 @@ export class OneKeyPresence {
     return this.localRequest(deviceId, taskId, requestId, { type: "tool_request", taskId, requestId, tool, arguments: args }, 190_000, installationId);
   }
 
-  async startExecution(deviceId: string, taskId: string, instruction: string, installationId?: string, expectedRound?: number) {
+  async startExecution(deviceId: string, taskId: string, instruction: string, installationId?: string, expectedRound?: number, handoff?: LocalProposalDispatch) {
     const db = await this.store.read();
     const task=db.executionTasks.find(t=>t.id===taskId&&t.deviceId===deviceId&&t.installationId===installationId);
     const round = expectedRound ?? task?.reportRound ?? 0;
@@ -428,10 +453,10 @@ export class OneKeyPresence {
     const taskBinding=task?.targetName?executionTaskBinding(task):undefined;
     if(taskBinding){const socket=await this.executionSocket(deviceId,taskId,installationId);if(!this.states.get(socket)?.capabilities.has('task_directory_binding_v1'))throw new OneKeyPresenceError('请升级 ONE 启动器后沿用原任务目录。','ONE_KEY_UPGRADE_REQUIRED');}
     const gateway = await this.gatewayConfiguration(taskId, deviceId, installationId, round);
-    await this.sendToDevice(deviceId, taskId, installationId, { type: "execution_start", taskId, instruction, round, gateway,taskBinding });
+    await this.sendToDevice(deviceId, taskId, installationId, { type: "execution_start", taskId, instruction, round, gateway,taskBinding },handoff);
   }
 
-  async continueExecution(deviceId: string, taskId: string, instruction: string, installationId?: string, expectedRound?: number) {
+  async continueExecution(deviceId: string, taskId: string, instruction: string, installationId?: string, expectedRound?: number, handoff?: LocalProposalDispatch) {
     const db = await this.store.read();
     const task=db.executionTasks.find(t=>t.id===taskId&&t.deviceId===deviceId&&t.installationId===installationId);
     const socket=await this.executionSocket(deviceId,taskId,installationId);
@@ -441,7 +466,7 @@ export class OneKeyPresence {
     assertExecutionDispatchRound(task, round);
     const taskBinding=executionTaskBinding(task,true);
     const gateway = await this.gatewayConfiguration(taskId, deviceId, installationId, round);
-    await this.sendToDevice(deviceId, taskId, installationId, { type: "execution_continue", taskId, instruction, round, gateway,taskBinding });
+    await this.sendToDevice(deviceId, taskId, installationId, { type: "execution_continue", taskId, instruction, round, gateway,taskBinding },handoff);
   }
 
   async cancelExecution(deviceId: string, taskId: string, installationId?: string, expectedRound?: number) {
@@ -781,7 +806,7 @@ export class OneKeyPresence {
     return socket;
   }
 
-  private async sendToDevice(deviceId: string, taskId: string, installationId: string | undefined, payload: Record<string, unknown>) {
+  private async sendToDevice(deviceId: string, taskId: string, installationId: string | undefined, payload: Record<string, unknown>, handoff?: LocalProposalDispatch) {
     const socket = await this.executionSocket(deviceId, taskId, installationId);
     if(payload.type==='execution_start'||payload.type==='execution_continue'){
       const db=await this.store.read();const task=db.executionTasks.find(t=>t.id===taskId&&t.deviceId===deviceId&&t.installationId===installationId);
@@ -789,6 +814,8 @@ export class OneKeyPresence {
       // Legacy launchers do not enter the durable receipt transaction below.
       // They need the same final round check after asynchronous gateway setup.
       assertExecutionDispatchRound(task, payload.round);
+      if(Boolean(handoff)!==Boolean(task.proposal)||handoff&&(!payload.gateway||!this.states.get(socket)?.capabilities.has(terminalReceiptCapability)))
+        throw new OneKeyPresenceError('这台电脑还无法通过 ONE 核对提案。请更新启动器后再继续，未改用个人账号。');
       if (this.states.get(socket)?.capabilities.has(terminalReceiptCapability)) {
         await this.store.mutate(database => {
           if (this.sockets.get(deviceId) !== socket || !this.states.get(socket)?.authenticated) throw new OneKeyPresenceError('本机执行连接已变更');
@@ -796,6 +823,13 @@ export class OneKeyPresence {
           const device = database.oneKeyDevices.find(d => d.id === deviceId && d.status === 'active');
           if (!active || !device || active.workspaceId !== device.workspaceId || active.userId !== device.userId
             || executionTerminal(active.status) || (active.reportRound ?? 0) !== payload.round) throw new OneKeyPresenceError('执行已停止或轮次已变更');
+          // Only the wire payload receives this turn's limited source excerpts.
+          // Revalidate ownership, round, permissions and material immediately
+          // before recording the attempt; a denial leaves no in-flight receipt.
+          if(handoff){
+            try{payload.instruction=handoff.attach(database,active);}
+            catch{throw new OneKeyPresenceError('提案资料、权限或原任务已经变化。请回到原任务核对，未下发到电脑。');}
+          }
           const attempt = active.deliveryAttempt?.round === (active.reportRound ?? 0) ? active.deliveryAttempt.id : uid('attempt');
           recordExecutionAttempt(database, active, attempt, new Date().toISOString());
           payload.attemptId = attempt;

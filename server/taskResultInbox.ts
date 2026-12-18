@@ -1,5 +1,6 @@
 import type { Attachment, AttachmentSummary, Conversation, Database, ExecutionTask, Message } from './types.js';
 import type { ChatOperation } from './chatOperations.js';
+import {currentCheck} from './localProposal.js';
 import { createHash } from 'node:crypto';
 import { executionDeliveryPending, localExecutionResultId } from './executionService.js';
 import { executionAnswerMissing, executionExplicitlyUnfinished, missingExecutionAnswerMessage } from './executionResultState.js';
@@ -246,9 +247,10 @@ function localResult(db: Database, scope: TaskResultScope, execution: ExecutionT
   const task = ownedTask(db, scope, execution.conversationId);
   if (!task || !terminal.has(execution.status)) return;
   const round = execution.reportRound ?? 0;
-  const receiptId = execution.terminalReceipt?.round === round
+  const verified=currentCheck(execution);
+  const receiptId = verified?.messageId??(execution.terminalReceipt?.round === round
     ? execution.terminalReceipt.receiptMessageId ?? `execution_receipt_${execution.id}_${round}`
-    : `execution_receipt_${execution.id}_${round}`;
+    : `execution_receipt_${execution.id}_${round}`);
   const id = localExecutionResultId(execution.id, round, receiptId);
   const persisted = db.messages.find(m => own(m, scope) && m.conversationId === task.id && m.id === receiptId && m.role === 'assistant');
   const answer = execution.finalResponse?.trim() ?? '', error = execution.lastError?.trim() ?? '';
@@ -261,6 +263,8 @@ function localResult(db: Database, scope: TaskResultScope, execution: ExecutionT
   // A normal process exit is not proof of goal completion. Preserve the full
   // receipt, but don't promote an executor's explicit non-completion to success.
   if (outcome === 'returned' && executionExplicitlyUnfinished(answer)) outcome = 'needs_input';
+  const proposalPending=execution.proposal&&execution.status==='completed'&&!verified&&!endingUnconfirmed;
+  if(proposalPending)outcome='needs_input';
   const reported = Boolean(marker(db, scope, id) || (execution.reportedToCoordinatorAt
     && (execution.reportedRound === round || execution.reportedRound === undefined && round === 0)));
   const summary = endingUnconfirmed
@@ -276,13 +280,15 @@ function localResult(db: Database, scope: TaskResultScope, execution: ExecutionT
   // Match the answer excerpt in saveExecutionReceipt before parsing or
   // deduplicating lines. The full response may include a very long document.
   const excerpt = (missing ? error : result).slice(0, 1800);
-  const brief = endingUnconfirmed ? summary : currentCodexGatewayFailure(execution)
+  const brief = verified&&persisted ? clip(persisted.content,350)
+    : proposalPending ? execution.proposal?.issue||'电脑已结束操作，网页还没有核对。请在原任务核对方案，无需重新制作。'
+    : endingUnconfirmed ? summary : currentCodexGatewayFailure(execution)
     ?? (noAnswer ? missingExecutionAnswerMessage : resultBrief(outcome, undefined, excerpt, '', true));
   return { id, sourceId: execution.id, source: 'local', taskId: task.id, title: clip(task.title, 120), outcome, state: outcome,
     summary: clip(outcome === 'cancelled' ? `本轮已停止，已产生的修改不会自动撤销。\n${summary}` : summary, max),
     brief,
     attemptAt:localAttemptAt(db,scope,execution),
-    createdAt: execution.terminalReceipt?.round === round ? execution.terminalReceipt.receivedAt : execution.completedAt ?? execution.updatedAt,
+    createdAt: verified?.checkedAt??(execution.terminalReceipt?.round === round ? execution.terminalReceipt.receivedAt : execution.completedAt ?? execution.updatedAt),
     resultMessageId: persisted?.id, attachments: [],
     location: clip(execution.targetName, 500) || undefined, round, reported, reviewed: execution.noticeReadRound === round };
 }
@@ -404,7 +410,8 @@ export function capturedTaskResultsForReport(db: Database, scope: TaskResultScop
     const task = db.executionTasks.find(task => own(task, scope) && task.id === result.sourceId && task.conversationId === result.taskId);
     const expectedMessage = result.resultMessageId;
     const prefix = `execution_receipt_${result.sourceId}_${result.round}`;
-    const validMessage = expectedMessage === prefix || Boolean(expectedMessage?.startsWith(`${prefix}_recovery_`)
+    if(task&&currentCheck(task)?.round===result.round&&currentCheck(task)?.messageId!==expectedMessage)return [];
+    const validMessage = !!task?.proposal?.checks.some(c=>c.round===result.round&&c.messageId===expectedMessage)||expectedMessage === prefix || Boolean(expectedMessage?.startsWith(`${prefix}_recovery_`)
       && /^[a-f0-9]{24}$/.test(expectedMessage.slice(`${prefix}_recovery_`.length)));
     const evidence = capture.localEvidence;
     if (!task || (task.reportRound ?? 0) < result.round! || !validMessage

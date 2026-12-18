@@ -22,6 +22,8 @@ export type WorkRun = {
   /** Server-owned execution identity, never a browser/model parameter. State
    * alone cannot identify local work after a failed admission. */
   executionMode?:'local';
+  /** Exact human request for a never-started proposal, on this same task. */
+  proposalBase?:import('./taskInputSource.js').TaskInputSourceReference;
   localExecution?:{deviceId:string;installationId?:string;targetName?:string;admissionRevision?:number};
   /** Server-created practice contract. No source body or browser authority. */
   onboardingPractice?:{id:string;stage:'first'|'web';material?:import('./onboardingPractice.js').PracticeMaterial};
