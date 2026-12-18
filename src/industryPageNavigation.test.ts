@@ -25,7 +25,7 @@ function browserAt(href='https://one.example/?task=task-a#task:task-a'){
 test('the directory and registered workflow URLs route inside ONE',()=>{
   const base='https://one.example/';
   assert.equal(industryWorkspaceFromHref('/workbenches',base),null);
-  for(const kind of ['teaching','product_creative','image_edit','review_reply','qianhui'])assert.equal(industryWorkspaceFromHref(`/workbenches/${kind}/`,base),kind);
+  for(const kind of ['teaching','product_creative','image_edit','review_reply','qianhui','trade'])assert.equal(industryWorkspaceFromHref(`/workbenches/${kind}/`,base),kind);
   for(const href of ['/workbenches/unknown','/workbenches/teaching/private','/workbenches-other','https://other.example/workbenches/teaching'])assert.equal(industryWorkspaceFromHref(href,base),undefined);
 });
 

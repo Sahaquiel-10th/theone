@@ -1,23 +1,24 @@
 import {useEffect,useLayoutEffect,useRef,useState,type MouseEvent,type ReactNode} from 'react';
-import {ArrowLeft,ArrowUpRight,Bookmark,ChevronRight,GraduationCap,ImagePlus,LoaderCircle,PenLine,MessageSquareText,Search,WandSparkles,X} from 'lucide-react';
+import {Globe2,ArrowLeft,ArrowUpRight,Bookmark,ChevronRight,GraduationCap,ImagePlus,LoaderCircle,PenLine,MessageSquareText,Search,WandSparkles,X} from 'lucide-react';
 import type {api as Api} from './oneApi';
 import {currentApiIdentity} from './oneApi';
 import {IndustryExamplesButton} from './IndustryExamples';
 import {QianhuiWorkspace} from './QianhuiWorkspace';
 import {canUseQianhui} from './qianhuiAccess';
+import {TradeWorkspace} from './TradeWorkspace';
 import {TeachingWorkspace} from './TeachingWorkspace';
 import {useIndustryFavorites} from './useIndustryFavorites';
 import {decodeIndustryDirectory,emptyIndustryDirectory,encodeIndustryDirectory,filterIndustryWorkspaces,industryCategories,industryDirectoryStorageKey,industryWorkspaces,type CommerceWorkspaceKind,type IndustryWorkspaceId} from './industryWorkspaceState';
 
 type Props={
   api:typeof Api;scopeKey:string;user:{username:string;role:string};
-  currentWorkspace:IndustryWorkspaceId|null;
+  currentWorkspace:IndustryWorkspaceId|null;onResearch?:(draft:string)=>string|void;
   onOpenWorkspace:(workspace:IndustryWorkspaceId)=>void;
   onBackToDirectory:()=>void;onExitToOne:()=>void;
   renderCommerce:(kind:CommerceWorkspaceKind,onBack:()=>void)=>ReactNode;
 };
-const icons={qianhui:PenLine,teaching:GraduationCap,product_creative:ImagePlus,image_edit:WandSparkles,review_reply:MessageSquareText};
-export function IndustryWorkspaces({api,scopeKey,user,currentWorkspace,onOpenWorkspace,onBackToDirectory,onExitToOne,renderCommerce}:Props){
+const icons={trade:Globe2,qianhui:PenLine,teaching:GraduationCap,product_creative:ImagePlus,image_edit:WandSparkles,review_reply:MessageSquareText};
+export function IndustryWorkspaces({api,scopeKey,user,currentWorkspace,onResearch,onOpenWorkspace,onBackToDirectory,onExitToOne,renderCommerce}:Props){
   const identity=useRef(currentApiIdentity());
   const [state,setState]=useState(()=>{try{return {...decodeIndustryDirectory(sessionStorage.getItem(industryDirectoryStorageKey(scopeKey)),scopeKey),workspace:null};}catch{return emptyIndustryDirectory();}});
   const [visited,setVisited]=useState<IndustryWorkspaceId[]>(()=>currentWorkspace?[currentWorkspace]:[]);
@@ -59,8 +60,9 @@ export function IndustryWorkspaces({api,scopeKey,user,currentWorkspace,onOpenWor
       {favorites.loading&&!favoritesOnly?<p className="industry-favorites-loading" role="status">正在同步收藏…</p>:null}
     </div>
     {current?<h1 className="industry-sr-only" ref={heading} tabIndex={-1}>{current.name}</h1>:null}
+    {visited.includes('trade')?<div className="industry-workspace-page" hidden={currentWorkspace!=='trade'} inert={currentWorkspace!=='trade'}><TradeWorkspace key={scopeKey} onResearch={onResearch}/></div>:null}
     {visited.includes('teaching')?<div className="industry-workspace-page" hidden={currentWorkspace!=='teaching'} inert={currentWorkspace!=='teaching'}><TeachingWorkspace api={api} active={currentWorkspace==='teaching'}/></div>:null}
     {qianhuiAllowed&&visited.includes('qianhui')?<div className="industry-workspace-page" hidden={currentWorkspace!=='qianhui'} inert={currentWorkspace!=='qianhui'}><QianhuiWorkspace api={api} isAdmin={user.role==='admin'} active={currentWorkspace==='qianhui'}/></div>:null}
-    {visited.filter((kind):kind is CommerceWorkspaceKind=>kind!=='teaching'&&kind!=='qianhui').map(kind=><div key={kind} className="industry-workspace-page" hidden={currentWorkspace!==kind} inert={currentWorkspace!==kind}>{renderCommerce(kind,back)}</div>)}
+    {visited.filter((kind):kind is CommerceWorkspaceKind=>kind!=='teaching'&&kind!=='qianhui'&&kind!=='trade').map(kind=><div key={kind} className="industry-workspace-page" hidden={currentWorkspace!==kind} inert={currentWorkspace!==kind}>{renderCommerce(kind,back)}</div>)}
   </section>;
 }

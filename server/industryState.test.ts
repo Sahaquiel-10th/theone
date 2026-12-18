@@ -36,6 +36,17 @@ test('industry private JSON survives two real ONE JSON Store processes and publi
   assert.doesNotMatch(JSON.stringify(result.public), /favoriteIds|favorites|workbenchId/);
 });
 
+test('trade favorites only affect the acting owner and workspace',()=>{
+  const f=fixture();
+  setIndustryFavorite(f.db(), f.actor, 'trade', true);
+  assert.deepEqual(industryFavorites(f.db(), f.actor).favoriteIds,['trade']);
+  for (const peer of [{id:'b',workspaceId:'wa'},{id:'a',workspaceId:'wb'}]) {
+    assert.deepEqual(industryFavorites(f.db(),peer).favoriteIds,[]);
+  }
+  setIndustryFavorite(f.db(), f.actor, 'trade', false);
+  assert.deepEqual(industryFavorites(f.db(), f.actor).favoriteIds,[]);
+});
+
 test('favorites are idempotent private desired states, isolated by user/workspace and preserved by job scatter', async () => {
   const f = fixture(); delete f.db().users[0].industry!.favorites; delete f.db().users[1].industry;
   assert.deepEqual(industryFavorites(f.db(), f.actor), { favoriteIds: [] });
