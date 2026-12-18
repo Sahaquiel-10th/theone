@@ -25,9 +25,13 @@ main.one-fluid-workspace .fluid-formal-work-layer .account-advanced-settings[ope
 main.one-fluid-workspace .knowledge-inline-detail{min-height:260px}
 main.one-fluid-workspace .knowledge-inline-detail .knowledge-connection-detail{padding:20px 0 0}
 main.one-fluid-workspace .fluid-runtime-notices:empty{display:none}
-main.one-fluid-workspace .fluid-runtime-notices{flex:none;max-height:142px;overflow:auto;overscroll-behavior:contain}
+main.one-fluid-workspace .fluid-runtime-notices{flex:0 0 auto;max-height:min(236px,100%);overflow:auto;overscroll-behavior:contain}
 main.one-fluid-workspace .fluid-activity-panel{overflow-y:auto;overscroll-behavior:contain}
-main.one-fluid-workspace .fluid-runtime-notices .one-runtime-update{display:flex;flex-wrap:wrap;align-items:flex-start;width:auto;min-height:0;margin:0;padding:12px;font-size:11px;border:1px solid var(--fluid-line);border-radius:14px;background:var(--fluid-hover);box-shadow:none;color:var(--fluid-ink)}
+main.one-fluid-workspace .fluid-runtime-notices .one-runtime-update>span:nth-child(2){flex:1 1 142px}
+main.one-fluid-workspace .fluid-runtime-notices .one-runtime-update small,main.one-fluid-workspace .fluid-runtime-notices .one-runtime-update-detail{color:var(--fluid-ink);font-size:13px;line-height:1.55}
+main.one-fluid-workspace .fluid-runtime-notices .one-runtime-update-detail{flex-basis:100%;min-width:0}
+main.one-fluid-workspace .fluid-runtime-notices .one-runtime-update button{font-size:13px;min-height:36px;flex-shrink:0;white-space:nowrap;background:var(--fluid-accent);color:var(--fluid-on-accent,#242513)}
+main.one-fluid-workspace .fluid-runtime-notices .one-runtime-update{position:static;transform:none;inset:auto;display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start;width:100%;max-width:100%;min-height:0;margin:0;padding:12px;font-size:11px;border:1px solid var(--fluid-line);border-radius:14px;background:var(--fluid-hover);box-shadow:none;color:var(--fluid-ink)}
 main.one-fluid-workspace .fluid-feature-runs{display:flex;flex-direction:column;gap:7px;min-height:0;overflow:auto;flex-shrink:0;max-height:160px}
 main.one-fluid-workspace .fluid-feature-runs article{display:flex;align-items:flex-start;gap:6px;border-bottom:1px solid var(--fluid-line);padding:8px 0}
 main.one-fluid-workspace .fluid-feature-runs article>button{display:flex;flex-direction:column;gap:4px;flex:1;min-width:0;border:0;padding:0;background:transparent;text-align:left;color:var(--fluid-ink);cursor:pointer;font:inherit}

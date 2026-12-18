@@ -219,7 +219,7 @@ import { CacheUsageDetails } from "./CacheUsageDetails";
 import { PricingCatalog } from "./PricingPanel";
 import { MembershipAdminPanel } from "./MembershipPanel";
 import { GiftBatchHistory } from "./GiftBatchHistory";
-import { runtimeUpdateView, runtimeUpdateConfirmed, runtimeRecoveryMessage, type RuntimeUpdateStatus } from "./runtimeUpdateState";
+import { reconcileRuntime, runtimeHeadline, runtimeUnconfirmed, runtimeRecoveryMessage, type RuntimeWait, type RuntimeUpdateStatus } from "./runtimeUpdateState";
 
 type Role = "admin" | "user";
 const PrivateApiContext = createContext<typeof api>(api);
@@ -661,7 +661,8 @@ function ExecutionDisclosure({ task, events, readNotice, stale, preparing, expan
 
 type TaskNotice = { id: string; conversationId: string; title: string; outcome: "reply" | "completed" | "failed" | "cancelled"; taskId?: string; read?: boolean };
 
-function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void> }) {
+type RuntimeHandoff={pending?:RuntimeWait;recent?:RuntimeWait & {until:number}};
+function ChatApp({ user, onLogout, handoff }: { user: User; handoff: RuntimeHandoff; onLogout: () => Promise<void> }) {
   const guideEffectPreview=onboardingEffectPreview(window.location,document.documentElement.dataset.onePreviewMode);
   const [storyLaunchError,setStoryLaunchError]=useState(''),[storyLaunching,setStoryLaunching]=useState(false);
   const storyLaunchPending=useRef(false);
@@ -963,22 +964,16 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
   const [runtimeUpdateIssue, setRuntimeUpdateIssue] = useState("");
   const [runtimeChecking, setRuntimeChecking] = useState(false);
   const [runtimeCheckFeedback, setRuntimeCheckFeedback] = useState("");
-  const [dismissedRuntimeReceipt, setDismissedRuntimeReceipt] = useState(() => {
-    try { return sessionStorage.getItem(`one.runtime.confirmed.${user.id}`) || ""; } catch { return ""; }
-  });
-  useLayoutEffect(() => {
-    if (!runtimeUpdate || !runtimeUpdateConfirmed(runtimeUpdate)) return;
-    const version = runtimeUpdate.current!.version;
-    try {
-      if (runtimeNoticeSeen(localStorage, user.id, version)) {
-        setDismissedRuntimeReceipt(runtimeUpdate.confirmation!.requestId);
-      } else {
-        // Remember presentation, not just clicking Refresh. Keep this first notice visible.
-        rememberRuntimeNotice(localStorage, user.id, version);
-      }
-    } catch { /* Browser may deny even access to localStorage. */ }
-  }, [user.id, runtimeUpdate?.confirmation?.requestId, runtimeUpdate?.connectionState, runtimeUpdate?.current?.version]);
-  const runtimeCheck = useRef({ pending: false, dispatching: false, generation: 0, lastSuccess: Date.now(), active: false });
+  const [runtimeSuccess,setRuntimeSuccess]=useState('');
+  const [runtimeReadLost,setRuntimeReadLost]=useState(false);
+  const [runtimeInstallError,setRuntimeInstallError]=useState('');
+  const runtimeCheck=useRef({pending:false,dispatching:false,generation:0,manual:false,lastReceipt:'',mounted:true});
+  const runtimeOwner=JSON.stringify([user.id,user.access?.workspaceId??user.defaultWorkspaceId]);
+  useEffect(()=>{
+    const controller=runtimeCheck.current;
+    controller.mounted=true;
+    return ()=>{controller.mounted=false;controller.generation++;handoff.pending=undefined;handoff.recent=undefined;};
+  },[handoff]);
   const [runtimeUpdating, setRuntimeUpdating] = useState(false);
   const [executionTasks, setExecutionTasks] = useState<ExecutionTask[]>([]);
   const [actionReply,setActionReply]=useState<{id:string;round:number;status:string;pending:boolean;text:string}|null>(null);
@@ -1173,15 +1168,15 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
   const visibleDelivery = !curiousVisible&&delivery&&delivery.operationId!==dismissedDelivery&&view==='chat'&&(storyHidden||profile.onboarding.journey?.stage==='complete') ? delivery : undefined;
   const visibleHandbookNotice = !curiousVisible&&!delivery&&handbookNotice&&view==='chat';
   const fluidActivitySignal = [...(coordinator.enabled?fluidFeedback:[]).filter(task=>!task.followUp||!task.read).map(task=>`${task.id}:${task.state}:${task.outcome||''}`),...featureRuns.map(run=>`feature:${run.operationId}:${run.status}`),...(attentionCount?[`attention:${attentionCount}`]:[]),...(visibleDelivery?[`guide:${visibleDelivery.operationId}:${visibleDelivery.state}`]:[])].sort().join('|');
-  const runtimeNotice=Boolean(runtimeUpdate?.available||runtimeUpdate&&runtimeUpdateConfirmed(runtimeUpdate)&&runtimeUpdate.confirmation?.requestId!==dismissedRuntimeReceipt);
+  const runtimeNotice=!!runtimeUpdate&&Boolean(runtimeUpdate.available||runtimeSuccess||runtimeUpdating||runtimeUpdateIssue||runtimeInstallError);
   const localTaskSignal = preparingExecution || awaitingExecutionOperationId ? `preparing:${awaitingExecutionOperationId||preparingConversationId}` : fluidLocalTask && (isExecutionRunning(fluidLocalTask)||fluidLocalTask.id===takeoverTaskId||fluidLocalTask.id===executionAppearance.waiting?.id) ? `${fluidLocalTask.id}:${fluidLocalTask.status}` : '';
-  const fluidLocalSignal=[localTaskSignal,executionIssue&&liveTaskIds?'lost:'+liveTaskIds:'',runtimeNotice?`runtime:${runtimeUpdate?.latestVersion||runtimeUpdate?.current?.version}:${runtimeUpdate?.progress?.status||'ready'}`:''].filter(Boolean).join('|');
+  const fluidLocalSignal=[localTaskSignal,executionIssue&&liveTaskIds?'lost:'+liveTaskIds:'',runtimeNotice?`runtime:${runtimeUpdate?.latestVersion||runtimeUpdate?.current?.version}:${runtimeSuccess||runtimeUpdateIssue||runtimeInstallError||runtimeUpdate?.progress?.status||'ready'}`:''].filter(Boolean).join('|');
   const hasActivity = Boolean(waitingCount||fluidActivitySignal||visiblePractice||visibleHandbookNotice||featureRunIssue);
   const fluidPanels = useFluidPanels({enabled:fluidEnabled,activitySignal:fluidActivitySignal,localSignal:fluidLocalSignal,
     compact:!fluidDesktop,hasActivity,
     activityReported:Boolean(coordinator.snapshot?.recentReportedReceiptIds?.length||coordinator.snapshot?.notices.some(notice=>notice.reported)),
     activityProtected:featureRuns.some(run=>run.status==='pending') || fluidFeedback.some(task=>!transferSettled(task.state)) || fluidFeedback.some(task=>['needs_input','partial','failed','interrupted'].includes(task.outcome||task.state)),
-    localProtected:preparingExecution || Boolean(awaitingExecutionOperationId) || activeExecutionMode,
+    localProtected:preparingExecution || Boolean(awaitingExecutionOperationId) || activeExecutionMode || runtimeUpdating || !!runtimeUpdateIssue,
     onAttention:kind=>setFluidAttention(old=>({target:kind,version:old.version+1})),
     onAutoCollapse:kind=>restoreFluidFocus(kind)
   });
@@ -1545,57 +1540,94 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
   }
 
   async function refreshRuntimeUpdate(manual = false) {
-    if (runtimeCheck.current.pending || runtimeCheck.current.dispatching) {
-      if (manual) setRuntimeCheckFeedback("正在查询，请稍候；不会重复安装");
-      return;
+    const check=runtimeCheck.current;
+    if (!check.mounted||check.dispatching) return;
+    if (manual) {
+      check.manual=true;
+      setRuntimeChecking(true);
+      setRuntimeCheckFeedback("正在核对这台电脑的连接…");
     }
-    if (manual) { setRuntimeChecking(true); setRuntimeCheckFeedback("正在查询当前账号的启动器…"); }
-    runtimeCheck.current.pending = true;
-    const generation = runtimeCheck.current.generation;
+    if (check.pending) return;
+    check.pending = true;
+    const generation = check.generation;
     try {
-      const result = await api<RuntimeUpdateStatus>("/api/runtime/update", { signal: AbortSignal.timeout(10_000) });
-      if (runtimeCheck.current.dispatching || generation !== runtimeCheck.current.generation) return;
-      const view = runtimeUpdateView(result, runtimeCheck.current.active);
-      runtimeCheck.current.lastSuccess = Date.now();
-      runtimeCheck.current.active = view.busy;
+      const result = await api<RuntimeUpdateStatus>("/api/runtime/update", {cache:"no-store",signal:AbortSignal.timeout(10_000)});
+      if (!check.mounted||generation !== check.generation) return;
+      if(!result||typeof result.available!=='boolean')throw new Error('missing update status');
+      const waiting=handoff.pending;
+      const view=reconcileRuntime(result,waiting);
+      handoff.pending=view.waiting;
+      setRuntimeReadLost(false);
       setRuntimeUpdate(result);
       setRuntimeUpdating(view.busy);
       setRuntimeUpdateIssue(view.issue);
-      if (manual) setRuntimeCheckFeedback(`已检查 · ${new Date().toLocaleTimeString()} · ${result.available ? "运行版本尚未更新；本按钮只查询状态" : "已运行最新版"}`);
+      if(view.waiting||view.confirmed||result.progress?.status==='failed'||!result.available)setRuntimeInstallError('');
+      if(view.confirmed){
+        const {requestId,version}=result.confirmation!;
+        if(check.lastReceipt!==requestId){
+          check.lastReceipt=requestId;
+          // The replacement launcher may announce its login *after* this tab saw the receipt.
+          if(waiting)handoff.recent={requestId,version,until:Date.now()+120_000};
+          let seen=false;
+          try{seen=runtimeNoticeSeen(localStorage,runtimeOwner,requestId);}catch{/* Storage is optional. */}
+          if(waiting||!seen)setRuntimeSuccess(requestId);
+          // Refresh live dependencies in place. A reload would discard the current draft and uploads.
+          if(waiting||!seen){
+            void localDevice.refresh().catch(()=>undefined);
+            void refreshExecutionTasks();
+            if(coordinator.enabled)void coordinator.refresh().catch(()=>undefined);
+          }
+        }
+      }else setRuntimeSuccess('');
+      if(check.manual)setRuntimeCheckFeedback(`已检查 · ${new Date().toLocaleTimeString()} · ${view.waiting?'还在等新版连接':view.confirmed?'新版已连接':result.available?'仍有可用更新':'已获取当前状态'}`);
+      else if(!view.issue)setRuntimeCheckFeedback('');
     } catch (checkError) {
-      if (generation !== runtimeCheck.current.generation) return;
-      if (manual) setRuntimeCheckFeedback(runtimeCheck.current.active ? "新版连接尚未确认，正在自动检查；请保持 Key 插入" : checkError instanceof Error ? checkError.message : "状态查询失败，请检查网络和 Key 连接");
-      // A lost connection is not evidence of a failed install. Offer a status
-      // check, never silently send a second install into an uncertain first one.
-      if (runtimeCheck.current.active && Date.now() - runtimeCheck.current.lastSuccess >= 30_000) {
+      if (!check.mounted||generation!==check.generation) return;
+      const unavailable=checkError instanceof ApiError&&[401,403,428].includes(checkError.status??0);
+      setRuntimeReadLost(!unavailable||Boolean(handoff.pending));
+      if(check.manual)setRuntimeCheckFeedback('暂时查不到状态，请检查网络和 ONE Key 连接。');
+      if(handoff.pending){
         setRuntimeUpdating(false);
-        setRuntimeUpdateIssue("正在自动恢复连接，请保持 ONE Key 插入；无需重复安装。");
+        setRuntimeUpdateIssue(old=>old||runtimeUnconfirmed);
       }
     } finally {
-      runtimeCheck.current.pending = false;
-      if (manual) setRuntimeChecking(false);
+      check.pending=false;
+      check.manual=false;
+      if(check.mounted)setRuntimeChecking(false);
     }
   }
 
   async function installRuntimeUpdate() {
-    if (runtimeCheck.current.dispatching) return;
-    runtimeCheck.current.generation++;
-    runtimeCheck.current.dispatching = true;
+    const check=runtimeCheck.current;
+    if (check.dispatching||handoff.pending||!runtimeUpdate?.available||!runtimeUpdate.latestVersion) return;
+    const version=runtimeUpdate.latestVersion;
+    const generation=++check.generation;
+    check.dispatching=true;
+    handoff.recent=undefined;
+    handoff.pending={version,previousFailure:runtimeUpdateFailed?runtimeUpdate.progress?.requestId:undefined};
     setRuntimeUpdating(true);
-    setRuntimeUpdateIssue("");
-    setRuntimeCheckFeedback("");
-    runtimeCheck.current.active = true;
-    runtimeCheck.current.lastSuccess = Date.now();
-    setError("");
+    setRuntimeUpdate(current=>current?{...current,progress:undefined}:current);
+    setRuntimeInstallError('');
+    setRuntimeUpdateIssue('');
+    setRuntimeCheckFeedback('');
     try {
-      const result = await api<{ progress: NonNullable<RuntimeUpdateStatus["progress"]> }>("/api/runtime/update", { method: "POST", signal: AbortSignal.timeout(10_000) });
-      setRuntimeUpdate(current => current ? { ...current, progress: result.progress } : current);
+      const {progress} = await api<{progress:NonNullable<RuntimeUpdateStatus['progress']>}>('/api/runtime/update',{method:'POST',signal:AbortSignal.timeout(10_000)});
+      if (!check.mounted||generation!==check.generation) return;
+      if(!progress?.requestId||progress.version!==version)throw new Error('unconfirmed request');
+      handoff.pending={version,requestId:progress.requestId};
+      setRuntimeUpdate(current=>current?{...current,progress}:current);
     } catch (updateError) {
+      if(!check.mounted||generation!==check.generation)return;
       setRuntimeUpdating(false);
-      setRuntimeUpdateIssue("请检查更新状态后再试");
-      setError(updateError instanceof Error ? updateError.message : "更新没有开始，请重试");
+      const code=updateError instanceof ApiError?updateError.code:undefined;
+      // Only a definite pre-dispatch rejection permits another installation.
+      if(code&&['ONE_RUNTIME_EXECUTION_BUSY','ONE_RUNTIME_ALREADY_CURRENT','ONE_RUNTIME_UPDATE_CHANGED','ONE_RUNTIME_UPDATE_UNSUPPORTED'].includes(code)){
+        handoff.pending=undefined;
+        setRuntimeInstallError(code==='ONE_RUNTIME_EXECUTION_BUSY'?'请等这台电脑上的任务或工具准备结束后再更新。':'启动器状态已变化，正在重新核对。');
+      }else setRuntimeUpdateIssue(runtimeUnconfirmed);
     } finally {
-      runtimeCheck.current.dispatching = false;
+      check.dispatching=false;
+      if(check.mounted&&generation===check.generation)void refreshRuntimeUpdate();
     }
   }
 
@@ -1624,10 +1656,23 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
   }, [showArchived]);
 
   useEffect(() => {
-    if (!runtimeUpdating && !runtimeUpdateIssue) return;
-    const timer = window.setInterval(() => void refreshRuntimeUpdate(), runtimeUpdating ? 2500 : 10_000);
+    if (!runtimeUpdating && !runtimeUpdateIssue&&!runtimeReadLost) return;
+    const timer = window.setInterval(() => {
+      if(document.visibilityState==='visible')void refreshRuntimeUpdate();
+    },runtimeUpdating?2500:runtimeUpdateIssue?4000:10_000);
     return () => window.clearInterval(timer);
-  }, [runtimeUpdating, runtimeUpdateIssue]);
+  }, [runtimeUpdating, runtimeUpdateIssue,runtimeReadLost]);
+  useEffect(()=>{
+    const check=()=>{if(document.visibilityState==='visible')void refreshRuntimeUpdate();};
+    window.addEventListener('online',check);
+    window.addEventListener('focus',check);
+    window.addEventListener('one-runtime-reconnected',check);
+    return ()=>{
+      window.removeEventListener('online',check);
+      window.removeEventListener('focus',check);
+      window.removeEventListener('one-runtime-reconnected',check);
+    };
+  },[api]);
 
   useEffect(() => {
     function refreshWhenVisible() {
@@ -2770,30 +2815,37 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
     return <StoryOnboarding effectPreview={guideEffectPreview} profile={profile} context={welcomeContext} offer={handbookOffer} request={api} onRefresh={()=>coordinator.refresh()} onOpenTask={id=>{storyRequested.current=false;setStoryHidden(true);setStoryOpen(false);openSurface('things',id);}} onContinueChat={()=>{dismissStory();openSurface('chat');requestAnimationFrame(()=>document.getElementById('one-studio-input')?.focus());}} onBegin={startLegacyStory} onAction={saveStory} onKnowledge={()=>{storyRequested.current=false;openSurface('knowledge');}} onDevice={()=>{storyRequested.current=false;setAccountSection('device');openSurface('account');}} onDismiss={dismissStory}/>;
   }
 
-  function renderRuntimeNotices(){return <>
-      {runtimeUpdate && runtimeUpdateConfirmed(runtimeUpdate) && runtimeUpdate.confirmation?.requestId !== dismissedRuntimeReceipt ? <section className="one-runtime-update completed" aria-live="polite">
-        <span className="one-runtime-update-icon"><Check size={16} /></span>
-        <span><strong>ONE 已升级至 {runtimeUpdate.current?.version}</strong><small>新版已启动并连接，更新成功。可以继续使用 ONE。</small></span>
-        <button type="button" onClick={() => {
-          const receipt = runtimeUpdate.confirmation!.requestId;
-          setDismissedRuntimeReceipt(receipt);
-          try { if (runtimeUpdate.current?.version) rememberRuntimeNotice(localStorage, user.id, runtimeUpdate.current.version); } catch { /* storage optional */ }
-          window.location.reload();
-        }}>刷新页面</button>
-      </section> : null}
-      {runtimeUpdate?.available ? <section className={`one-runtime-update ${runtimeUpdate.progress?.status || "available"}`} aria-live="polite">
-        <span className="one-runtime-update-icon"><Download size={16} /></span>
-        <span><strong>{runtimeUpdating ? "正在更新 ONE" : runtimeUpdateIssue ? "正在确认更新结果" : runtimeUpdateFailed ? "更新没有完成" : "ONE 可以更新"}</strong><small>{runtimeUpdateIssue || (runtimeUpdating ? ({ requested: "准备下载…", downloading: "正在下载…", verifying: "正在验证…", installing: "正在安装…", completed: "安装已完成，正在连接新版…", failed: runtimeUpdate.progress?.message || "更新失败" }[runtimeUpdate.progress?.status || "requested"]) : runtimeUpdateFailed ? runtimeUpdate.progress?.message || "请保持 ONE Key 插入并重试" : `${runtimeUpdate.current?.version || "当前版本"} → ${runtimeUpdate.latestVersion}`)}</small></span>
-        {!runtimeUpdateIssue ? <button type="button" disabled={runtimeUpdating || runtimeChecking} onClick={() => void installRuntimeUpdate()}>{runtimeUpdating ? "请稍候" : runtimeUpdateFailed ? "重试" : "更新"}</button> : null}
-        {runtimeUpdateIssue ? <details className="one-runtime-update-detail"><summary>连接详情</summary>
-          <div className="one-runtime-update-detail-body"><span>当前账号：{user.username} · 运行 {runtimeUpdate.current?.version || "未知"} · 目标 {runtimeUpdate.latestVersion || "未知"}</span>
-          {runtimeCheckFeedback ? <span role="status">{runtimeCheckFeedback}</span> : null}
-          <div className="one-runtime-update-actions"><button type="button" disabled={runtimeChecking} onClick={() => void refreshRuntimeUpdate(true)}>{runtimeChecking ? "查询中…" : "重新检测连接"}</button>
-          <button type="button" onClick={() => window.location.reload()}>刷新页面</button></div></div>
-        </details> : null}
-      </section> : null}
-
-    </>;
+  function renderRuntimeNotices(){
+    if(!runtimeNotice||!runtimeUpdate)return null;
+    if(runtimeSuccess)return <section className="one-runtime-update completed" role="status">
+      <span className="one-runtime-update-icon"><Check size={16}/></span>
+      <span><strong>ONE 已升级至 {runtimeUpdate.current?.version}</strong><small>新版已连接，可以继续使用。</small></span>
+      <button type="button" onClick={()=>{
+        try{rememberRuntimeNotice(localStorage,runtimeOwner,runtimeSuccess);}catch{/* Optional browser storage. */}
+        setRuntimeSuccess('');
+      }}>知道了</button>
+    </section>;
+    const pending=Boolean(runtimeUpdateIssue);
+    const {progress,current,latestVersion}=runtimeUpdate;
+    const step=progress?.status??'requested';
+    const phase={
+      requested:'正在等这台电脑接收更新…',downloading:'正在下载新版…',verifying:'正在核对更新文件…',
+      installing:'正在安装，请保持 ONE Key 插入。',completed:'文件已安装，正在等新版连接。',failed:'请保持 ONE Key 插入，检查连接后重试。'
+    }[step];
+    const title=runtimeInstallError?'本次更新未开始':runtimeHeadline(runtimeUpdate,runtimeUpdating,runtimeUpdateIssue);
+    const copy=runtimeUpdateIssue||runtimeInstallError||(runtimeUpdating?phase:runtimeUpdateFailed?progress?.message||phase:
+      `${current?.version||'当前版本'} → ${latestVersion}${current?.platform==='macos'?'。装好后需双击 U 盘里的 ONE for Mac。':''}`);
+    return <section className={`one-runtime-update ${pending?'waiting':step}`} aria-live="polite">
+      <span className="one-runtime-update-icon"><Download size={16}/></span>
+      <span><strong>{title}</strong><small>{copy}</small>
+        {pending&&runtimeCheckFeedback?<small role="status">{runtimeCheckFeedback}</small>:null}
+      </span>
+      {pending?<button type="button" disabled={runtimeChecking} onClick={()=>void refreshRuntimeUpdate(true)}>{runtimeChecking?'查询中…':'重新检测连接'}</button>
+        :<button type="button" disabled={runtimeUpdating||runtimeChecking} onClick={()=>void installRuntimeUpdate()}>{runtimeUpdating?'请稍候':runtimeUpdateFailed||runtimeInstallError?'重试':'更新'}</button>}
+      {pending?<details className="one-runtime-update-detail"><summary>连接详情</summary>
+        <div className="one-runtime-update-detail-body"><span>当前账号：{user.username} · 最近连接 {current?.version||'未知'} · 目标 {progress?.version||latestVersion||'未知'}</span></div>
+      </details>:null}
+    </section>;
   }
 
   function returnToMain(){
@@ -4210,6 +4262,9 @@ function App() {
   const [loginState, setLoginState] = useState<KeyLoginState>('start');
   const [recoveryLogin, setRecoveryLogin] = useState(false);
   const [updateRecovery, setUpdateRecovery] = useState("");
+  const handoff=useRef<RuntimeHandoff>({}).current;
+  const recovering=useRef(false);
+  recovering.current=Boolean(updateRecovery);
   const bootGeneration = useRef(0);
   type Identity = {user: User; access?:ReturnType<typeof identityAccess>};
   const exchanging = useRef<ReturnType<typeof startKeyLogin<Identity>>|null>(null);
@@ -4218,9 +4273,12 @@ function App() {
   currentUser.current = user;
   const preserveEntry=useRef(false);
   preserveEntry.current=recoveryLogin||['expired','unavailable','unknown','signed-out'].includes(loginState);
+  const quietCheck=useRef(false);
   async function boot(quiet = false) {
+    if(quiet&&quietCheck.current)return;
     if(exchanging.current){exchanging.current.verifyOnReturn();return;}
     const generation = ++bootGeneration.current;
+    quietCheck.current=quiet;
     expectUser(""); if (!quiet) setBooting(true); setUser(null);
     const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ""));
     const loginCode = fragment.get("one-key");
@@ -4240,15 +4298,20 @@ function App() {
       expectUser(result.user.id,result.access?.workspaceId??result.user.defaultWorkspaceId); setUser({...result.user,access:result.access}); setRecoveryLogin(false); setUpdateRecovery("");setLoginState('start');
     } catch (error) {
       if (generation !== bootGeneration.current) return;
+      const transient=!(error instanceof ApiError)||!error.status||error.status>=500||error.status===429;
+      if(!loginCode&&recovering.current&&transient)return;
       setLoginState(previous=>keyLoginFailure(error,Boolean(loginCode),previous));
       if(!(error instanceof ApiError&&error.status===428)){setUpdateRecovery('');return;}
       try {
         const runtime = await api<RuntimeUpdateStatus>("/api/runtime/update", { signal: AbortSignal.timeout(10_000) });
         if (generation === bootGeneration.current) setUpdateRecovery(runtimeRecoveryMessage(runtime));
-      } catch {
-        if (generation === bootGeneration.current) setUpdateRecovery("");
+      } catch (failure) {
+        if(generation!==bootGeneration.current)return;
+        if(failure instanceof ApiError&&[401,403,428].includes(failure.status??0))setUpdateRecovery("");
+        // A transient failure is not evidence that an installation has ended.
       }
     } finally {
+      if(generation===bootGeneration.current)quietCheck.current=false;
       if(loginCode)exchanging.current=null;
       if (generation === bootGeneration.current) setBooting(false);
     }
@@ -4256,7 +4319,26 @@ function App() {
   useEffect(() => {
     void boot();
     const changed = () => { void boot(); };
-    const storage = (event: StorageEvent) => { if (event.key === SESSION_STORAGE_KEY) changed(); };
+    // The new resident opens a fresh tab. Recheck identity first, then let the
+    // original tab reconcile the exact receipt even if the next status read fails.
+    const storage = async(event: StorageEvent) => {
+      if(event.key!==SESSION_STORAGE_KEY)return;
+      const before=currentUser.current;
+      const recent=handoff.recent&&handoff.recent.until>Date.now()?handoff.recent:undefined;
+      const wait=handoff.pending??recent;
+      if(!before||!wait){changed();return;}
+      const generation=++bootGeneration.current;
+      try{
+        const next=await checkLogin();
+        if(generation!==bootGeneration.current)return;
+        if(next.user.id===before.id&&next.user.defaultWorkspaceId===before.defaultWorkspaceId&&
+          JSON.stringify(next.access)===JSON.stringify(before.access)&&next.user.role===before.role){
+          window.dispatchEvent(new Event('one-runtime-reconnected'));
+          return;
+        }
+      }catch{/* On identity loss use the normal session boundary. */}
+      if(generation===bootGeneration.current)changed();
+    };
     const checkIdentity = () => {
       if (document.visibilityState !== "visible") return;
       if (!currentUser.current) {
@@ -4281,7 +4363,7 @@ function App() {
 
   useEffect(() => {
     if (user || !updateRecovery || recoveryLogin) return;
-    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void boot(true); }, 10_000);
+    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void boot(true); }, 4_000);
     return () => window.clearInterval(timer);
   }, [user, updateRecovery, recoveryLogin]);
 
@@ -4290,7 +4372,7 @@ function App() {
     ? <Login onDone={next => { bootGeneration.current++;expectUser(next.id,next.defaultWorkspaceId);setUser(next);setRecoveryLogin(false);setUpdateRecovery('');setLoginState('start');announceSessionChange(); }} onBack={()=>setRecoveryLogin(false)}/>
     : <KeyLogin state={loginState} update={updateRecovery} onCheck={()=>void boot()} onAdmin={()=>setRecoveryLogin(true)}/>;
   return (
-    <PrivateApiContext.Provider value={privateApi}><ChatApp
+    <PrivateApiContext.Provider value={privateApi}><ChatApp handoff={handoff}
       key={`${user.id}:${user.access?.workspaceId??user.defaultWorkspaceId}:${user.access?.role??user.role}`}
       user={user}
       onLogout={async() => {

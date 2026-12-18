@@ -29,9 +29,12 @@ export function runtimeRecoveryMessage(result: RuntimeUpdateStatus): string {
 }
 
 export function runtimeUpdateView(result: RuntimeUpdateStatus, wasUpdating: boolean, now = Date.now()) {
+  if (result.progress?.status === 'completed' && result.connectionState === 'connected' && result.latestVersion
+    && result.available && result.latestVersion !== result.progress.version && result.current?.version===result.progress.version)
+    return { busy: false, issue: '' };
   if (result.current?.platform === 'macos' && result.progress?.status === 'completed'
     && !runtimeUpdateConfirmed(result) && (result.available || result.connectionState === 'reconnecting')) {
-    return { busy: false, issue: '更新文件已安装。请重新双击同一枚 U 盘中的 ONE；连接成功后网页会自动确认，无需再次安装。' };
+    return { busy: false, issue: '请重新双击同一枚 U 盘中的「ONE for Mac」。连接后本页自动刷新，无需再次安装。' };
   }
   // A Mac install may exit before its completed receipt reaches the server.
   // Explain the fresh-launch handoff without treating missing evidence as success.
@@ -58,4 +61,39 @@ export function runtimeUpdateView(result: RuntimeUpdateStatus, wasUpdating: bool
     return { busy: false, issue: result.progress.status === "completed" ? "安装已完成，但新版尚未连接。请重新双击 U 盘中的 ONE，网页会自动确认，无需再次安装。" : "更新结果尚未确认。请重新双击 U 盘中的 ONE，网页会自动检查；请勿重复安装。" };
   }
   return { busy: true, issue: "" };
+}
+
+
+export type RuntimeWait={ version:string; requestId?:string; previousFailure?:string };
+export const runtimeUnconfirmed='还没收到这次更新的确认。请保持 ONE Key 插入，本页会自动核对，不会重复安装。';
+
+/** A lost POST or a missing catalog entry is never an acknowledgement. */
+export function reconcileRuntime(result:RuntimeUpdateStatus, waiting?:RuntimeWait){
+  const progress=result.progress;
+  const receipt=result.confirmation;
+  const confirmed=runtimeUpdateConfirmed(result)&&(!waiting||
+    (waiting.version===receipt!.version&&(!waiting.requestId||waiting.requestId===receipt!.requestId)
+      &&waiting.previousFailure!==receipt!.requestId));
+  if(confirmed)return {confirmed:true,busy:false,issue:'',waiting:undefined};
+  if(waiting&&(!progress||progress.version!==waiting.version||progress.requestId===waiting.previousFailure
+      ||waiting.requestId&&waiting.requestId!==progress.requestId)){
+    return {confirmed:false,busy:false,issue:runtimeUnconfirmed,waiting};
+  }
+  const view=runtimeUpdateView(result,Boolean(waiting));
+  const failed=progress?.status==='failed'&&result.connectionState!=='reconnecting';
+  const active=progress&&!failed&&(view.busy||view.issue||waiting);
+  const pending=active?{version:progress.version,requestId:progress.requestId}:undefined;
+  return {confirmed:false,busy:view.busy,issue:view.issue||(pending&&!view.busy?runtimeUnconfirmed:''),waiting:pending};
+}
+
+export function runtimeHeadline(status:RuntimeUpdateStatus, busy:boolean, issue:string){
+  const step=status.progress?.status;
+  if(busy)return '正在更新 ONE';
+  if(issue){
+    if(step==='completed'&&status.current?.platform==='macos'&&status.current.version!==status.progress?.version)
+      return '已安装，等你打开新版';
+    return '正在确认更新结果';
+  }
+  if(step==='failed')return '更新没有完成';
+  return 'ONE 可以更新';
 }

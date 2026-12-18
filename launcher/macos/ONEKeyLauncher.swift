@@ -307,6 +307,13 @@ func launchResidentExecutable(source: URL, version: String, credential: URL, res
     // discovers the Key and keeps proving its presence.
     process.arguments = [residentArgument, credentialArgument, credential.path]
     if resume { process.arguments?.append("--one-update-resume") }
+    if !resume, commandLineValue(credentialArgument) == nil, commandLineValue(deviceArgument) == nil,
+       sourceApp.lastPathComponent == "ONE for Mac.app",
+       sourceApp.deletingLastPathComponent().appendingPathComponent(".one/credential.json").standardizedFileURL == credential.standardizedFileURL {
+        var environment = ProcessInfo.processInfo.environment
+        environment[MacUpdateOpenIntent.parentHint] = String(getpid())
+        process.environment = environment
+    }
     process.standardInput = FileHandle.nullDevice
     process.standardOutput = FileHandle.nullDevice
     process.standardError = FileHandle.nullDevice
@@ -1794,8 +1801,9 @@ func openLoginPage(base: String, credentialUrl: URL, deviceId: String,
     let verified: VerifyResponse = try await post(verifyUrl, body: VerifyRequest(signature: signature))
     try await requireCurrent()
     guard let loginUrl = URL(string: "\(base)/#one-key=\(verified.loginCode)") else { throw LauncherError.message("ONE 登录地址无效") }
-    guard await MainActor.run(body: { !Task.isCancelled && isCurrent() && NSWorkspace.shared.open(loginUrl) }) else {
-        throw LauncherError.message("无法打开默认浏览器")
+    try await MainActor.run {
+        guard !Task.isCancelled, isCurrent() else { throw LauncherConnectionError.staleSession }
+        guard NSWorkspace.shared.open(loginUrl) else { throw MacLoginPageError.browserDeclined }
     }
 }
 
@@ -1819,6 +1827,7 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
     private var loginTask: Task<Void, Never>?
     private var loginTaskID: UUID?
     private var automaticLoginAttempted = false
+    private var updateOpenIntent: MacUpdateOpenIntent
     private var sessionGeneration = UUID()
     private var stopping = false
     private var handingOff = false
@@ -1905,6 +1914,9 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
         self.residentMode = residentMode
         self.expectedDeviceId = expectedDeviceId
         self.initialCredentialUrl = initialCredentialUrl
+        updateOpenIntent = MacUpdateOpenIntent(hint: ProcessInfo.processInfo.environment[MacUpdateOpenIntent.parentHint],
+            parent: getppid(), resuming: CommandLine.arguments.contains("--one-update-resume"))
+        unsetenv(MacUpdateOpenIntent.parentHint)
         super.init()
     }
 
@@ -2042,6 +2054,7 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
     private func runSession(generation: UUID) async {
         var failures = 0
         while !stopping, generation == sessionGeneration {
+        let directOpen = updateOpenIntent.takeFirstAttempt()
         var connectedThisAttempt: URLSessionWebSocketTask?
         do {
             let wantedDeviceId = credential?.deviceId ?? expectedDeviceId
@@ -2081,6 +2094,8 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
                 keyMountIdentity = KeyMountIdentity(volumeUUID: uuid, credential: identity)
             }
             let recovery = try recoverMacRuntimeOnMount(credential: foundUrl, deviceId: foundCredential.deviceId)
+            let firstOpenAfterUpdate = directOpen && MacUpdateOpenIntent.matchesInstallation(recovery,
+                version: launcherVersion, executable: Bundle.main.executableURL, initialKey: initialCredentialUrl, currentKey: foundUrl)
             let foundBase = foundCredential.serverBaseUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             credentialUrl = foundUrl
             credential = foundCredential
@@ -2113,7 +2128,7 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
                 Task { @MainActor in
                     guard let self, self.ownsTransport(transport) else { return }
                     self.ready = true
-                    self.startLoginIfNeeded(transport)
+                    self.startLoginIfNeeded(transport, afterUpdate: firstOpenAfterUpdate)
                     if let recovery, !recovery.record.requestId.isEmpty {
                         Task {
                             guard self.isCurrent(transport) else { return }
@@ -2235,7 +2250,7 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
         if let transport = liveTransport { startLoginIfNeeded(transport) }
     }
 
-    private func startLoginIfNeeded(_ transport: LauncherLiveSocket) {
+    private func startLoginIfNeeded(_ transport: LauncherLiveSocket, afterUpdate: Bool = false) {
         guard isCurrent(transport), loginTask == nil, let credentialUrl, let credential,
               loginRequested || (!openedLogin && !automaticLoginAttempted) else { return }
         let explicit = loginRequested
@@ -2264,7 +2279,11 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
                 connectionDiagnostic(.loginFailed)
                 // Reconnect does not automatically retry an unsuccessful login
                 // and open many browser tabs. A new double-click may retry.
-                if explicit { self.showFailure(LauncherError.message("登录暂时没有连上。ONE 仍在保持本机连接，可以稍后再双击打开；不用重新安装。"), terminateAfterDismissal: false) }
+                if afterUpdate {
+                    self.showFailure(LauncherError.message(MacLoginPageError.recoveryGuidance(for: error)), terminateAfterDismissal: false)
+                } else if explicit {
+                    self.showFailure(LauncherError.message("登录暂时没有连上。ONE 仍在保持本机连接，可以稍后再双击打开；不用重新安装。"), terminateAfterDismissal: false)
+                }
             }
         }
     }

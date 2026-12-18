@@ -6,12 +6,12 @@ import { WebSocket, WebSocketServer } from "ws";
 import type { Store } from "./db.js";
 import { uid } from "./security.js";
 import type { CodexGatewayConfiguration } from "./codexGateway.js";
-import type { ExecutionTask } from "./types.js";
+import type { Database, ExecutionTask } from "./types.js";
 import type { LocalProposalDispatch } from "./localProposalHandoff.js";
 import { appendExecutionEvent, assertExecutionDispatchRound, executionDeliveryPending, executionTerminal, requestExecutionCancellation, saveExecutionReceipt } from "./executionService.js";
 import { validInstallationId } from "./oneKeyInstallation.js";
 import { compareRuntimeVersions, validRuntimeVersion, type RuntimeArchitecture, type RuntimeIdentity, type RuntimePlatform, type SignedRuntimeUpdate } from "./runtimeUpdate.js";
-import { recoverRuntimeUpdate, disconnectedRuntimeUpdate, confirmedRuntimeUpdate, runtimeRecoveryReceipt, type UpdateOwner } from './runtimeUpdateRecovery.js';
+import { advancesRuntimeUpdate, recoverRuntimeUpdate, disconnectedRuntimeUpdate, confirmedRuntimeUpdate, runtimeProgressForDisplay, runtimeRecoveryReceipt, type UpdateOwner } from './runtimeUpdateRecovery.js';
 import { acceptTerminalReceipt, maxTerminalReceiptBytes, parseTerminalReceipt, recordExecutionAttempt, terminalReceiptCapability } from './executionTerminalReceipt.js';
 
 // Signing can include removable-disk I/O and a WAN round trip. A two-second
@@ -73,6 +73,7 @@ type SocketState = {
   alive: boolean;
   capabilities: Set<string>;
   runtime?: RuntimeIdentity;
+  runtimeOwner?: Pick<UpdateOwner, "userId" | "workspaceId">;
   update?: RuntimeUpdateProgress;
   updateStartedAt?: number;
   updateLoaded?: boolean;
@@ -126,8 +127,10 @@ export class OneKeyPresence {
   }
 
   private preserveUpdateTransport(state?: SocketState) {
-    return this.updateInProgress(state) || Boolean(state?.update?.status === 'completed'
-      && !state.update.recoveryRequired && Date.now() - Date.parse(state.update.updatedAt) < 30_000);
+    // A recovery ACK can also arrive on the *new* resident. Its installation
+    // has already been confirmed, so only an old socket needs hand-off grace.
+    return this.updateInProgress(state) || Boolean(state?.update?.status === 'completed' && state.runtime
+      && compareRuntimeVersions(state.runtime.version, state.update.version) < 0 && !state.update.recoveryRequired && Date.now() - Date.parse(state.update.updatedAt) < 30_000);
   }
 
   attach(server: Server) {
@@ -207,7 +210,7 @@ export class OneKeyPresence {
   }
   readinessBusy(deviceId:string,installationId?:string):boolean {
     const socket=this.readinessConnectionToken(deviceId,installationId) as WebSocket|undefined;
-    return !!socket&&(this.updateInProgress(this.states.get(socket))||[...this.pendingLocal.values()].some(p=>p.socket===socket&&p.configuration&&p.change));
+    return !!socket&&(this.preserveUpdateTransport(this.states.get(socket))||[...this.pendingLocal.values()].some(p=>p.socket===socket&&p.configuration&&p.change));
   }
   readinessMetadata(deviceId:string,installationId?:string){
     const socket=this.readinessConnectionToken(deviceId,installationId) as WebSocket|undefined,state=socket?this.states.get(socket):undefined;
@@ -225,74 +228,106 @@ export class OneKeyPresence {
     return Boolean(this.isConnected(deviceId, installationId) && state && (state.capabilities.has("codex_exec_v1") || !state.capabilities.has("local_tools_v1")));
   }
 
-  async runtimeStatus(params: { deviceId: string; installationId?: string; userId: string; workspaceId: string }): Promise<{ runtime?: RuntimeIdentity; update?: RuntimeUpdateProgress; confirmation?: { requestId: string; version: string }; connectionState: 'connected' | 'reconnecting' }> {
-    // Metadata only: a short hand-off has no socket. Return this computer's
-    // journal as unconfirmed, never as proof of Key presence or completion.
-    if (!this.isConnected(params.deviceId, params.installationId)) {
-      if (!validInstallationId(params.installationId)) throw new OneKeyPresenceError('请更新 ONE Key 启动器');
-      const db = await this.store.read();
-      const device = db.oneKeyDevices.find(item => item.id === params.deviceId && item.status === 'active'
-        && item.userId === params.userId && item.workspaceId === params.workspaceId);
-      if (!device) throw new OneKeyPresenceError('ONE Key 已挂失或不属于当前账号');
-      const saved = disconnectedRuntimeUpdate(db.auditLogs ?? [], params);
-      if (saved) return { ...saved, confirmation: undefined, connectionState: 'reconnecting' as const };
-      throw new OneKeyPresenceError('请将 ONE Key 插入当前这台电脑');
-    }
-    const socket = await this.ownedSocket(params);
+  private runtimeConnection(db: Database, owner: UpdateOwner) {
+    if (!validInstallationId(owner.installationId)) throw new OneKeyPresenceError('请更新 ONE Key 启动器', 'ONE_KEY_UPGRADE_REQUIRED');
+    const device = db.oneKeyDevices.find(item => item.id === owner.deviceId && item.status === 'active'
+      && item.userId === owner.userId && item.workspaceId === owner.workspaceId);
+    if (!device) throw new OneKeyPresenceError('ONE Key 已挂失或不属于当前账号');
+    const socket = this.sockets.get(owner.deviceId);
+    if (!socket || !this.isConnected(owner.deviceId, owner.installationId)) return;
     const state = this.states.get(socket)!;
-    await this.restoreUpdate(state, params);
-    if (this.sockets.get(params.deviceId) !== socket || !state.authenticated) throw new OneKeyPresenceError('ONE 更新连接已变更，请检查状态');
-    if (state.update && !["failed", "completed"].includes(state.update.status) && !this.updateInProgress(state)) {
-      state.update = { ...state.update, recoveryRequired: true };
+    if (state.runtimeOwner?.userId !== owner.userId || state.runtimeOwner.workspaceId !== owner.workspaceId)
+      throw new OneKeyPresenceError('ONE Key 账号已变化，请重新打开 ONE');
+    if (!state.updateLoaded && !state.update && state.runtime) {
+      state.update = recoverRuntimeUpdate(db.auditLogs ?? [], owner, state.runtime);
+      state.updateLoaded = true;
     }
-    const db = await this.store.read();
-    if (this.sockets.get(params.deviceId) !== socket || !state.authenticated) throw new OneKeyPresenceError('ONE 更新连接已变更');
-    return { runtime: state.runtime, update: state.update, confirmation: state.runtime ? confirmedRuntimeUpdate(db.auditLogs ?? [], params, state.runtime) : undefined, connectionState: 'connected' as const };
+    return { socket, state };
   }
 
-  async requestRuntimeUpdate(params: { deviceId: string; installationId?: string; userId: string; workspaceId: string; version: string; envelope: SignedRuntimeUpdate }) {
-    const socket = await this.ownedSocket(params);
-    if ([...this.pendingLocal.values()].some(p => p.socket === socket && p.configuration && p.change)) throw new OneKeyPresenceError('正在更换目录或准备工具，请完成后再更新 ONE');
-    const state = this.states.get(socket)!;
-    await this.restoreUpdate(state, params);
-    if (this.sockets.get(params.deviceId) !== socket || !state.authenticated) throw new OneKeyPresenceError('ONE 更新连接已变更，请检查状态');
-    if (!state.runtime || state.runtime.updateProtocol !== 1 || !state.capabilities.has("runtime_update_v1")) throw new OneKeyPresenceError("当前 ONE 启动器不支持在线更新", "ONE_RUNTIME_UPDATE_UNSUPPORTED");
+  async runtimeStatus(params: UpdateOwner): Promise<{ runtime?: RuntimeIdentity; update?: RuntimeUpdateProgress; confirmation?: { requestId: string; version: string }; connectionState: 'connected' | 'reconnecting' }> {
+    // Use one snapshot for the exact owner, connection, journal and confirmation.
+    // A resident may exit or be replaced while an asynchronous DB read is pending.
+    const db = await this.store.read();
+    const connected = this.runtimeConnection(db, params);
+    if (!connected) {
+      const saved = disconnectedRuntimeUpdate(db.auditLogs ?? [], params);
+      if (saved) return { runtime: saved.runtime, update: runtimeProgressForDisplay(saved.runtime, saved.update),
+        confirmation: undefined, connectionState: 'reconnecting' as const };
+      throw new OneKeyPresenceError('请将 ONE Key 插入当前这台电脑');
+    }
+    const { state } = connected;
+    if (state.update && !['failed', 'completed'].includes(state.update.status) && !this.updateInProgress(state)) {
+      state.update = { ...state.update, recoveryRequired: true };
+    }
+    return { runtime: state.runtime, update: runtimeProgressForDisplay(state.runtime, state.update),
+      confirmation: state.runtime ? confirmedRuntimeUpdate(db.auditLogs ?? [], params, state.runtime) : undefined, connectionState: 'connected' as const };
+  }
+
+  private assertRuntimeIdle(db: Database, state: SocketState) {
+    const socket = this.sockets.get(state.deviceId);
+    if (!socket || !state.authenticated || this.states.get(socket) !== state) throw new OneKeyPresenceError('ONE 更新连接已变更，请检查状态');
+    if ([...this.pendingLocal.values()].some(p => p.socket === socket && p.configuration && p.change))
+      throw new OneKeyPresenceError('正在更换目录或准备工具，请完成后再更新 ONE', 'ONE_RUNTIME_EXECUTION_BUSY');
+    if (db.executionTasks?.some(task => task.deviceId === state.deviceId && task.installationId === state.installationId
+      && task.workspaceId === state.runtimeOwner?.workspaceId && task.userId === state.runtimeOwner.userId && !executionTerminal(task.status))) {
+      throw new OneKeyPresenceError('这台电脑还有任务在执行。请等任务结束或确认已停止，再回来更新 ONE。', 'ONE_RUNTIME_EXECUTION_BUSY');
+    }
+  }
+
+  async requestRuntimeUpdate(params: UpdateOwner & { version: string; envelope: SignedRuntimeUpdate; expectedRuntime?: RuntimeIdentity }) {
+    const db = await this.store.read();
+    const connected = this.runtimeConnection(db, params);
+    if (!connected) throw new OneKeyPresenceError('请将 ONE Key 插入当前这台电脑');
+    const { socket, state } = connected;
+    if (!state.runtime || state.runtime.updateProtocol !== 1 || !state.capabilities.has('runtime_update_v1')) throw new OneKeyPresenceError('当前 ONE 启动器不支持在线更新', 'ONE_RUNTIME_UPDATE_UNSUPPORTED');
+    // The POST's status snapshot identifies the socket for which the server
+    // selected the artifact. A hand-off must never dispatch into its replacement.
+    if (compareRuntimeVersions(state.runtime.version, params.version) >= 0)
+      throw new OneKeyPresenceError('当前启动器已达到目标版本，请重新检测连接。', 'ONE_RUNTIME_ALREADY_CURRENT');
+    if (params.expectedRuntime && params.expectedRuntime !== state.runtime)
+      throw new OneKeyPresenceError('启动器连接已变化，请重新检测连接后再更新。', 'ONE_RUNTIME_UPDATE_CHANGED');
     if (state.update && state.update.status !== 'failed'
       && !(state.update.status === 'completed' && compareRuntimeVersions(params.version, state.update.version) > 0)) return state.update;
-    const requestId = uid("upd");
+    this.assertRuntimeIdle(db, state);
+    const requestId = uid('upd');
+    const previous = state.update, previousStartedAt = state.updateStartedAt;
     state.updateStartedAt = Date.now();
-    state.update = { requestId, status: "requested", version: params.version, updatedAt: new Date().toISOString() };
+    state.update = { requestId, status: 'requested', version: params.version, updatedAt: new Date().toISOString() };
     try {
-      // Commit before dispatch: losing the socket/server must not forget a write.
+      // Record the exact intent before dispatch, rechecking ownership and live work
+      // in the transaction. A rejected preflight has sent nothing and must not stick.
       await this.checkpointUpdate(state);
-      if (this.sockets.get(params.deviceId) !== socket || !state.authenticated) throw new OneKeyPresenceError('ONE 更新连接已变更');
-      await new Promise<void>((resolve, reject) => socket.send(JSON.stringify({ type: "update_install", requestId, envelope: params.envelope }), error => error ? reject(new OneKeyPresenceError("ONE 更新连接已断开")) : resolve()));
     } catch (error) {
-      state.update = { ...state.update, recoveryRequired: true, message: "更新指令状态未确认，请检查连接" };
+      if (state.update?.requestId === requestId) {
+        state.update = previous;
+        state.updateStartedAt = previousStartedAt;
+      }
+      throw error;
+    }
+    try {
+      if (this.sockets.get(params.deviceId) !== socket || !state.authenticated) throw new OneKeyPresenceError('ONE 更新连接已变更');
+      await new Promise<void>((resolve, reject) => socket.send(JSON.stringify({ type: 'update_install', requestId, envelope: params.envelope }), error => error ? reject(new OneKeyPresenceError('ONE 更新连接已断开')) : resolve()));
+    } catch (error) {
+      state.update = { ...state.update, recoveryRequired: true, message: '更新指令状态未确认，请检查连接' };
       throw error;
     }
     return state.update;
   }
 
-  private async restoreUpdate(state: SocketState, owner: UpdateOwner) {
-    if (state.updateLoaded || state.update || !state.runtime) return;
-    const db = await this.store.read();
-    if (!state.update) state.update = recoverRuntimeUpdate(db.auditLogs ?? [], owner, state.runtime);
-    state.updateLoaded = true;
-  }
-
-  private async checkpointUpdate(state: SocketState) {
-    const progress = state.update;
-    if (!progress || !state.runtime) return;
-    const platform = state.runtime.platform;
+  private async checkpointUpdate(state: SocketState, fromVersion?: string) {
+    const { update: progress, runtime, updateStartedAt, runtimeOwner } = state;
+    if (!progress || !runtime || !runtimeOwner) throw new OneKeyPresenceError('启动器更新信息不完整');
     await this.store.mutate(db => {
-      const device = db.oneKeyDevices.find(item => item.id === state.deviceId && item.status === 'active');
-      if (!device) throw new OneKeyPresenceError('ONE Key 已挂失');
+      const device = db.oneKeyDevices.find(item => item.id === state.deviceId && item.status === 'active'
+        && item.workspaceId === runtimeOwner.workspaceId && item.userId === runtimeOwner.userId);
+      if (!device) throw new OneKeyPresenceError('ONE Key 已挂失或不属于当前账号');
+      if (progress.status === 'requested') this.assertRuntimeIdle(db, state);
       db.auditLogs.push({ id: uid('aud'), workspaceId: device.workspaceId, actorUserId: device.userId,
         action: 'one_runtime.update.checkpoint', targetType: 'one_key_device', targetId: device.id,
         requestId: progress.requestId, createdAt: progress.updatedAt,
-        details: { installationId: state.installationId, platform, architecture: state.runtime!.architecture, fromVersion: state.runtime!.version, version: progress.version,
-          status: progress.status, startedAt: state.updateStartedAt } });
+        details: { installationId: state.installationId, platform: runtime.platform, architecture: runtime.architecture, fromVersion: fromVersion ?? runtime.version, version: progress.version,
+          status: progress.status, startedAt: updateStartedAt } });
     });
   }
 
@@ -308,6 +343,7 @@ export class OneKeyPresence {
     if (!state.capabilities.has("local_configuration_v1")) throw new OneKeyPresenceError("此启动器尚不支持目录设置，请先升级 ONE");
     const db = await this.store.read();
     if (await this.ownedSocket(scope) !== socket || !state.authenticated) throw new OneKeyPresenceError('本机连接已变更，请重新检查');
+    if (change && this.preserveUpdateTransport(state)) throw new OneKeyPresenceError('正在更新 ONE，请连接新版后再更换工作目录');
     if (change && db.executionTasks.some(t => t.deviceId === scope.deviceId && t.installationId === scope.installationId && !executionTerminal(t.status))) throw new OneKeyPresenceError("本机还有任务在执行，请停止或等结束后更换目录");
     if (change && [...this.pendingLocal.values()].some(p => p.socket === socket && p.configuration && p.change)) throw new OneKeyPresenceError('本机正在设置或准备工具，请完成后再更换目录');
     const requestId = uid("cfg");
@@ -415,7 +451,7 @@ export class OneKeyPresence {
       return { available: true, preparing: true, phase: pending.preparationPhase, version: release.version, size: release.size };
     }
     const db = await this.store.read();
-    if (install && (this.updateInProgress(state) || db.executionTasks.some(t => t.deviceId === scope.deviceId && t.installationId === scope.installationId && !executionTerminal(t.status))))
+    if (install && (this.preserveUpdateTransport(state) || db.executionTasks.some(t => t.deviceId === scope.deviceId && t.installationId === scope.installationId && !executionTerminal(t.status))))
       throw new OneKeyPresenceError('本机正在执行任务或更新 ONE，请完成后再准备工具');
     if (install && [...this.pendingLocal.values()].some(p => p.socket === socket && p.configuration && p.change))
       throw new OneKeyPresenceError('正在准备工具或更换工作目录，请完成后再试');
@@ -547,6 +583,7 @@ export class OneKeyPresence {
       if (!device || !verifySignature(device.publicKey, state.authNonce, message.signature)) { socket.close(4003, "Invalid signature"); return; }
       clearTimeout(state.authTimeout);
       state.authenticated = true;
+      state.runtimeOwner = {userId: device.userId, workspaceId: device.workspaceId};
       state.capabilities = new Set(Array.isArray(message.capabilities) ? message.capabilities.filter((item): item is string => typeof item === "string").slice(0, 20) : []);
       if ((message.platform === "macos" || message.platform === "windows")
         && (["arm64", "x86_64", "amd64"] as unknown[]).includes(message.architecture)
@@ -708,35 +745,35 @@ export class OneKeyPresence {
       && this.sockets.get(state.deviceId) === socket) {
       const db=await this.store.read();
       const device=db.oneKeyDevices.find(item=>item.id===state.deviceId&&item.status==='active');
-      if(!device || !state.authenticated || this.sockets.get(state.deviceId)!==socket) return;
+      if(!device || !state.authenticated || this.sockets.get(state.deviceId)!==socket
+        || state.runtimeOwner?.userId!==device.userId || state.runtimeOwner.workspaceId!==device.workspaceId) return;
       const receipt=runtimeRecoveryReceipt(db.auditLogs??[],{deviceId:device.id,installationId:state.installationId,userId:device.userId,workspaceId:device.workspaceId},state.runtime,message.requestId,message.version,message.status);
       if(!receipt || (state.update && state.update.requestId!==message.requestId)) return;
       state.update={requestId:message.requestId,version:receipt.version,status:receipt.status,updatedAt:new Date().toISOString(),message:receipt.status==='failed'?'更新中断，旧版已安全恢复，可以重试':undefined};
       state.updateStartedAt=receipt.startedAt;
-      await this.checkpointUpdate(state);
+      try { await this.checkpointUpdate(state,receipt.fromVersion); }
+      catch { return; } // Leave the launcher journal intact for the next connection.
       if(state.authenticated&&this.sockets.get(state.deviceId)===socket) socket.send(JSON.stringify({type:'runtime_recovery_ack',requestId:message.requestId}));
       return;
     }
     if (message.type === "update_event" && state.authenticated && message.requestId && state.update?.requestId === message.requestId) {
-      if (this.sockets.get(state.deviceId) !== socket || ['completed', 'failed'].includes(state.update.status)) return;
-      const allowed = new Set(["downloading", "verifying", "installing", "completed", "failed"]);
-      if (!allowed.has(String(message.status))) return;
-      state.update = {
+      if (this.sockets.get(state.deviceId) !== socket || !advancesRuntimeUpdate(state.update.status, message.status)) return;
+      const event = state.update = {
         ...state.update,
-        status: message.status as RuntimeUpdateProgress["status"],
+        status: message.status,
         message: typeof message.error === "string" ? message.error.slice(0, 500) : undefined,
         updatedAt: new Date().toISOString()
       };
       try { await this.checkpointUpdate(state); } catch {
         // Never turn missing durable confirmation into permission to reinstall.
-        state.update.recoveryRequired = true;
+        if (state.update === event) state.update.recoveryRequired = true;
       }
-      if (state.update.status === "completed" || state.update.status === "failed") {
-        const terminal = state.update;
+      if (event.status === "completed" || event.status === "failed") {
+        const terminal = event;
         await this.store.mutate(database => {
           if (!state.authenticated || this.sockets.get(state.deviceId) !== socket) return;
           const device = database.oneKeyDevices.find(item => item.id === state.deviceId && item.status === "active");
-          if (!device) return;
+          if (!device || device.userId !== state.runtimeOwner?.userId || device.workspaceId !== state.runtimeOwner.workspaceId) return;
           database.auditLogs.push({
             id: uid("aud"), workspaceId: device.workspaceId, actorUserId: device.userId,
             action: terminal.status === "completed" ? "one_runtime.update.completed" : "one_runtime.update.failed",
@@ -792,6 +829,7 @@ export class OneKeyPresence {
     if (!device || !task || task.workspaceId !== device.workspaceId || task.userId !== device.userId) throw new OneKeyPresenceError("执行任务不属于当前 ONE Key 或这台电脑");
     const socket = this.sockets.get(deviceId);
     if (!socket || !this.isConnected(deviceId, installationId)) throw new OneKeyPresenceError("请将 ONE Key 插入任务原来的电脑");
+    if (this.preserveUpdateTransport(this.states.get(socket))) throw new OneKeyPresenceError('正在更新 ONE，请连接新版后再执行');
     if ([...this.pendingLocal.values()].some(p => p.socket === socket && p.configuration && p.change)) throw new OneKeyPresenceError("正在更换本机工作目录或准备执行工具，请完成后再执行");
     return socket;
   }

@@ -71,3 +71,30 @@ test('disconnected update metadata expires and never crosses an owner boundary',
   assert.equal(disconnectedRuntimeUpdate([checkpoint], owner, now + 30 * 60_000), undefined);
   assert.equal(disconnectedRuntimeUpdate([row], owner, now), undefined);
 });
+
+test('legacy recovery checkpoints from an upgraded resident preserve the originating attempt while disconnected', () => {
+  const started = { ...row, details: { ...row.details, architecture: 'arm64', fromVersion: runtime.version, status: 'requested' } };
+  const now = Date.parse(started.createdAt) + 500;
+  const completed = { ...row, createdAt: new Date(now).toISOString(),
+    details: { ...row.details, architecture: 'arm64', fromVersion: '0.3.9', status: 'completed' } };
+  const handoff = disconnectedRuntimeUpdate([completed, started], owner, now);
+  assert.equal(handoff?.runtime.version, runtime.version);
+  assert.equal(handoff?.update.status, 'completed');
+  assert.equal(handoff?.update.recoveryRequired, true);
+  for (const other of [
+    { ...started, requestId: 'foreign' },
+    { ...started, workspaceId: 'foreign' },
+    { ...started, targetId: 'foreign' },
+    { ...started, actorUserId: 'foreign' },
+    { ...started, details: { ...started.details, platform: 'windows' } },
+    { ...started, details: { ...started.details, installationId: 'other' } },
+    { ...started, details: { ...started.details, startedAt: 10 } }
+  ]) assert.equal(disconnectedRuntimeUpdate([completed, other], owner, now), undefined);
+});
+
+test('a failed update or an unrelated newer version never confirms this installation', () => {
+  const now = Date.parse(row.createdAt) + 1000;
+  const failed = { ...row, details: { ...row.details, status: 'failed' } };
+  assert.equal(confirmedRuntimeUpdate([failed], owner, { ...runtime, version: '0.3.9' }, now), undefined);
+  assert.equal(confirmedRuntimeUpdate([row], owner, { ...runtime, version: '0.4.0' }, now), undefined);
+});

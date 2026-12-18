@@ -128,6 +128,7 @@ test("only the dedicated GET update-status route can inspect metadata without a 
     await auth("test-secret", dependencies, { runtimeStatusOnly: true })(request, response, (() => undefined) as NextFunction);
     assert.equal(recorded.status, undefined);
     assert.equal(checkedOwner, metadataOnly);
+    assert.equal(request.oneRuntimeStatus?.connectionState, metadataOnly ? 'connected' : undefined);
     assert.equal(proofs.length, metadataOnly ? 0 : 1);
   }
 });

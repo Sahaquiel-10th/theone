@@ -11,6 +11,44 @@ struct MacRuntimeRecovery: Codable {
     let previousHash: String
     let installedHash: String
 }
+
+// The portable opener supplies this hint only to its direct child. It affects
+// UI only, never Key proof, authentication, recovery or resident ownership.
+struct MacUpdateOpenIntent {
+    static let parentHint = "ONE_KEY_DIRECT_OPEN_PID"
+    private var pending: Bool
+
+    init(hint: String?, parent: Int32, resuming: Bool) {
+        pending = !resuming && parent > 1 && hint == String(parent)
+    }
+
+    // A later wake, remount or reconnect is not another click.
+    mutating func takeFirstAttempt() -> Bool {
+        defer { pending = false }
+        return pending
+    }
+
+    static func matchesInstallation(_ recovery: (record: MacRuntimeRecovery, status: String)?,
+                                    version: String, executable: URL?, initialKey: URL?, currentKey: URL) -> Bool {
+        guard let recovery, recovery.status == "completed", !recovery.record.requestId.isEmpty,
+              recovery.record.version == version, initialKey?.standardizedFileURL == currentKey.standardizedFileURL,
+              let executable, let hash = try? runtimeFileHash(executable) else { return false }
+        return recovery.record.installedHash == hash
+    }
+}
+
+enum MacLoginPageError: LocalizedError {
+    case browserDeclined
+    var errorDescription: String? { "无法打开默认浏览器" }
+
+    static func recoveryGuidance(for error: Error) -> String {
+        if error is MacLoginPageError {
+            return "新版已安装，默认浏览器没有打开登录页。请检查默认浏览器设置，再双击同一枚 U 盘中的 ONE for Mac。无需重复安装。"
+        }
+        return "新版已安装，登录验证尚未完成。请保持 ONE Key 插入，检查网络后再双击同一枚 U 盘中的 ONE for Mac。无需重复安装。"
+    }
+}
+
 func runtimeFileHash(_ url: URL) throws -> String {
     SHA256.hash(data: try Data(contentsOf: url)).map { String(format: "%02x", $0) }.joined()
 }

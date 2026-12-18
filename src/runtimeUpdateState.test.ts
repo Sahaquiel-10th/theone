@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {KeyLogin} from './KeyLogin';
-import { runtimeUpdateView, runtimeUpdateConfirmed, runtimeRecoveryMessage, type RuntimeUpdateStatus } from "./runtimeUpdateState.js";
+import { runtimeUpdateView, runtimeUpdateConfirmed, runtimeRecoveryMessage, reconcileRuntime, runtimeHeadline, type RuntimeUpdateStatus } from "./runtimeUpdateState.js";
 
 const now = Date.now();
 const status: RuntimeUpdateStatus = { configured: true, supported: true, available: true, progress: { requestId: "upd-a", status: "requested", version: "0.3.9", updatedAt: new Date(now).toISOString() } };
@@ -126,4 +126,57 @@ test('success requires a connected matching runtime receipt, not completed insta
 test('a finished earlier version does not block offering a newer repair release', () => {
   assert.deepEqual(runtimeUpdateView({ ...status, latestVersion: '0.3.13', progress: { ...status.progress!, status: 'completed', version: '0.3.11', recoveryRequired: true } }, false), { busy: false, issue: '' });
   assert.ok(runtimeUpdateView({ ...status, latestVersion: '0.3.13', progress: { ...status.progress!, status: 'installing', version: '0.3.11', recoveryRequired: true } }, false).issue);
+});
+
+
+test('lost installation acknowledgements remain pending through repeated empty status checks',()=>{
+  const empty={...status,connectionState:'connected' as const,progress:undefined};
+  let result=reconcileRuntime(empty,{version:'0.4.31'});
+  for(const available of [true,true,false,false]){
+    result=reconcileRuntime({...empty,available},result.waiting);
+    assert.equal(result.busy,false);
+    assert.equal(result.confirmed,false);
+    assert.ok(result.waiting);
+    assert.match(result.issue,/不会重复安装/);
+  }
+});
+
+test('a pending operation accepts only its own connected version and receipt',()=>{
+  const wait={version:'0.4.31',requestId:'this-update'};
+  const installed:RuntimeUpdateStatus={...status,connectionState:'reconnecting',current:{platform:'macos',version:'0.4.30',architecture:'arm64',updateProtocol:1},
+    latestVersion:wait.version,progress:{...wait,updatedAt:new Date().toISOString(),status:'completed'}};
+  const result=reconcileRuntime(installed,wait);
+  assert.match(runtimeHeadline(installed,result.busy,result.issue),/等你打开新版/);
+  assert.match(result.issue,/ONE for Mac/);
+  assert.deepEqual(result.waiting,wait);
+  const reconnected:RuntimeUpdateStatus={...installed,progress:undefined,connectionState:'connected',available:false,confirmation:wait,current:{...installed.current!,version:wait.version}};
+  for(const confirmation of [undefined,{...wait,requestId:'another-update'},{...wait,version:'0.4.30'}]){
+    const stale=reconcileRuntime({...reconnected,confirmation},wait);
+    assert.equal(stale.confirmed,false);
+    assert.deepEqual(stale.waiting,wait);
+  }
+  assert.deepEqual(reconcileRuntime(reconnected,wait),{confirmed:true,busy:false,issue:'',waiting:undefined});
+});
+
+test('a stale failure cannot release a newer pending request for retry',()=>{
+  const interrupted={version:'0.4.31',previousFailure:'old'};
+  const progress={requestId:'old',version:interrupted.version,status:'failed' as const,updatedAt:new Date().toISOString()};
+  const result=reconcileRuntime({...status,progress},interrupted);
+  assert.deepEqual(result.waiting,interrupted);
+  const next=reconcileRuntime({...status,progress:{...progress,requestId:'new',status:'downloading'}},result.waiting);
+  assert.deepEqual(next.waiting,{version:'0.4.31',requestId:'new'});
+  assert.equal(next.busy,true);
+  const failed=reconcileRuntime({...status,progress:{...progress,requestId:'new'}},next.waiting);
+  assert.equal(failed.waiting,undefined);
+  assert.equal(failed.busy,false);
+  assert.equal(failed.confirmed,false);
+});
+
+test('a previous completed handoff on Mac does not block a later upgrade',()=>{
+  const previous:RuntimeUpdateStatus={...status,current:{platform:'macos',architecture:'arm64',version:'0.4.30',updateProtocol:1},
+    latestVersion:'0.4.31',connectionState:'connected',available:true,progress:{...status.progress!,version:'0.4.30',status:'completed'}};
+  const view=reconcileRuntime(previous);
+  assert.equal(view.busy,false);
+  assert.equal(view.waiting,undefined);
+  assert.equal(runtimeHeadline(previous,view.busy,view.issue),'ONE 可以更新');
 });

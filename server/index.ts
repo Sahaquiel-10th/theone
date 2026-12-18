@@ -111,6 +111,7 @@ import {workBatchBudget} from './executionBatchBudget.js';
 import {dependencyState,resolveWorkDependency} from './workDependencies.js';
 import { adminPendingPayment, publicPayment } from "./payments.js";
 import { runtimeUpdateWasCompleted } from "./runtimeUpdate.js";
+import { OneKeyPresenceError } from "./oneKeyPresence.js";
 import { codexGateway, managedExecutorDistribution } from "./runtime.js";
 import { installCodexGatewayRoutes } from "./codexGateway.js";
 import {assertLocalDeviceReadinessScope,createLocalDeviceReadiness,installLocalDeviceReadinessRoute,localDeviceReadinessScope} from './localDeviceReadiness.js';
@@ -343,7 +344,9 @@ app.get("/api/me", auth(jwtSecret), asyncRoute(async (req, res) => {
   res.json({ user: publicUser(req.user!), workspace, access: identityAccess(db, {workspaceId:req.workspaceId!,userId:req.user!.id}) });
 }));
 app.get("/api/runtime/update", auth(jwtSecret, undefined, { runtimeStatusOnly: true }), requireOneKeySession, asyncRoute(async (req, res) => {
-  const connected = await oneKeyPresence.runtimeStatus({ deviceId: req.oneKeyDeviceId!, installationId: req.oneKeyInstallationId, userId: req.user!.id, workspaceId: req.workspaceId! });
+  // Use the metadata snapshot checked in auth. A second read can race the hand-off.
+  const connected = req.oneRuntimeStatus;
+  if (!connected) return res.status(428).json({ error: '启动器连接尚未确认，请重新检测连接。', code: 'ONE_KEY_REQUIRED' });
   const candidate = connected.runtime ? runtimeUpdateCatalog.updateFor(connected.runtime) : undefined;
   res.json({
     configured: runtimeUpdateCatalog.configured(),
@@ -364,7 +367,8 @@ app.post("/api/runtime/update", ...keyAuth, asyncRoute(async (req, res) => {
   const candidate = runtimeUpdateCatalog.updateFor(connected.runtime);
   if (!candidate) return res.status(409).json({ error: "当前已经是最新版", code: "ONE_RUNTIME_ALREADY_CURRENT" });
   if (runtimeUpdateWasCompleted(connected.update, candidate.artifact.version)) return res.status(409).json({ error: "新版已安装但尚未启动，请检查状态，勿重复安装", code: "ONE_RUNTIME_UPDATE_HANDOFF" });
-  const progress = await oneKeyPresence.requestRuntimeUpdate({ deviceId: req.oneKeyDeviceId!, installationId: req.oneKeyInstallationId, userId: req.user!.id, workspaceId: req.workspaceId!, version: candidate.artifact.version, envelope: candidate.envelope });
+  if (connected.connectionState !== 'connected') return res.status(409).json({ error: '正在等启动器重新连接，请先核对更新状态。', code: 'ONE_RUNTIME_UPDATE_HANDOFF' });
+  const progress = await oneKeyPresence.requestRuntimeUpdate({ deviceId: req.oneKeyDeviceId!, installationId: req.oneKeyInstallationId, userId: req.user!.id, workspaceId: req.workspaceId!, version: candidate.artifact.version, envelope: candidate.envelope, expectedRuntime: connected.runtime });
   await store.mutate(database => database.auditLogs.push({ id: uid("aud"), workspaceId: req.workspaceId!, actorUserId: req.user!.id, action: "one_runtime.update.requested", targetType: "one_key_device", targetId: req.oneKeyDeviceId, details: { platform: connected.runtime!.platform, fromVersion: connected.runtime!.version, toVersion: candidate.artifact.version }, requestId: res.locals.requestId, createdAt: now() }));
   res.status(202).json({ progress });
 }));
@@ -1511,6 +1515,10 @@ if (runtimeUpdateDirectory) {
 app.use((err: Error, req: Request, res: Response, _next: unknown) => {
   if(err instanceof ExecutionRoundChangedError){
     if(!res.headersSent)res.status(409).json({error:err.message,code:err.code});
+    return;
+  }
+  if (err instanceof OneKeyPresenceError && ['ONE_RUNTIME_ALREADY_CURRENT', 'ONE_RUNTIME_UPDATE_CHANGED', 'ONE_RUNTIME_EXECUTION_BUSY'].includes(err.code)) {
+    if (!res.headersSent) res.status(409).json({ error: err.message, code: err.code, requestId: res.locals.requestId });
     return;
   }
   if(err instanceof CoordinatorLocalError||err instanceof LocalExecutionNotStartedError){
