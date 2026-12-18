@@ -69,3 +69,13 @@ test('the printable report treats user-provided labels as text',()=>{
   assert.doesNotMatch(page,/<script>/);
   assert.match(page,/&lt;script&gt;/);
 });
+
+test('public research handoff accepts the default model but preserves a restored draft and files',async()=>{
+  const {readFileSync}=await import('node:fs');
+  const main=readFileSync(new URL('./main.tsx',import.meta.url),'utf8');
+  const block=main.slice(main.indexOf('onResearch={demo.enabled'),main.indexOf('onOpenWorkspace={openIndustryPage}'));
+  assert.match(block,/!canSearch/);
+  assert.match(block,/currentDraftRef.current.attachments.length.*currentDraftRef.current.content.*boundTask.*draftModelOverride/);
+  assert.match(block,/putDraft\(text,''\)/);
+  assert.doesNotMatch(block,/draftModelId|sendMessage|\.submit\(/);
+});

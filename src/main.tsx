@@ -2983,7 +2983,7 @@ function ChatApp({ user, onLogout, handoff }: { user: User; handoff: RuntimeHand
     return <IndustryWorkspaces api={api} user={user} scopeKey={industryScopeKey} currentWorkspace={industryPage.workspace}
       onResearch={demo.enabled?undefined:text=>{
         if(!coordinator.enabled||!canSearch)return '当前对话未开启联网。请切换到支持联网的聊天模型，或直接打开官网原页。';
-        if(currentDraftRef.current.attachments.length||currentDraftRef.current.content||coordinator.state.boundTask||draftModelId||activeAgent)
+        if(currentDraftRef.current.attachments.length||currentDraftRef.current.content||coordinator.state.boundTask||draftModelOverride||activeAgent)
           return '主对话有草稿、附件或其他任务。请先回到空白主对话，已有内容会保留。';
         return putDraft(text,'');
       }}
