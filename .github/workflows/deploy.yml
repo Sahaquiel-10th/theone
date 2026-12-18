@@ -79,7 +79,8 @@ jobs:
     if: vars.DEPLOY_ENABLED == 'true'
     needs: [verify, verify-windows-runtime, verify-macos-runtime]
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    # Upload, the server's full test run, build and health gate share this limit.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
@@ -97,7 +98,9 @@ jobs:
 
       - name: Package source
         run: |
-          git archive --format=tar --output=/tmp/one-${GITHUB_SHA}.tar HEAD
+          # Keep QA screenshots in Git without transferring them on every release.
+          git archive --format=tar --output=/tmp/one-${GITHUB_SHA}.tar HEAD -- . \
+            ':(exclude,glob)docs/testing/**/*.png' ':(exclude,glob)docs/testing/**/*.jpg'
 
       - name: Deploy source package
         env:
