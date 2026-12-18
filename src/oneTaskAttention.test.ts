@@ -163,3 +163,31 @@ test("helpers leave snapshots and caller-owned sets untouched", () => {
   buildTaskActivityRows(conversations, tasks, loading, failed, unread);
   assert.equal(JSON.stringify({ conversations, previous, tasks, loading: [...loading], failed: [...failed], unread: [...unread] }), original);
 });
+
+test("a pending stop notifies only when that round's computer confirmation arrives, even at the same timestamp", () => {
+  const live = { ...task("a", "one", "running"), reportRound: 2, resultDeliveryPending: false };
+  const pending = { ...live, status: "cancelled", resultDeliveryPending: true };
+  const confirmed = { ...pending, resultDeliveryPending: false };
+  assert.deepEqual(getSettledTaskTransitions([live], [pending]), []);
+  assert.deepEqual(getSettledTaskTransitions([pending], [pending]), []);
+  assert.deepEqual(getSettledTaskTransitions([pending], [confirmed]), [confirmed]);
+  assert.deepEqual(getSettledTaskTransitions([confirmed], [confirmed]), []);
+});
+
+test("a returned result that still needs an execution check stays silent until both holds clear", () => {
+  const live = { ...task("a", "one", "running"), resultDeliveryPending: false, requiresExecutionCheck: false };
+  const lost = { ...live, status: "failed", resultDeliveryPending: true };
+  const held = { ...live, status: "completed", requiresExecutionCheck: true };
+  const final = { ...held, requiresExecutionCheck: false };
+  assert.deepEqual(getSettledTaskTransitions([live], [held]), []);
+  assert.deepEqual(getSettledTaskTransitions([lost], [held]), []);
+  assert.deepEqual(getSettledTaskTransitions([held], [final]), [final]);
+});
+
+test("a late confirmation never settles a newer round or an unrelated conversation", () => {
+  const pending = { ...task("a", "one", "cancelled"), reportRound: 2, resultDeliveryPending: true };
+  const confirmed = { ...pending, resultDeliveryPending: false, updatedAt: "2026-09-11T03:00:00Z" };
+  for (const patch of [{ reportRound: 1 }, { reportRound: 3 }, { conversationId: "other" }, { updatedAt: "2026-09-11T01:00:00Z" }]) {
+    assert.deepEqual(getSettledTaskTransitions([pending], [{ ...confirmed, ...patch }]), []);
+  }
+});

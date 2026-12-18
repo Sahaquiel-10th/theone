@@ -7,10 +7,11 @@ import {nextTaskMaterialLineage,resolveTaskMaterialLineage} from './taskMaterial
 import type { Store } from "./db.js";
 import { executionReceipts, executionDeliveryPending, executionTerminal } from "./executionService.js";
 import {executionNeedsReview} from '../src/executionReview.js';
+import {executionAnswerMissing,missingExecutionAnswerMessage} from './executionResultState.js';
 import { localExecutionCapabilityGuidance } from './localDocumentPolicy.js';
 import { pendingTaskResults, unreviewedTaskResults, appendTaskResultReport, acknowledgeTaskResults, acknowledgeAllTaskResults, markTaskResultsReported, taskResultIdsReportedInMessage, taskResultConversationContext, captureTaskResults, capturedTaskResultsForReport, taskResultReportContent, taskReportReplyPending, taskResultIsLatestAttempt, taskInboxSnapshot, setTaskFollowUp, initializeTaskResultReporting, type TaskResultCapture } from './taskResultInbox.js';
 import { taskRecovery,type TaskRecovery } from '../src/taskRecovery.js';
-import {latestTaskResults, pendingConversationTaskResults} from './taskResultInbox.js';
+import {latestTaskResults, localAttemptAt, pendingConversationTaskResults} from './taskResultInbox.js';
 import {ChatImageGatewayError} from './responsesImageGateway.js';
 import {discussionOnly,freshDocumentReadRequested,notionWriteRequested,notionWriteDeclined,notionDestinationRequested,notionSaveExistingRequested,notionMissingSaveFeedback,coordinatorTaskIntent,existingTaskRecordReadRequested,coordinatorPositiveRequest,independentTaskRequested,independentTaskTitle} from './executionIntent.js';
 import {dispatchPlanSchema,validateDispatchPlan,isImageInstruction,parseTaskOutcome,taskOutcomeGuidance,type PlannedTask} from './dispatchPlan.js';
@@ -107,7 +108,7 @@ import {adaptiveGuidance,recentCoordinatorMessages,compactTaskCandidates,compact
 import {datedDraftPrerequisite} from './datedDraftPrerequisite.js';
 import {taskContinuation,actionableTaskSupplement,substantiveTaskSupplement,supersedeQueuedSupplements,supplementKnowledgeRequest,taskStatusQuestion,plainTaskContinuation} from './taskContinuation.js';
 import {selectedNotionVerification} from './notionVerificationSelection.js';
-import { notionVerificationActive, taskActivity } from './taskActivity.js';
+import { localArchivePendingMessage, notionVerificationActive, taskActivity } from './taskActivity.js';
 import {createWorkflowRun,workflowSpecSchema,validateWorkflowSpec,workflowProgress,TaskWorkflowError,trustedWorkflowFailureCause,type WorkflowSpec} from './taskWorkflow.js';
 import {resolveTaskWorkflow,WorkflowPlanningError,workflowWebSearchPermission,workflowSchemaForTools,workflowKnowledgeReadUnchanged,workflowKnowledgeContinuation,workflowNeedsPublicSearch,workflowReadsBoundNotion} from './workflowPlanning.js';
 import {reuseCompletedWorkflowReads,workflowSourceBindingsMatch,canResumeWorkflowAfterRestart} from './workflowRecovery.js';
@@ -182,10 +183,15 @@ function assertLocalBinding(binding:WorkRun['localExecution'],device:LocalDispat
   if(readiness&&binding.targetName&&readiness.folder.targetName!==binding.targetName)
     throw new CoordinatorLocalError('local_binding_changed',409);
 }
-function localTaskStatus(db:Database,s:WorkScope,taskId:string,latest:WorkRun|undefined){
+function taskExecution(db:Database,s:WorkScope,taskId:string,latest:WorkRun|undefined){
   const executions=(db.executionTasks??[]).filter(t=>own(t,s)&&t.conversationId===taskId);
   const active=executions.find(t=>executionDeliveryPending(t)||!executionTerminal(t.status));
-  const execution=active??executions.filter(t=>t.sourceMessageId===latest?.inputMessageId).sort((a,b)=>b.createdAt.localeCompare(a.createdAt))[0];
+  // Standalone local tasks need not have a coordinator job. A new handoff,
+  // however, must never borrow a finished result from an earlier input.
+  return active??executions.filter(t=>!latest||t.sourceMessageId===latest.inputMessageId)
+    .sort((a,b)=>localAttemptAt(db,s,a).localeCompare(localAttemptAt(db,s,b))).at(-1);
+}
+function localTaskStatus(db:Database,s:WorkScope,taskId:string,latest:WorkRun|undefined,execution=taskExecution(db,s,taskId,latest)){
   if(execution){
     if(executionDeliveryPending(execution))return execution.status==='cancelled'
       ?'停止请求已经发出，正在等原电脑确认结束。先保持原 ONE Key 连接，不需要重新执行。'
@@ -193,8 +199,9 @@ function localTaskStatus(db:Database,s:WorkScope,taskId:string,latest:WorkRun|un
     if(execution.status==='running')return '这件事正在原电脑上处理，有结果或卡住时会在这里告诉你。';
     if(execution.status==='queued'||execution.status==='selecting_target')return '本机要求已经接到，正在连接原工作文件夹和执行工具；还不能说已经完成。';
     if(execution.status==='cancelled')return '这轮本机操作已经停止，已有文件保留。要继续时先核对原结果，再从这件事的本机入口继续。';
-    if(execution.status==='failed'||executionNeedsReview(execution))return '这轮本机操作已经返回，但还有部分没做好。已有文件和反馈都在，请先核对卡住的步骤，再继续未完成部分。';
-    return '本机这一轮已返回结果，可以查看原任务中的文件与反馈；有新的修改要求直接补充。';
+    if(execution.status==='completed'&&executionAnswerMissing(execution.finalResponse))return missingExecutionAnswerMessage;
+    if(execution.status==='failed'||executionNeedsReview(execution))return '这轮本机操作还没做完。请先核对本轮操作记录和工作文件夹，确认缺什么再继续。ONE 不会自动重跑。';
+    return '本机这一轮已返回结果，请在原任务查看反馈并核对工作文件夹。有新的修改要求可以直接补充。';
   }
   if(localWork(latest))return latest?.failureCode==='task_local_not_started'
     ?'这轮还没有启动本机操作，原要求和工作文件夹绑定保留。恢复原设备连接后，可以重新处理这一轮。'
@@ -217,6 +224,14 @@ function publicNotionReceipt(receipt:WorkRun['notionReceipt'],pageLinkOffered=fa
  * This is an explanation, not fresh authorization to execute an action. */
 function taskRecoveryView(db:Database,s:WorkScope,task:Conversation,jobs:ChatOperation[],activeOperations?:ReadonlySet<string>):TaskRecovery{
  const latest=jobs.at(-1),run=latest?.workRun;
+ if(!run||run.state==='prepared'){
+  const local=taskExecution(db,s,task.id,run);
+  if(local){
+   const review=executionDeliveryPending(local)||local.status==='failed'||local.status==='completed'&&
+     (executionAnswerMissing(local.finalResponse)||executionNeedsReview(local));
+   return {kind:review?'review_local':'none',message:localTaskStatus(db,s,task.id,run,local)!};
+  }
+ }
  const generic=()=>taskRecovery(jobs.map(op=>({id:op.id,...op.workRun!,notionReceipt:publicNotionReceipt(op.workRun!.notionReceipt,Boolean(notionLinkRecoveryOffer(db,s,op)),op.id),verificationPending:!notionDeliveryConfirmed(op.workRun!.notionReceipt,op.id)&&(selectedNotionVerification(op)||op.status==='pending'&&op.workRun!.failureCode==='notion_verification_pending')})));
  if(!latest||!run)return generic();
  // A started checkpoint is normal while this process still owns the exact
@@ -467,7 +482,9 @@ export class CoordinatorService {
     await verifyKey();
     await this.store.mutate(d => {
       const task = taskOf(d, s, id);
-      if ((d.executionTasks??[]).some(t => own(t, s) && t.conversationId === id && ['queued','selecting_target','running'].includes(t.status)))
+      const local = (d.executionTasks??[]).filter(t => own(t, s) && t.conversationId === id);
+      if (local.some(executionDeliveryPending)) throw new CoordinatorError(localArchivePendingMessage, 409);
+      if (local.some(t => !executionTerminal(t.status)))
         throw new CoordinatorError('请先停止本机执行，再删除任务', 409);
       task.archived = true;
       task.workPaused = true;

@@ -12,7 +12,7 @@ import { reserveExecutionBatchBudget, type ExecutionBatchBudget } from './execut
 import {inputProfile} from './oneContext.js';
 
 export type ModelUsage = { inputTokens: number; outputTokens: number; totalTokens: number; cacheUsage?: CacheUsage; source: string };
-type BillingParams = { maxOutputTokens?: number; sponsorship?:{kind:'welcome_gift';operationId:string;stage?:'manual'|'image'}; batchBudget?: ExecutionBatchBudget; featurePrice?: FeaturePrice; workspaceId: string; userId: string; conversationId?: string; model: ModelConfig; input: unknown; activity: string; requestId: string; beforeReserve?: (db: Database, amountMicros: number) => void;commerce?:PublicCommerceSnapshot };
+type BillingParams = { localExecution?:ModelUsageRecord['localExecution']; maxOutputTokens?: number; sponsorship?:{kind:'welcome_gift';operationId:string;stage?:'manual'|'image'}; batchBudget?: ExecutionBatchBudget; featurePrice?: FeaturePrice; workspaceId: string; userId: string; conversationId?: string; model: ModelConfig; input: unknown; activity: string; requestId: string; beforeReserve?: (db: Database, amountMicros: number) => void;commerce?:PublicCommerceSnapshot };
 type BillingScope = { usageId: string; workspaceId: string; userId: string };
 
 export class BillingReviewRequiredError extends Error {
@@ -138,6 +138,7 @@ export async function runBilledModel<T extends { usage?: ModelUsage; finishReaso
   const amountMicros = modelReservationMicros(model, params.input, params.maxOutputTokens);
   const timestamp = new Date().toISOString();
   const row: ModelUsageRecord = {
+    ...(params.localExecution ? {localExecution: {...params.localExecution}} : {}),
     inputProfile:inputProfile(params.input,params.workspaceId),
     sponsorship:params.sponsorship?structuredClone(params.sponsorship):undefined,
     featurePriceSnapshot: params.featurePrice ? structuredClone(params.featurePrice) : undefined,

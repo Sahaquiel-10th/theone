@@ -4,7 +4,7 @@ import { acceptTerminalReceipt, maxTerminalReceiptBytes, parseTerminalReceipt, r
   terminalReceiptHash, type TerminalReceipt } from './executionTerminalReceipt.js';
 import { publicExecutionTask, assertLocalExecutionAvailable, executionDeliveryPending, requestExecutionCancellation } from './executionService.js';
 
-import {pendingTaskResults} from './taskResultInbox.js';
+import {acknowledgeTaskResults,appendTaskResultReport,pendingTaskResults,taskInboxSnapshot,taskResultIdsReportedInMessage} from './taskResultInbox.js';
 
 const now = '2026-10-14T06:00:00.000Z';
 const owner = { workspaceId: 'workspace-a', userId: 'user-a', deviceId: 'device-a', installationId: 'a'.repeat(32) };
@@ -132,6 +132,42 @@ test('an answerless terminal can settle a stopped attempt without leaving its pe
   assert.equal(task.status, 'cancelled'); assert.match(task.lastError, /^已停止/);
   assert.equal(task.finalResponse, undefined); assert.equal(executionDeliveryPending(task), false);
   assert.equal(task.terminalReceipt.disposition, 'supplemental');
+});
+
+test('a confirmed stop reaches the main chat exactly once even after the pending stop was read', () => {
+  for (const finalResponse of ['', '本轮已结束。']) {
+    const { db, task } = fixture();
+    db.conversations[0].title = '园区合作提案';
+    const main = { ...owner, id: 'main', coordinatorMain: true, taskResultReportSince: now, messages: [] as {content:string}[] };
+    db.conversations.push(main);
+    requestExecutionCancellation(db, task, now);
+    const waiting = appendTaskResultReport(db, owner);
+    assert.equal(waiting.results[0].outcome, 'interrupted');
+    const old = waiting.results[0].id;
+    acknowledgeTaskResults(db, owner, [old]);
+    assert.equal(taskInboxSnapshot(db, owner).followUps[0].read, true);
+    const later = receipt({ outcome:'cancelled', finalResponse });
+    acceptTerminalReceipt(db, owner, later, '2026-10-14T06:02:00.000Z');
+    const fresh = taskInboxSnapshot(db, owner);
+    assert.equal(fresh.followUps.length, 0);
+    assert.equal(fresh.notices.length, 1);
+    const stopped = fresh.notices[0];
+    assert.notEqual(stopped.id, old);
+    assert.equal(stopped.outcome, 'cancelled');
+    assert.equal(stopped.reviewed, false);
+    assert.throws(()=>acknowledgeTaskResults(db, owner, [old]), /不存在/);
+    const reply = appendTaskResultReport(db, owner);
+    assert.equal(reply.results.length, 1);
+    assert.deepEqual(taskResultIdsReportedInMessage(db, owner, reply.messageId), [stopped.id]);
+    assert.deepEqual(taskResultIdsReportedInMessage(db, owner, waiting.messageId), [old]);
+    assert.match(main.messages[0].content, /停止请求已发出/);
+    assert.match(main.messages[1].content, /已停止.*不会自动撤销/);
+    assert.match(main.messages[1].content, /查看这件事.*conversation-a/);
+    assert.doesNotMatch(stopped.summary, /正在等本机确认|尚未确认原操作/);
+    assert.equal(acceptTerminalReceipt(db, owner, later, now)?.disposition, 'duplicate');
+    assert.equal(appendTaskResultReport(db, owner).results.length, 0);
+    assert.equal(main.messages.length, 2);
+  }
 });
 
 test('normal late terminals preserve existing unknown-process holds and genuine stopped errors', () => {

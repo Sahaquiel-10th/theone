@@ -84,3 +84,26 @@ test('cloud and two local stages compete for one atomic budget and rejected rese
   await runBilledModel(f.store, { ...a, model: f.model, input: {}, activity: 'local_agent', requestId: 'explicit-next-stage', batchBudget: f.snapshot }, async () => ({ usage }));
   assert.ok(f.db().modelUsageRecords.filter(row => row.workspaceId === 'wa').reduce((n, row) => n + (row.chargedMicros ?? 0) + (row.reservedMicros ?? 0), 0) <= Math.floor(f.snapshot.budget * 1e6));
 });
+
+test('local usage attribution preserves the same hold, final charge and ledger for a preparation',async()=>{
+  const attributed=fixture(),plain=fixture(),holds:number[]=[];
+  for(const f of [attributed,plain]){
+    await runBilledModel(f.store,{...a,model:f.model,conversationId:'one-conversation',input:{},activity:'execution_compile',
+      requestId:'prepare',batchBudget:f.snapshot,
+      ...(f===attributed?{localExecution:{taskId:'one-execution',round:0}}:{})
+    },async()=>{
+      assert.equal(f.db().modelUsageRecords[0].status,'pending');
+      holds.push(f.db().modelUsageRecords[0].reservedMicros!);
+      if(f===attributed)assert.deepEqual(f.db().modelUsageRecords[0].localExecution,{taskId:'one-execution',round:0});
+      return {usage};
+    });
+  }
+  const charges=(db:Database)=>({
+    accounts:db.powerAccounts.map(row=>[row.userId,row.balanceMicros,row.reservedMicros]),
+    ledger:db.powerLedger.map(row=>[row.type,row.amountMicros,row.balanceAfterMicros]),
+    calls:db.modelUsageRecords.map(row=>[row.status,row.chargedMicros,row.costMicros,row.batchBudget])
+  });
+  assert.ok(holds[0]>0);assert.equal(holds[0],holds[1]);
+  assert.deepEqual(charges(attributed.db()),charges(plain.db()));
+  assert.ok((attributed.db().modelUsageRecords[0].chargedMicros??0)>0);
+});

@@ -1,15 +1,17 @@
+import { win32 } from "node:path";
 import type { Store } from "./db.js";
-import { appendExecutionEvent, taskEvents, executionTerminal, saveExecutionReceipt } from "./executionService.js";
+import { appendExecutionEvent, assertExecutionDispatchRound, taskEvents, executionTerminal, saveExecutionReceipt } from "./executionService.js";
 import { callModelWithTools, type ModelToolDefinition, type ModelToolMessage } from "./modelGateway.js";
 import { runBilledModel } from "./modelBilling.js";
 import { uid } from "./security.js";
-import type { ExecutionTask } from "./types.js";
+import type { Database, ExecutionTask } from "./types.js";
 import { OneKeyPresence, type LocalToolName } from "./oneKeyPresence.js";
 import { requireInstallationId } from "./oneKeyInstallation.js";
 import { resolveAiTask } from "./aiTaskConfig.js";
 import { taskToolDescriptions } from "./aiTaskPresets.js";
 
 const allowedTools = new Set<LocalToolName>(["list_files", "read_file", "search_text", "write_file", "replace_in_file", "run_command"]);
+const folderChanged = '没能确认原工作文件夹。请在本机设置中选回原工作文件夹，再继续这件事。本轮没有操作文件。';
 
 const tools: ModelToolDefinition[] = [
   {
@@ -108,11 +110,18 @@ export class LocalAgentService {
 
   isRunning(taskId: string) { return this.running.has(taskId); }
 
-  start(taskId: string, followup?: string) {
+  async start(taskId: string, followup?: string, expectedRound?: number) {
+    const db = await this.store.read();
+    const task = db.executionTasks.find(item => item.id === taskId);
+    if (!task) throw new Error("执行任务不存在");
+    assertExecutionDispatchRound(task, expectedRound ?? task.reportRound ?? 0);
+    if (executionTerminal(task.status)) return;
     if (this.running.has(taskId)) throw new Error("ONE Local Agent 正在执行当前任务");
     this.running.add(taskId);
     this.cancelled.delete(taskId);
-    void this.run(taskId, followup).finally(() => this.running.delete(taskId));
+    // Pin the worker to the admitted snapshot, including when the store
+    // updates its task object in place while the computer is preparing.
+    void this.run(db, { ...task }, followup).finally(() => this.running.delete(taskId));
   }
 
   async cancel(taskId: string, expectedRound?: number) {
@@ -128,15 +137,10 @@ export class LocalAgentService {
     await this.finish(cancelledTask, "cancelled", "执行已由用户停止");
   }
 
-  private async run(taskId: string, followup?: string) {
-    let task: ExecutionTask | undefined;
+  private async run(db: Database, task: ExecutionTask, followup?: string) {
     try {
-      let db = await this.store.read();
-      task = db.executionTasks.find((item) => item.id === taskId);
-      if (!task) throw new Error("执行任务不存在");
-      if (executionTerminal(task.status)) return;
       requireInstallationId(task.installationId);
-      const conversation = db.conversations.find((item) => item.id === task!.conversationId && item.workspaceId === task!.workspaceId && item.userId === task!.userId);
+      const conversation = db.conversations.find((item) => item.id === task.conversationId && item.workspaceId === task.workspaceId && item.userId === task.userId);
       const model = conversation ? db.models.find((item) => item.id === conversation.modelId && item.enabled && item.kind === "chat") : undefined;
       if (!model) throw new Error("当前对话没有可供 Local Agent 使用的模型");
       const configuredTask = resolveAiTask(db.settings, db.models, "local_agent", model);
@@ -147,9 +151,25 @@ export class LocalAgentService {
       if (!await this.active(task)) return;
       const prepared = await this.presence.prepareLocalExecution(task.deviceId, task.id, task.installationId);
       if (!await this.active(task)) return;
+      // Windows local_prepare historically sends only the folder name. A
+      // matching basename is insufficient: read the full path from that same
+      // installation without opening the picker or changing the saved folder.
+      let folder = prepared.targetName;
+      if (folder && folder !== task.targetName && win32.basename(folder) === folder &&
+          (task.targetName ? win32.basename(task.targetName) === folder
+            : this.presence.readinessMetadata(task.deviceId, task.installationId).platform === 'windows')) {
+        const { workspaceId, userId, deviceId, installationId } = task;
+        const checked = await this.presence.localConfiguration({ workspaceId, userId, deviceId, installationId }, false, {timeoutMs:8000});
+        if (!await this.active(task)) return;
+        if (!checked.targetName || !win32.isAbsolute(checked.targetName) || win32.basename(checked.targetName) !== folder)
+          throw new Error(folderChanged);
+        folder = checked.targetName;
+      }
+      if ((followup || task.targetName) && (!task.targetName?.trim() || folder !== task.targetName))
+        throw new Error(folderChanged);
       if (prepared.output === "files_only") taskTools = taskTools.filter(tool => tool.function.name !== "run_command").map(tool => tool.function.name === "write_file" ? { ...tool, function: { ...tool.function, description: "在授权目录内新建 UTF-8 文本文件，必须使用相对路径。本机询问用户，已有文件绝不覆盖。自动回读验证。不支持 Word、Excel、PDF 或其他二进制格式，不得用文本伪装扩展名。" } } : tool);
       if (this.isCancelled(task)) return;
-      task = { ...task, targetName: prepared.targetName || task.targetName || "ONE 工作文件夹" };
+      task = { ...task, targetName: folder || task.targetName || "ONE 工作文件夹" };
       await this.update(task, "running", `ONE Local Agent 已连接：${task.targetName}`);
 
       const messages: ModelToolMessage[] = [
@@ -173,8 +193,9 @@ export class LocalAgentService {
         if (!await this.active(task)) return;
         const result = await runBilledModel(this.store, {
           workspaceId: task.workspaceId, userId: task.userId, conversationId: task.conversationId,
-          model: configuredTask.model, batchBudget: task.batchBudget, input: { messages, tools: taskTools, taskVersion: configuredTask.version }, activity: "local_agent", requestId: uid("req")
-        }, (snapshot) => callModelWithTools(snapshot, messages, taskTools, `local-${task!.id}-${step}`));
+          model: configuredTask.model, batchBudget: task.batchBudget, input: { messages, tools: taskTools, taskVersion: configuredTask.version }, activity: "local_agent", requestId: uid("req"),
+          localExecution: {taskId:task.id,round:task.reportRound??0}
+        }, (snapshot) => callModelWithTools(snapshot, messages, taskTools, `local-${task.id}-${step}`));
         if (!await this.active(task)) return;
         if (result.finishReason === "length" || result.finishReason === "filtered") throw new Error("模型响应未完整返回，本地任务已停止，请缩小任务范围后再试");
         messages.push({ role: "assistant", content: result.content || null, tool_calls: result.toolCalls.length ? result.toolCalls : undefined });
@@ -227,7 +248,7 @@ export class LocalAgentService {
       }
       throw new Error(`Local Agent 已达到 ${stepLimit} 步上限，请缩小任务后继续`);
     } catch (error) {
-      if (task && !this.isCancelled(task)) await this.finish(task, "failed", error instanceof Error ? error.message : "Local Agent 执行失败");
+      if (!this.isCancelled(task)) await this.finish(task, "failed", error instanceof Error ? error.message : "Local Agent 执行失败");
     }
   }
 
@@ -245,6 +266,7 @@ export class LocalAgentService {
     await this.store.mutate((db) => {
       const target = db.executionTasks.find((item) => item.id === task.id && item.workspaceId === task.workspaceId && item.userId === task.userId);
       if (!target || executionTerminal(target.status) || (target.reportRound ?? 0) !== (task.reportRound ?? 0)) return;
+      if (target.targetName && target.targetName !== task.targetName) throw new Error(folderChanged);
       target.status = status; target.updatedAt = timestamp;
       if (status === "running") target.startedAt ??= timestamp;
       if (task.targetName) target.targetName = task.targetName;

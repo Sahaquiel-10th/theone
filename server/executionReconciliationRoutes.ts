@@ -4,6 +4,7 @@ import type {Store} from './db.js';
 import {asyncRoute, requireRole} from './middleware.js';
 import {ExecutionReconciliationError, reconcileStoppedExecution} from './executionReconciliation.js';
 import {publicExecutionTask, taskEvents} from './executionService.js';
+import {executionUsageByTask} from './executionUsage.js';
 
 export const manualExecutionStopConfirmation = 'manually_checked_original_execution_stopped';
 
@@ -34,7 +35,8 @@ export function installExecutionReconciliationRoutes(app: express.Express, keyAu
         const result = reconcileStoppedExecution(database, scope.userId, {...scope,taskId:task.id,
           attemptId:task.deliveryAttempt.id,round:body.expectedRound as number,
           expectedUpdatedAt:body.expectedUpdatedAt as string,reason:body.reason as string});
-        return {...result,task:publicExecutionTask(task,scope),events:taskEvents(database,task)};
+        const executionUsage=executionUsageByTask(database,scope,[task]).get(task.id);
+        return {...result,task:{...publicExecutionTask(task,scope),executionUsage},events:taskEvents(database,task)};
       });
       return res.json(result);
     } catch (error) {

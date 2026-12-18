@@ -1,8 +1,10 @@
+import {executionAnswerMissing,missingExecutionAnswerMessage} from '../server/executionResultState';
 import {executionNeedsReview} from './executionReview';
 
 export type RecoverableExecution = {
   id: string;
   status: string;
+  targetName?: string;
   lastError?: string;
   finalResponse?: string;
   resultDeliveryPending?: boolean;
@@ -14,7 +16,7 @@ export const executionResumeInstruction = '请先核对本轮目标和已经产�
 
 /** Presentation is not permission: the server rechecks device, owner and round. */
 export function executionCanContinue(task?: RecoverableExecution | null) {
-  return Boolean(task && ['completed','failed','cancelled'].includes(task.status)
+  return Boolean(task?.targetName?.trim() && ['completed','failed','cancelled'].includes(task.status)
     && !task.resultDeliveryPending && !task.requiresExecutionCheck);
 }
 
@@ -39,9 +41,18 @@ export function executionRecovery(task?: RecoverableExecution | null) {
     canContinue: false,
   };
   if (task.status === 'completed' && !executionNeedsReview(task)) return undefined;
+  if(!task.targetName?.trim())return {
+    title:task.status==='cancelled'?'这轮本机操作已停止':'还需要核对本轮操作',
+    message:[readableReason(task.lastError),'没找到原工作文件夹。请先查看本轮操作，核对已有文件后再选择文件夹交办。'].filter(Boolean).join(' '),
+    canContinue:false,
+  };
+  if(task.status==='completed'&&executionAnswerMissing(task.finalResponse))return {
+    title:'电脑已结束操作，成果待核对',message:missingExecutionAnswerMessage,canContinue:true,
+  };
+  const reason=readableReason(task.lastError);
   return {
     title: task.status === 'cancelled' ? '这轮本机操作已停止' : '这轮还有部分没做好',
-    message: `${readableReason(task.lastError) || (task.status === 'cancelled'
+    message: reason&&/请|再继续|先核对/.test(reason)?reason:`${reason || (task.status === 'cancelled'
       ? '本轮已经结束，已产生的文件会保留，不会自动撤销。'
       : '本轮没有完整做成，原要求和已有文件都保留。')} 可以继续这件事，先核对已有结果，再做未完成部分。`,
     canContinue: true,
@@ -50,10 +61,11 @@ export function executionRecovery(task?: RecoverableExecution | null) {
 
 /** A follow-up stays on the selected execution, never on a global/latest task. */
 export function executionContinuationRequest(task: RecoverableExecution, operationId: string, content: string) {
-  if (!executionCanContinue(task) || !content.trim()) return undefined;
+  const expectedRound=task.reportRound??0;
+  if (!executionCanContinue(task) || !content.trim()||!Number.isSafeInteger(expectedRound)||expectedRound<0||expectedRound>=Number.MAX_SAFE_INTEGER) return undefined;
   return {
     path: `/api/executions/${encodeURIComponent(task.id)}/messages`,
-    body: {content: content.trim(), operationId},
+    body: {content: content.trim(), operationId,expectedRound},
   };
 }
 

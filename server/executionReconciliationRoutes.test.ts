@@ -81,3 +81,26 @@ test('role revocation between fresh proof and mutation is rechecked before any s
   assert.equal(f.db.executionTasks[0].transportInterruption?.reason,'cancellation_pending');
   assert.equal(f.db.auditLogs.length,0);
 });
+
+test('reconciling the original execution keeps only its own settled and review totals',async t=>{
+  const f=await setup(t);
+  const usage:Database['modelUsageRecords'][number]={
+    id:'usage',workspaceId:scope.workspaceId,userId:scope.userId,conversationId:'old-conversation',
+    modelId:'private-model-name',status:'success',inputTokens:1,outputTokens:2,totalTokens:3,
+    source:'provider',activity:'codex_execution',chargedMicros:28,costMicros:19,createdAt:updatedAt,
+    localExecution:{taskId:'old-task',round:0}
+  };
+  f.db.modelUsageRecords=[
+    usage,
+    {...usage,id:'hold',status:'needs_review',chargedMicros:0,reservedMicros:12},
+    {...usage,id:'another-member',userId:'ub'},
+    {...usage,id:'another-space',workspaceId:'wb'},
+    {...usage,id:'another-task',localExecution:{taskId:'another-task',round:0}}
+  ];
+  const response=await f.post();
+  assert.equal(response.status,200);
+  const result=await response.json();
+  assert.deepEqual(result.task.executionUsage,{preparationCalls:0,executionCalls:2,pending:0,reviewing:1,released:0,
+    unknown:0,gatewayThisRound:true,settledMicros:28,reservedMicros:12});
+  assert.doesNotMatch(JSON.stringify(result),/localExecution|costMicros|private-model-name|another-task/);
+});

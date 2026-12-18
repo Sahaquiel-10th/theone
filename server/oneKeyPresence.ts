@@ -6,7 +6,7 @@ import type { Store } from "./db.js";
 import { uid } from "./security.js";
 import type { CodexGatewayConfiguration } from "./codexGateway.js";
 import type { ExecutionTask } from "./types.js";
-import { appendExecutionEvent, executionDeliveryPending, executionTerminal, requestExecutionCancellation, saveExecutionReceipt } from "./executionService.js";
+import { appendExecutionEvent, assertExecutionDispatchRound, executionDeliveryPending, executionTerminal, requestExecutionCancellation, saveExecutionReceipt } from "./executionService.js";
 import { validInstallationId } from "./oneKeyInstallation.js";
 import { compareRuntimeVersions, validRuntimeVersion, type RuntimeArchitecture, type RuntimeIdentity, type RuntimePlatform, type SignedRuntimeUpdate } from "./runtimeUpdate.js";
 import { recoverRuntimeUpdate, disconnectedRuntimeUpdate, confirmedRuntimeUpdate, runtimeRecoveryReceipt, type UpdateOwner } from './runtimeUpdateRecovery.js';
@@ -107,12 +107,14 @@ export class OneKeyPresence {
   private codexGateway?: (task: ExecutionTask) => Promise<CodexGatewayConfiguration>;
   configureCodexGateway(prepare: (task: ExecutionTask) => Promise<CodexGatewayConfiguration>) { this.codexGateway = prepare; }
 
-  private async gatewayConfiguration(taskId: string, deviceId: string, installationId?: string) {
+  private async gatewayConfiguration(taskId: string, deviceId: string, installationId: string | undefined, round: number) {
     if (!this.codexGateway) return undefined;
     const socket = await this.executionSocket(deviceId, taskId, installationId);
     if (!this.states.get(socket)?.capabilities.has("codex_gateway_v1")) throw new Error("请升级 ONE 启动器后使用统一执行接口；不会切换到个人 Codex 账号");
     const task = (await this.store.read()).executionTasks.find(t => t.id === taskId && t.deviceId === deviceId && t.installationId === installationId);
     if (!task) throw new Error("执行任务不存在");
+    assertExecutionDispatchRound(task, round);
+    if (executionTerminal(task.status)) throw new OneKeyPresenceError('执行已停止或结束，不再启动本机操作');
     return this.codexGateway(task);
   }
 
@@ -418,24 +420,27 @@ export class OneKeyPresence {
     return this.localRequest(deviceId, taskId, requestId, { type: "tool_request", taskId, requestId, tool, arguments: args }, 190_000, installationId);
   }
 
-  async startExecution(deviceId: string, taskId: string, instruction: string, installationId?: string) {
+  async startExecution(deviceId: string, taskId: string, instruction: string, installationId?: string, expectedRound?: number) {
     const db = await this.store.read();
     const task=db.executionTasks.find(t=>t.id===taskId&&t.deviceId===deviceId&&t.installationId===installationId);
-    const round = task?.reportRound ?? 0;
+    const round = expectedRound ?? task?.reportRound ?? 0;
+    if (task) assertExecutionDispatchRound(task, round);
     const taskBinding=task?.targetName?executionTaskBinding(task):undefined;
     if(taskBinding){const socket=await this.executionSocket(deviceId,taskId,installationId);if(!this.states.get(socket)?.capabilities.has('task_directory_binding_v1'))throw new OneKeyPresenceError('请升级 ONE 启动器后沿用原任务目录。','ONE_KEY_UPGRADE_REQUIRED');}
-    const gateway = await this.gatewayConfiguration(taskId, deviceId, installationId);
+    const gateway = await this.gatewayConfiguration(taskId, deviceId, installationId, round);
     await this.sendToDevice(deviceId, taskId, installationId, { type: "execution_start", taskId, instruction, round, gateway,taskBinding });
   }
 
-  async continueExecution(deviceId: string, taskId: string, instruction: string, installationId?: string) {
+  async continueExecution(deviceId: string, taskId: string, instruction: string, installationId?: string, expectedRound?: number) {
     const db = await this.store.read();
     const task=db.executionTasks.find(t=>t.id===taskId&&t.deviceId===deviceId&&t.installationId===installationId);
     const socket=await this.executionSocket(deviceId,taskId,installationId);
     if(!this.states.get(socket)?.capabilities.has('task_directory_binding_v1'))throw new OneKeyPresenceError('请升级 ONE 启动器后继续原任务；不会改用当前目录或新会话。','ONE_KEY_UPGRADE_REQUIRED');
     if(!task)throw new OneKeyPresenceError('执行任务不存在');
-    const round=task.reportRound??0,taskBinding=executionTaskBinding(task,true);
-    const gateway = await this.gatewayConfiguration(taskId, deviceId, installationId);
+    const round = expectedRound ?? task.reportRound ?? 0;
+    assertExecutionDispatchRound(task, round);
+    const taskBinding=executionTaskBinding(task,true);
+    const gateway = await this.gatewayConfiguration(taskId, deviceId, installationId, round);
     await this.sendToDevice(deviceId, taskId, installationId, { type: "execution_continue", taskId, instruction, round, gateway,taskBinding });
   }
 
@@ -781,6 +786,9 @@ export class OneKeyPresence {
     if(payload.type==='execution_start'||payload.type==='execution_continue'){
       const db=await this.store.read();const task=db.executionTasks.find(t=>t.id===taskId&&t.deviceId===deviceId&&t.installationId===installationId);
       if(!task||executionTerminal(task.status))throw new OneKeyPresenceError('执行已停止或结束，不再启动本机操作');
+      // Legacy launchers do not enter the durable receipt transaction below.
+      // They need the same final round check after asynchronous gateway setup.
+      assertExecutionDispatchRound(task, payload.round);
       if (this.states.get(socket)?.capabilities.has(terminalReceiptCapability)) {
         await this.store.mutate(database => {
           if (this.sockets.get(deviceId) !== socket || !this.states.get(socket)?.authenticated) throw new OneKeyPresenceError('本机执行连接已变更');

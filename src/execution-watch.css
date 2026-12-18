@@ -1,0 +1,20 @@
+.execution-read-notice{
+ display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;
+ margin:8px 0;padding:8px 12px;line-height:1.6;font-size:14px;
+ color:inherit;background:color-mix(in srgb,currentColor 6%,transparent);
+ border-radius:12px;overflow-wrap:anywhere;
+}
+.execution-read-notice span{flex:1 1 165px}
+.execution-read-notice button{font:inherit;font-weight:600;color:inherit;cursor:pointer;background:none;border:0;text-decoration:underline;text-underline-offset:3px;min-height:36px}
+.execution-read-notice button:disabled{opacity:.65;cursor:wait}
+.execution-usage{font-variant-numeric:tabular-nums}
+.execution-usage p{margin:6px 0;overflow-wrap:anywhere}
+.execution-disclosure .execution-usage summary{cursor:pointer;line-height:1.6;white-space:normal;overflow-wrap:anywhere}
+@media (max-width:540px){.execution-read-notice button{min-height:44px}}
+
+.execution-draft-preparation{display:grid;gap:6px;padding:10px 12px;font-size:14px;line-height:1.6;min-width:0;color:inherit}
+.execution-draft-preparation .cancel-preparation{width:max-content;background:transparent;border:0;padding:4px 2px;color:inherit;cursor:pointer;font:inherit;text-decoration:underline;text-underline-offset:3px}
+.execution-draft-preparation .local-preparation-actions>button{min-height:40px}
+
+.things-browser:has(.task-recovery .local-action-reply) .execution-disclosure .execution-action-reply{display:none}
+.task-recovery p.local-action-reply{font-weight:600}

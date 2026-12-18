@@ -1,3 +1,10 @@
+/** A clean process exit or the launcher's legacy placeholder is not an answer. */
+export function executionAnswerMissing(answer?: string) {
+  return !answer?.trim() || /^Codex 本轮已结束/.test(answer.trim());
+}
+
+export const missingExecutionAnswerMessage = '电脑没有返回可确认的结果。请先核对工作文件夹和本轮操作记录，ONE 不会自动重跑。';
+
 /** Conservative presentation guard; never changes a terminal receipt or grants authority. */
 export function executionExplicitlyUnfinished(answer: string | undefined) {
   const text=answer||'';

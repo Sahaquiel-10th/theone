@@ -2,6 +2,7 @@ import { ChatOperationError, type ChatOperation } from './chatOperations.js';
 import type { WorkRun } from './coordinatorTypes.js';
 import { notionDeliveryConfirmed } from './notionCompletion.js';
 import { selectedNotionVerification } from './notionVerificationSelection.js';
+import { executionDeliveryPending } from './executionService.js';
 import type { Conversation, Database, ExecutionTask } from './types.js';
 
 export const notionVerificationActive = (job: WorkRun | undefined) =>
@@ -24,6 +25,8 @@ export function taskActivity(jobs: ChatOperation[], local: ExecutionTask[]) {
   };
 }
 
+export const localArchivePendingMessage = '电脑还没确认这轮操作结束，暂时不能归档。打开原任务核对本机状态。';
+
 /** Run inside the same store mutation as the archive write. Restoring a task
  * must remain possible even for an old archive with unfinished work. */
 export function setConversationArchive(db: Database, target: Conversation, archived: boolean) {
@@ -31,7 +34,11 @@ export function setConversationArchive(db: Database, target: Conversation, archi
     const matches = (item: { workspaceId: string; userId: string; conversationId?: string }) =>
       item.workspaceId === target.workspaceId && item.userId === target.userId && item.conversationId === target.id;
     const operations = (db.chatOperations ?? []).filter(matches);
-    const activity = taskActivity(operations.filter(o => o.workRun), (db.executionTasks ?? []).filter(matches));
+    const local = (db.executionTasks ?? []).filter(matches);
+    if (local.some(executionDeliveryPending)) {
+      throw new ChatOperationError('CHAT_CONVERSATION_BUSY', localArchivePendingMessage, 409);
+    }
+    const activity = taskActivity(operations.filter(o => o.workRun), local);
     if (activity.running || activity.queued || activity.reconciling || activity.localPrepared ||
         operations.some(o => o.status === 'pending')) {
       throw new ChatOperationError('CHAT_CONVERSATION_BUSY', '任务还没结束，未归档。点任务标题查看进度，结束后再归档。', 409);

@@ -8,6 +8,7 @@ import { acknowledgeTaskResults, acknowledgeAllTaskResults, appendTaskResultRepo
 import { saveExecutionReceipt } from './executionService.js';
 import {latestTaskResults,pendingConversationTaskResults} from './taskResultInbox.js';
 import {createWorkflowRun} from './taskWorkflow.js';
+import {coordinatorTopicContext} from './coordinatorTopic.js';
 
 test('main-conversation reports keep an exact write acknowledgement without promoting body verification',async()=>{
  const db=fixture(),{task,operation}=cloud(db,'acknowledged-write',a,{state:'failed',outcome:'partial',text:'合成正文'});
@@ -144,6 +145,104 @@ test('a confirmed terminal stop can be reported as stopped but process holds can
   assert.equal(receipt.outcome,hold?'interrupted':'cancelled');
   assert.equal(/已经停下了/.test(receipt.brief??''),!hold);
  }
+});
+
+test('automatic brief after a topic change uses the returned answer, not the receipt scaffold or tool logs',async()=>{
+ const db=fixture(),main=db.conversations.find(c=>c.id==='main-a')!;
+ main.topicId='new-topic';
+ const task=local(db,'present'),conversation=db.conversations.find(c=>c.id===task.conversationId)!;
+ conversation.topicId='old-topic';conversation.title='园区合作提案';
+ task.finalResponse='已生成 园区提案.html，旧稿保留。';
+ db.executionEvents=[{...a,id:'tool',taskId:task.id,kind:'status',text:'工具返回：不应带到主对话的记录',createdAt:timestamp}];
+ saveExecutionReceipt(db,task);
+ const coordinator=service(db);
+ const state=await coordinator.state(a);
+ assert.equal(main.messages.length,1);
+ const message=main.messages[0];
+ assert.equal(message.topicId,'old-topic');
+ assert.match(message.content,/园区合作提案：已返回结果，待你查看。已生成 园区提案.html，旧稿保留。/);
+ assert.doesNotMatch(message.content,/工具|执行器|不应带到主对话|工作位置|回执|已完成/);
+ assert.deepEqual(state.links,[{taskId:task.conversationId,messageId:message.id}]);
+ assert.equal(coordinatorTopicContext(db,a).messages.length,0);
+ assert.equal((await coordinator.state(a)).conversation!.messages.length,1);
+ assert.equal((await coordinator.state(b)).conversation!.messages.length,0);
+});
+
+test('automatic local briefs never search beyond the answer excerpt saved in the original task',()=>{
+ const db=fixture(),task=local(db,'long-return');
+ const answer='## '+'文'.repeat(1900)+'\n不应摘入主对话的正文。';
+ task.finalResponse=answer;
+ saveExecutionReceipt(db,task);
+ const {results}=appendTaskResultReport(db,a);
+ assert.doesNotMatch(results[0].brief!,/不应摘入/);
+ assert.doesNotMatch(db.conversations.find(c=>c.id==='main-a')!.messages[0].content,/不应摘入/);
+ assert.equal(task.finalResponse,answer);
+});
+
+for(const status of ['cancelled','failed','completed'] as const)test(`local ${status} keeps the original task until the computer confirms it ended, then allows archiving`,async()=>{
+ const db=fixture(),task=local(db,`archive-${status}`),conversation=db.conversations.find(c=>c.id===task.conversationId)!;
+ conversation.executorProfileId='general';
+ task.status=status;task.finalResponse='';
+ task.deliveryAttempt={id:'local-attempt',round:0,issuedAt:timestamp};
+ const coordinator=service(db),archive=()=>coordinator.removeTask(a,task.conversationId,async()=>{});
+ if(status!=='completed'){
+  task.transportInterruption={attemptId:'local-attempt',round:0,reason:status==='cancelled'?'cancellation_pending':'socket_close',at:timestamp};
+  await assert.rejects(archive,/核对/);
+  assert.equal(conversation.archived,false);
+  const state=await coordinator.state(a),follow=state.followUps[0];
+  assert.equal(follow.state,'interrupted');
+  assert.equal(follow.recovery?.kind,'review_local');
+  assert.match(follow.recovery!.message,/确认|核对/);
+  assert.deepEqual(state.links,[{taskId:task.conversationId,messageId:follow.reportMessageId}]);
+  assert.equal((await coordinator.task(a,follow.taskId)).recovery.message,follow.recovery!.message);
+  assert.deepEqual((await coordinator.state(b)).followUps,[]);
+ }
+ task.terminalReceipt={id:'settled',hash:'a'.repeat(64),attemptId:'local-attempt',round:0,receivedAt:timestamp,outcome:status,disposition:'accepted'};
+ task.executionSafetyHold='command_unconfirmed';
+ await assert.rejects(archive,/核对/);
+ assert.equal(conversation.archived,false);
+ task.executionSafetyHold=undefined;
+ db.executionTasks.push({...task,id:'foreign-user',userId:b.userId,status:'running'},
+  {...task,id:'foreign-workspace',workspaceId:b.workspaceId,executionSafetyHold:'command_unconfirmed'});
+ await archive();
+ assert.equal(conversation.archived,true);
+});
+
+test('a finished process without an answer leaves a reachable local follow-up rather than claiming the goal was met',async()=>{
+ for(const answer of ['', '  ', 'Codex 本轮已结束，请查看执行结果']){
+  const db=fixture(),task=local(db,'no-answer'),conversation=db.conversations.find(c=>c.id===task.conversationId)!;
+  conversation.executorProfileId='general';task.finalResponse=answer;
+  saveExecutionReceipt(db,task);
+  const coordinator=service(db);
+  const state=await coordinator.state(a),follow=state.followUps[0];
+  assert.equal(follow.state,'needs_input');
+  assert.equal(follow.recovery?.kind,'review_local');
+  assert.match(follow.recovery!.message,/没有返回.*核对/);
+  assert.equal((await coordinator.task(a,follow.taskId)).recovery.message,follow.recovery?.message);
+  assert.match(state.conversation!.messages[0].content,/没有返回.*核对.*不会自动/);
+  assert.doesNotMatch(state.conversation!.messages[0].content,/已返回结果|已完成|Codex 本轮已结束/);
+  assert.deepEqual(state.links,[{taskId:task.conversationId,messageId:follow.reportMessageId}]);
+  await coordinator.acknowledge(a,[follow.id]);
+  assert.equal((await coordinator.state(a)).followUps[0].read,true);
+  await assert.rejects(coordinator.task(b,follow.taskId),/不存在/);
+ }
+});
+
+test('local failure explains what was returned, keeps owned details reachable and does not imply an automatic second run',async()=>{
+ const db=fixture(),task=local(db,'failed-save'),conversation=db.conversations.find(c=>c.id===task.conversationId)!;
+ conversation.executorProfileId='general';conversation.title='园区合作提案';
+ task.status='failed';task.finalResponse='三档报价已核对。';task.lastError='网页写入失败。';
+ saveExecutionReceipt(db,task);
+ const coordinator=service(db),state=await coordinator.state(a);
+ const reply=state.conversation!.messages[0];
+ assert.match(reply.content,/未完成.*网页写入失败.*三档报价已核对/);
+ assert.match(reply.content,/核对.*不会自动/);
+ assert.doesNotMatch(reply.content,/执行未完成或结果尚未确认|执行器|工作位置/);
+ assert.equal(state.followUps[0].recovery?.kind,'review_local');
+ assert.equal(state.followUps[0].reportMessageId,reply.id);
+ assert.match((await coordinator.task(a,task.conversationId)).recovery.message,/核对/);
+ assert.throws(()=>acknowledgeTaskResults(db,b,[task.id]),/不存在/);
+ assert.equal((await coordinator.state(a)).conversation!.messages.length,1);
 });
 
 test('a completed result uses its brief once instead of echoing the longer saved-body acknowledgement',()=>{

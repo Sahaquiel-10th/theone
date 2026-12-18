@@ -1,11 +1,23 @@
-/** Keep navigation/history responses from rolling a live task back in time. */
-export function mergeTaskSnapshots<T extends { id: string; updatedAt: string }>(current: T[], incoming: T[]): T[] {
-  const merged = new Map(current.map(task => [task.id, task]));
-  for (const task of incoming) {
-    const previous = merged.get(task.id);
-    if (!previous || task.updatedAt >= previous.updatedAt) merged.set(task.id, task);
+/** The same execution ID can be reused on a later, explicitly approved round.
+ * A delayed progress event may have a fresh timestamp but an older round. */
+type Snapshot = {id:string;updatedAt:string;status?:string;reportRound?:number;resultDeliveryPending?:boolean;requiresExecutionCheck?:boolean;activity?:unknown};
+export function mergeTaskSnapshots<T extends Snapshot>(current:T[],incoming:T[]):T[]{
+  const merged=new Map(current.map(task=>[task.id,task]));
+  for(const task of incoming){
+    const previous=merged.get(task.id);
+    if(!previous){merged.set(task.id,task);continue;}
+    const diff=(task.reportRound??0)-(previous.reportRound??0);
+    if(diff<0)continue;
+    if(diff>0){merged.set(task.id,task);continue;}
+    if(task.updatedAt<previous.updatedAt)continue;
+    const ended=previous.status&&['completed','failed','cancelled'].includes(previous.status);
+    if(ended&&task.status&&['queued','selecting_target','running'].includes(task.status))continue;
+    if(ended&&task.updatedAt===previous.updatedAt&&!previous.resultDeliveryPending&&!previous.requiresExecutionCheck
+      &&(task.resultDeliveryPending||task.requiresExecutionCheck))continue;
+    // List responses omit the event log. Retain it only for this round.
+    merged.set(task.id,previous.activity&&!task.activity?{...task,activity:previous.activity}:task);
   }
-  return [...merged.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return [...merged.values()].sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
 }
 
 export type StudioDraft<T> = { content: string; attachments: T[] };

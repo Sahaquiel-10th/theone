@@ -20,6 +20,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import multer from "multer";
 import { store } from "./db.js";
+import {executionUsageByTask,type ExecutionUsageSummary} from './executionUsage.js';
 import { getNoteOAuthClientId } from "./knowledge/getnoteOAuth.js";
 import { hasImageGenerationIntent } from "./imageIntent.js";
 import { decodeGeneratedImageDataUrl } from "./generatedImage.js";
@@ -89,7 +90,7 @@ import { installImaRoutes } from "./imaRoutes.js";
 import { installFeishuRoutes } from "./feishuRoutes.js";
 import { connectorRoutes } from "./connectorRoutes.js";
 import { AuthorizationSessionError, AuthorizationSessions, getNoteAuthorizationView, getNoteExpiredMessage } from "./connectors/authorizationSessions.js";
-import { appendExecutionEvent, buildExecutionCompilerMessages, executionHandoffs, saveExecutionInput, messagesThrough, publicExecutionTask, taskEvents, executionTrace, executionReceipts, saveExecutionReceipt, executionTerminal, assertLocalExecutionAvailable, ExecutionRoundChangedError } from "./executionService.js";
+import { appendExecutionEvent, buildExecutionCompilerMessages, executionHandoffs, saveExecutionInput, messagesThrough, publicExecutionTask, taskEvents, executionTrace, executionReceipts, saveExecutionReceipt, executionTerminal, assertLocalExecutionAvailable, assertContinuationRound, ExecutionRoundChangedError } from "./executionService.js";
 import { buildDirectExecutionInstruction } from "./directExecutionInstruction.js";
 import {installExecutionReconciliationRoutes} from './executionReconciliationRoutes.js';
 import { adminUsageSummaries, adminUserUsageDetail } from "./adminUsage.js";
@@ -971,9 +972,12 @@ app.get("/api/knowledge/connections/yinxiang/oauth/callback", asyncRoute(async (
 }));
 app.delete("/api/knowledge/connections/yinxiang", ...keyAuth, requireWorkspaceOwner, asyncRoute(async (req, res) => { await yinxiangService.disconnect(req.workspaceId!, req.user!.id); res.json({ ok: true }); }));
 
-function publicExecutionForRequest(req: express.Request, task: ExecutionTask) {
-  return publicExecutionTask(task, {workspaceId:req.workspaceId!,userId:req.user!.id,
-    deviceId:req.oneKeyDeviceId!,installationId:req.oneKeyInstallationId});
+function executionUsageForRequest(req: express.Request, db: Database, tasks: ExecutionTask[]) {
+  return executionUsageByTask(db,{workspaceId:req.workspaceId!,userId:req.user!.id},tasks);
+}
+function publicExecutionForRequest(req: express.Request, task: ExecutionTask, usage: Map<string,ExecutionUsageSummary>) {
+  return {...publicExecutionTask(task, {workspaceId:req.workspaceId!,userId:req.user!.id,
+    deviceId:req.oneKeyDeviceId!,installationId:req.oneKeyInstallationId}),executionUsage:usage.get(task.id)};
 }
 app.get("/api/executions", ...keyAuth, asyncRoute(async (req, res) => {
   const conversationId = typeof req.query.conversationId === "string" ? req.query.conversationId : "";
@@ -981,14 +985,15 @@ app.get("/api/executions", ...keyAuth, asyncRoute(async (req, res) => {
   const tasks = db.executionTasks
     .filter((item) => item.workspaceId === req.workspaceId && item.userId === req.user!.id && (!conversationId || item.conversationId === conversationId))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  res.json({ tasks: tasks.map(task=>publicExecutionForRequest(req, task)) });
+  const usage=executionUsageForRequest(req,db,tasks);
+  res.json({ tasks: tasks.map(task=>publicExecutionForRequest(req, task,usage)) });
 }));
 
 app.get("/api/executions/:id", ...keyAuth, asyncRoute(async (req, res) => {
   const db = await store.read();
   const task = db.executionTasks.find((item) => item.id === req.params.id && item.workspaceId === req.workspaceId && item.userId === req.user!.id);
   if (!task) return res.status(404).json({ error: "执行任务不存在", code: "EXECUTION_NOT_FOUND" });
-  res.json({ task: publicExecutionForRequest(req, task), events: taskEvents(db, task) });
+  res.json({ task: publicExecutionForRequest(req, task,executionUsageForRequest(req,db,[task])), events: taskEvents(db, task) });
 }));
 
 app.get("/api/executions/:id/trace", ...keyAuth, asyncRoute(async (req, res) => {
@@ -1005,6 +1010,8 @@ app.get("/api/executions/:id/stream", ...keyAuth, asyncRoute(async (req, res) =>
   res.setHeader("Connection", "keep-alive");
   res.flushHeaders();
   let lastPayload = "";
+  let usage:Map<string,ExecutionUsageSummary> | undefined;
+  let usageUntil=0, usageRound:number | undefined;
   let closed = false;
   let pushing = false;
   const push = async () => {
@@ -1018,7 +1025,14 @@ app.get("/api/executions/:id/stream", ...keyAuth, asyncRoute(async (req, res) =>
       || !oneKeyPresence.isConnected(req.oneKeyDeviceId!, req.oneKeyInstallationId)) { res.end(); return; }
     const task = database.executionTasks.find((item) => item.id === req.params.id && item.workspaceId === req.workspaceId && item.userId === req.user!.id);
     if (!task) { res.write("event: error\ndata: {\"error\":\"执行任务不存在\"}\n\n"); res.end(); return; }
-    const payload = JSON.stringify({ task: publicExecutionForRequest(req, task), events: taskEvents(database, task) });
+    // Status frames arrive twice a second. Refresh the private summary on
+    // first load, round changes, terminal updates and every five seconds.
+    if(!usage||usageRound!==task.reportRound||Date.now()>=usageUntil||executionTerminal(task.status)){
+      usage=executionUsageForRequest(req,database,[task]);
+      usageRound=task.reportRound;
+      usageUntil=Date.now()+5_000;
+    }
+    const payload = JSON.stringify({ task: publicExecutionForRequest(req, task,usage), events: taskEvents(database, task) });
     if (payload !== lastPayload) {
       // A long-lived stream is not a permanent read permit. Verify only when there
       // is new content to send, never sign periodic empty heartbeats.
@@ -1073,7 +1087,7 @@ async function startLocalExecutionAttempt(req: express.Request, res: express.Res
   const replay=operationId&&db.executionTasks.find(t=>t.dispatchOperationId===operationId&&t.workspaceId===req.workspaceId&&t.userId===req.user!.id);
   if(replay){
     if(replay.deviceId!==req.oneKeyDeviceId||replay.installationId!==req.oneKeyInstallationId||replay.conversationId!==conversationId||replay.sourceMessageId!==sourceMessageId)throw new CoordinatorLocalError('local_binding_changed',409);
-    return{task:publicExecutionForRequest(req,replay),events:taskEvents(db,replay)};
+    return{task:publicExecutionForRequest(req,replay,executionUsageForRequest(req,db,[replay])),events:taskEvents(db,replay)};
   }
   const initialReadiness=await localDeviceReadiness.inspect(admissionScope,{fresh:true});
   assertLocalAdmission(db,admissionScope,initialReadiness);
@@ -1098,7 +1112,7 @@ async function startLocalExecutionAttempt(req: express.Request, res: express.Res
     const latest = await store.read();
     const saved = latest.executionTasks.find(t => t.dispatchOperationId === requestOperationId && t.workspaceId === req.workspaceId && t.userId === req.user!.id);
     if (!saved) throw new Error("执行回执尚未确认，请勿重复执行");
-    return { task: publicExecutionForRequest(req, saved), events: taskEvents(latest, saved) };
+    return { task: publicExecutionForRequest(req, saved,executionUsageForRequest(req,latest,[saved])), events: taskEvents(latest, saved) };
   }
   try {
   const scope = { workspaceId: req.workspaceId!, userId: req.user!.id, deviceId: req.oneKeyDeviceId, installationId: req.oneKeyInstallationId };
@@ -1113,7 +1127,11 @@ async function startLocalExecutionAttempt(req: express.Request, res: express.Res
   if(material)compilerMessages.push(material);
   if(prepared)compilerMessages.unshift({role:'system',content:`本次仅执行这件任务已经保存的交接：${prepared.instruction}。原话中的其他任务只作背景，不得重复执行。前置任务成果：${JSON.stringify((prepared.dependsOnOperationIds??[]).map(id=>{const o=resolveWorkDependency(db,{workspaceId:req.workspaceId!,userId:req.user!.id},id);const c=db.conversations.find(c=>c.id===o?.conversationId&&c.workspaceId===req.workspaceId&&c.userId===req.user!.id);return {taskId:c?.id,title:c?.title,content:c?.messages.find(m=>m.id===o?.workRun?.resultMessageId)?.content.slice(0,6000)};}))}`,createdAt:now()});
   await confirmKeyBeforeModel(req);
+  // Bind the compiler to this exact execution, even when several tasks
+  // share one request. A failed preparation never creates a public task.
+  const executionId=uid("ext");
   const compiled = await runBilledModel(store, {
+    localExecution: {taskId:executionId,round:0},
     workspaceId: req.workspaceId!, userId: req.user!.id, conversationId: conversation.id,
     model: compilerTask.model, input: { safetyRules: compilerRules, messages: compilerMessages, taskVersion: compilerTask.version },
     activity: "execution_compile", requestId: res.locals.requestId, batchBudget
@@ -1129,7 +1147,7 @@ async function startLocalExecutionAttempt(req: express.Request, res: express.Res
   }) : compiled.content.trim();
   const useLocalAgent = executionProvider === "local_agent";
   const task: ExecutionTask = {
-    id: uid("ext"), workspaceId: req.workspaceId!, userId: req.user!.id, conversationId: conversation.id,
+    id: executionId, workspaceId: req.workspaceId!, userId: req.user!.id, conversationId: conversation.id,
     sourceMessageId, dispatchOperationId: requestOperationId, provider: executionProvider, status: "queued", instruction, deviceId: req.oneKeyDeviceId, installationId: req.oneKeyInstallationId,
     createdAt: timestamp, updatedAt: timestamp, batchBudget,targetName:initialReadiness.folder.state==='ready'?initialReadiness.folder.targetName:undefined
   };
@@ -1156,14 +1174,20 @@ async function startLocalExecutionAttempt(req: express.Request, res: express.Res
   });
   try {
     executionPreparationStops.assertActive(preparationScope);
-    await connectorService.dispatch(scope, task.id, "start");
+    await connectorService.dispatch(scope, task.id, "start", undefined, 0);
   }
   catch (error) {
     const failure = error instanceof Error ? error.message : "无法连接本机执行";
-    await store.mutate((mutable) => { const target = mutable.executionTasks.find((item) => item.id === task.id && item.workspaceId === task.workspaceId && item.userId === task.userId); if (target && !executionTerminal(target.status)) { target.status = "failed"; target.lastError = failure; target.updatedAt = now(); target.completedAt = target.updatedAt; appendExecutionEvent(mutable, { id: uid("exe"), workspaceId: target.workspaceId, userId: target.userId, taskId: target.id, kind: "error", text: failure, createdAt: target.updatedAt }); saveExecutionReceipt(mutable, target); } });
+    await store.mutate((mutable) => {
+      const target = mutable.executionTasks.find((item) => item.id === task.id && item.workspaceId === task.workspaceId && item.userId === task.userId);
+      if (!target || executionTerminal(target.status) || (target.reportRound ?? 0) !== 0) return;
+      target.status = "failed"; target.lastError = failure; target.updatedAt = now(); target.completedAt = target.updatedAt;
+      appendExecutionEvent(mutable, { id: uid("exe"), workspaceId: target.workspaceId, userId: target.userId, taskId: target.id, kind: "error", text: failure, createdAt: target.updatedAt });
+      saveExecutionReceipt(mutable, target);
+    });
   }
   const latest = await store.read(); const saved = latest.executionTasks.find((item) => item.id === task.id)!;
-  return { task: publicExecutionForRequest(req, saved), events: taskEvents(latest, saved) };
+  return { task: publicExecutionForRequest(req, saved,executionUsageForRequest(req,latest,[saved])), events: taskEvents(latest, saved) };
   } catch (error) {
     await store.mutate(d => failChatOperationInMutation(d, { workspaceId: req.workspaceId!, userId: req.user!.id, operationId: requestOperationId }));
     throw error;
@@ -1207,6 +1231,9 @@ app.post("/api/executions/:id/messages", ...keyAuth, asyncRoute(async (req, res)
   const deviceScope=localDeviceReadinessScope(req);
   const current=await store.read(),original=current.executionTasks.find(t=>t.id===req.params.id&&t.workspaceId===req.workspaceId&&t.userId===req.user!.id&&t.deviceId===req.oneKeyDeviceId&&t.installationId===req.oneKeyInstallationId);
   if(!original)throw new CoordinatorLocalError('local_binding_changed',409);
+  // A legacy client without a round can only address the initial result.
+  const expectedRound=req.body.expectedRound===undefined?0:req.body.expectedRound;
+  assertContinuationRound(original,expectedRound,original.targetName);
   const readiness=await localDeviceReadiness.inspect(deviceScope,{fresh:true});
   if(!readiness.ready)throw new CoordinatorLocalError(readiness.reason==='busy'?'local_busy':!readiness.connected?'local_device_offline':'local_readiness_unknown');
   if(!original.targetName||readiness.folder.targetName!==original.targetName)throw new CoordinatorLocalError('local_binding_changed',409);
@@ -1214,6 +1241,7 @@ app.post("/api/executions/:id/messages", ...keyAuth, asyncRoute(async (req, res)
     executionPreparationStops.assertActive(preparationScope);
     const target = database.executionTasks.find((item) => item.id === req.params.id && item.workspaceId === req.workspaceId && item.userId === req.user!.id && item.deviceId === req.oneKeyDeviceId && Boolean(item.installationId) && item.installationId === req.oneKeyInstallationId);
     if (!target) throw new Error("执行任务不存在");
+    assertContinuationRound(target,expectedRound,readiness.folder.targetName);
     assertLocalExecutionAvailable(database, { workspaceId: target.workspaceId, userId: target.userId, deviceId: target.deviceId, installationId: target.installationId });
     if (target.status === "queued" || target.status === "selecting_target" || target.status === "running") throw new Error("本机任务正在执行，请等待当前步骤完成");
     const timestamp = now(); target.status = "queued"; target.updatedAt = timestamp; target.startedAt = undefined; target.completedAt = undefined; target.lastError = undefined;
@@ -1226,12 +1254,13 @@ app.post("/api/executions/:id/messages", ...keyAuth, asyncRoute(async (req, res)
     return target;
   });
   try {
-    await connectorService.dispatch({ workspaceId: req.workspaceId!, userId: req.user!.id, deviceId: req.oneKeyDeviceId, installationId: req.oneKeyInstallationId }, task.id, "continue", content);
+    await connectorService.dispatch({ workspaceId: req.workspaceId!, userId: req.user!.id, deviceId: req.oneKeyDeviceId, installationId: req.oneKeyInstallationId }, task.id, "continue", content, expectedRound + 1);
   } catch (error) {
     // A disabled/disconnected adapter must not leave a continuation queued forever.
     await store.mutate((database) => {
       const target = database.executionTasks.find(item => item.id === task.id && item.workspaceId === req.workspaceId && item.userId === req.user!.id && item.deviceId === req.oneKeyDeviceId);
-      if (!target || target.status !== "queued") return;
+      if (!target || target.status !== "queued" || target.preparationOperationId!==preparationScope.operationId ||
+        target.reportRound!==expectedRound+1 || target.installationId!==req.oneKeyInstallationId) return;
       const timestamp = now();
       target.status = "failed"; target.lastError = "无法继续执行，请检查原设备连接后重试"; target.updatedAt = timestamp; target.completedAt = timestamp;
       appendExecutionEvent(database, { id: uid("exe"), workspaceId: target.workspaceId, userId: target.userId, taskId: target.id, kind: "error", text: target.lastError, createdAt: timestamp });
@@ -1239,7 +1268,7 @@ app.post("/api/executions/:id/messages", ...keyAuth, asyncRoute(async (req, res)
     });
     throw error;
   }
-  res.status(202).json({ task: publicExecutionForRequest(req, task) });
+  res.status(202).json({ task: publicExecutionForRequest(req, task,executionUsageForRequest(req,current,[task])) });
 }));
 
 app.post("/api/executions/:id/cancel", auth(jwtSecret, undefined, { executionStopOnly: true }), requireOneKeySession, asyncRoute(async (req, res) => {
@@ -1454,6 +1483,10 @@ if (runtimeUpdateDirectory) {
 }
 
 app.use((err: Error, req: Request, res: Response, _next: unknown) => {
+  if(err instanceof ExecutionRoundChangedError){
+    if(!res.headersSent)res.status(409).json({error:err.message,code:err.code});
+    return;
+  }
   if(err instanceof CoordinatorLocalError||err instanceof LocalExecutionNotStartedError){
     const failure=err instanceof LocalExecutionNotStartedError?err.failure:{code:err.code,stage:'accepting' as const,outcome:'not_started' as const};
     const status=err instanceof CoordinatorLocalError?err.status:409;

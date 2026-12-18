@@ -27,3 +27,16 @@ test('unknown and partial drafts do not become fake refused/accepted history and
  for(const state of ['pending','review','missing'] as const)assert.equal(coordinatorDialogue({...input,drafts:[{...draft,state}]}).length,0);
  assert.equal(coordinatorDialogue({...input,drafts:[],failureReply:{scope:'another-user',operationId:'x',text:'private'}}).length,0);
 });
+
+test('only an identified refusal before local execution gets an in-place setup action',()=>{
+ const local=coordinatorDialogue({...input,drafts:[{...draft,topicId:'topic1'}]});
+ assert.equal(local[1].localPreparation,draft.operationId);
+ assert.equal(local[1].topicId,local[0].topicId);
+ assert.equal(local[0].restoreOperationId,local[1].localPreparation);
+ const messages:Message[]=[{id:'a',role:'assistant',content:'请连接电脑',createdAt:draft.createdAt,rejectedSubmission:{operationId:'refused',failure}}];
+ assert.equal(coordinatorDialogue({...input,drafts:[],messages})[0].localPreparation,'refused');
+ for(const outcome of ['unknown','accepted']){
+   const history=[{...messages[0],rejectedSubmission:{operationId:'refused',failure:{...failure,outcome}}}] as Message[];
+   assert.equal(coordinatorDialogue({...input,drafts:[],messages:history})[0].localPreparation,undefined);
+ }
+});

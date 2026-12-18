@@ -2,7 +2,7 @@ import type { Attachment, AttachmentSummary, Conversation, Database, ExecutionTa
 import type { ChatOperation } from './chatOperations.js';
 import { createHash } from 'node:crypto';
 import { executionDeliveryPending, localExecutionResultId } from './executionService.js';
-import { executionExplicitlyUnfinished } from './executionResultState.js';
+import { executionAnswerMissing, executionExplicitlyUnfinished, missingExecutionAnswerMessage } from './executionResultState.js';
 import {artifactResultLinks} from './artifactLinks.js';
 import {selectedNotionVerification} from './notionVerificationSelection.js';
 import {notionVerificationPresentation} from '../src/taskRecovery.js';
@@ -102,7 +102,7 @@ function uniqueBriefParts(values:string[],previous:string[]=[]){
   for(const value of values)if(!repeatedBriefPart(value,[...previous,...result]))result.push(value);
   return result;
 }
-function resultBrief(outcome: TaskResultOutcome, primary: string | undefined, content: string, error = '') {
+function resultBrief(outcome: TaskResultOutcome, primary: string | undefined, content: string, error = '', local = false) {
   // A progress fallback is not evidence of what the user actually needs to
   // supply. Only this outcome prefers its concrete final request; partial
   // article bodies retain the existing progress-first summarization order.
@@ -134,7 +134,9 @@ function resultBrief(outcome: TaskResultOutcome, primary: string | undefined, co
   const materialRequest=materials.length?`请补充：${materials.map(value=>value.replace(/[。；;]$/,'')).join('、')}。`:'';
   const actions=uniqueBriefParts([...lines.filter(line=>nextAction.test(line)&&!taskButtonNavigation.test(line)),...(materialRequest?[materialRequest]:[])],briefSentences(reason));
   let continuation=clip(actions.slice(0,2).join(''),160);
-  if(!continuation&&!/[？?]|(?:请|需要|你可以|把.{0,20}发给)/.test(reason))continuation='本轮已暂停，还没有安排自动重试。';
+  if(!continuation&&!/[？?]|(?:请|需要|你可以|把.{0,20}发给)/.test(reason))continuation=local
+    ? '请先核对工作文件夹和本轮操作记录，ONE 不会自动重跑。'
+    : '本轮已暂停，还没有安排自动重试。';
   return clip([reason, continuation].filter(Boolean).join(''), 340);
 }
 /** A failed workflow reports its actual blocked stage, never the opening of
@@ -180,7 +182,7 @@ function ownedFiles(db: Database, scope: TaskResultScope, task: Conversation, me
     return file ? [publicFile(file)] : [];
   });
 }
-function localAttemptAt(db: Database, scope: TaskResultScope, task: ExecutionTask) {
+export function localAttemptAt(db: Database, scope: TaskResultScope, task: ExecutionTask) {
   if(!(task.reportRound??0))return task.createdAt;
   const event=(db.executionEvents??[]).filter(e=>own(e,scope)&&e.taskId===task.id&&e.kind==='user_message'&&e.round===task.reportRound).at(-1);
   return event?.createdAt??task.deliveryAttempt?.issuedAt??task.startedAt??task.updatedAt;
@@ -248,10 +250,11 @@ function localResult(db: Database, scope: TaskResultScope, execution: ExecutionT
     ? execution.terminalReceipt.receiptMessageId ?? `execution_receipt_${execution.id}_${round}`
     : `execution_receipt_${execution.id}_${round}`;
   const id = localExecutionResultId(execution.id, round, receiptId);
-  const persisted = db.messages.find(m => own(m, scope) && m.conversationId === task.id && m.id === receiptId);
+  const persisted = db.messages.find(m => own(m, scope) && m.conversationId === task.id && m.id === receiptId && m.role === 'assistant');
   const answer = execution.finalResponse?.trim() ?? '', error = execution.lastError?.trim() ?? '';
+  const missing = executionAnswerMissing(answer);
   const result = answer && error.startsWith(answer) ? error : error && answer.startsWith(error) ? answer : [error, answer].filter(Boolean).join('\n');
-  let outcome: TaskResultOutcome = execution.status === 'completed' ? (answer ? 'returned' : 'needs_input')
+  let outcome: TaskResultOutcome = execution.status === 'completed' ? (missing ? 'needs_input' : 'returned')
     : execution.status as TaskResultOutcome;
   const endingUnconfirmed = executionDeliveryPending(execution);
   if (endingUnconfirmed) outcome = 'interrupted';
@@ -265,9 +268,19 @@ function localResult(db: Database, scope: TaskResultScope, execution: ExecutionT
       ? '停止请求已发出，但电脑还没有确认原操作结束。请保持 ONE Key 连接，核对本轮状态或再次请求停止原操作；确认前不会重新启动或重复修改文件。'
       : '原本机操作的结束情况还没确认。请保持 ONE Key 连接，核对本轮状态；已有文件会保留，确认前不会重复启动。'
     : persisted?.content || result || '没有可确认的执行结果，请查看本轮过程。';
+  // Keep the original receipt (including tool evidence) in the task. Main chat
+  // should quote the answer and the actual blocker, never the receipt header,
+  // command output or the text of an earlier interruption.
+  const noAnswer = missing && (execution.status === 'completed' || execution.status === 'failed'
+    && (!error || /^执行器已退出，但没有返回可确认/.test(error)));
+  // Match the answer excerpt in saveExecutionReceipt before parsing or
+  // deduplicating lines. The full response may include a very long document.
+  const excerpt = (missing ? error : result).slice(0, 1800);
+  const brief = endingUnconfirmed ? summary : currentCodexGatewayFailure(execution)
+    ?? (noAnswer ? missingExecutionAnswerMessage : resultBrief(outcome, undefined, excerpt, '', true));
   return { id, sourceId: execution.id, source: 'local', taskId: task.id, title: clip(task.title, 120), outcome, state: outcome,
     summary: clip(outcome === 'cancelled' ? `本轮已停止，已产生的修改不会自动撤销。\n${summary}` : summary, max),
-    brief: (!endingUnconfirmed && currentCodexGatewayFailure(execution)) || resultBrief(outcome, undefined, summary),
+    brief,
     attemptAt:localAttemptAt(db,scope,execution),
     createdAt: execution.terminalReceipt?.round === round ? execution.terminalReceipt.receivedAt : execution.completedAt ?? execution.updatedAt,
     resultMessageId: persisted?.id, attachments: [],

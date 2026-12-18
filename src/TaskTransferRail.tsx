@@ -32,6 +32,11 @@ export function presentationTransfers(tasks:Transfer[],delivered:Set<string>,ret
   return [...current,...visibleTransfers(returning).filter(task=>!currentTasks.has(task.taskId))];
 }
 export function transferFeedbackLabel(task:Transfer) {
+  if(task.recovery?.kind==='review_local'&&task.followUp){
+    if(task.state==='failed')return '本机未完成，查看原因';
+    if(task.state==='partial')return '已有部分结果，需要核对';
+    if(task.state==='needs_input')return '请核对本机结果';
+  }
   if(task.recovery&&['connection','input','support','reconciling','review_notion','review_local'].includes(task.recovery.kind))return recoveryGuidance({recovery:task.recovery,workflow:task.workflow}).statusLabel;
   // A phase can belong to the last active step. It must not hide a newer
   // pause, permission request or unsuccessful result.

@@ -4,6 +4,7 @@ import express from "express";
 import { once } from "node:events";
 import { CodexGateway, installCodexGatewayRoutes } from "./codexGateway.js";
 import type { Store } from "./db.js";
+import {executionUsageByTask} from "./executionUsage.js";
 import type { Database, ExecutionTask, ModelConfig } from "./types.js";
 import {localExecutionCapabilityGuidance} from './localDocumentPolicy.js';
 
@@ -102,6 +103,9 @@ test("new Codex requests adopt newly published rates, while in-flight snapshots 
   });
   assert.equal(f.db.modelUsageRecords[0].inputPowerPerMillionSnapshot, 3);
   assert.equal(f.db.modelUsageRecords[0].chargedMicros, 60);
+  const usage=executionUsageByTask(f.db,f.task,[f.task]).get(f.task.id);
+  assert.equal(usage?.settledMicros,60);
+  assert.equal(usage?.gatewayThisRound,true);
   assert.equal(f.db.powerAccounts[1].balanceMicros, 10000000);
 });
 

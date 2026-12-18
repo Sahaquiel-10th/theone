@@ -1,3 +1,7 @@
+import {executionWatch,watchMessage,validExecution,type ExecutionReadIssue} from './executionWatch';
+import {ExecutionUsage,codexProgress,type ExecutionUsageSummary} from './ExecutionUsage';
+import {LocalPreparation} from './LocalPreparation';
+import './execution-watch.css';
 import {DraftFiles, DraftFilesButton} from './DraftFiles';
 import {confirmAction} from './ConfirmAction';
 import {coordinatorInputFeedback,coordinatorInputHint} from './coordinatorInput';
@@ -296,6 +300,9 @@ type AppCapabilities = {
 };
 
 type ExecutionTask = {
+  startedAt?:string;
+  executionUsage?:ExecutionUsageSummary;
+  activity?:ExecutionEvent[];
   id: string;
   dispatchOperationId?: string;
   preparationOperationId?: string;
@@ -318,6 +325,7 @@ type ExecutionTask = {
 };
 
 type ExecutionEvent = {
+  round?:number;
   id: string;
   taskId: string;
   kind: "status" | "user_message" | "message" | "command" | "file_change" | "error";
@@ -409,6 +417,13 @@ function power(value = 0, digits = 4) { return (value / 1_000_000).toFixed(digit
 
 function localId(prefix: string) {
   return `${prefix}_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+}
+
+function executionStepLabel(task:ExecutionTask|null,event?:ExecutionEvent) {
+  if(task?.status==='selecting_target')return '请在这台电脑上选择项目文件夹';
+  const codex=codexProgress(task);
+  if(codex&&(!event||event.kind==='status'&&/^(?:Codex (?:已开始执行|会话已建立)|正在连接本机|开始执行|继续执行)/.test(event.text)))return codex;
+  return friendlyExecutionProgress(event);
 }
 
 function executionStatusLabel(task: ExecutionTask | null, preparing = false) {
@@ -577,8 +592,15 @@ function Login({ onDone, onBack }: { onDone: (user: User) => void; onBack:()=>vo
   );
 }
 
-function ExecutionDisclosure({ task, events, preparing, expanded, onToggle, onStop, onContinue, onCheck, onReconciled, actorRole = 'user', continuationDisabled = false, recoveryDisabled = false, localReadiness, awaitingInput = false, onEndWait, idPrefix = "one" }: {
-  idPrefix?: string;
+function ExecutionReadNotice({issue,check}:{issue:ExecutionReadIssue;check:()=>void}){
+  return <div className="execution-read-notice" role="status">
+    <span>{watchMessage(issue)}</span>
+    <button type="button" disabled={issue.checking} onClick={check}>{issue.checking?'正在核对…':'核对进度'}</button>
+  </div>;
+}
+
+function ExecutionDisclosure({ task, events, readNotice, stale, preparing, expanded, onToggle, onStop, onContinue, onCheck, onReconciled, actorRole = 'user', continuationDisabled = false, recoveryDisabled = false, localReadiness, awaitingInput = false, onEndWait, idPrefix = "one" }: {
+  idPrefix?: string;readNotice?:React.ReactNode;stale?:boolean;
   task: ExecutionTask | null; events: ExecutionEvent[]; preparing: boolean; expanded: boolean;
   onToggle: () => void; onStop: (source: HTMLElement) => void;
   onContinue?: (source: HTMLElement) => void; onCheck?: () => void;
@@ -589,26 +611,32 @@ function ExecutionDisclosure({ task, events, preparing, expanded, onToggle, onSt
 }) {
   const [trace, setTrace] = useState("");
   const steps = events.filter(event => event.kind !== "user_message");
-  const latestStep = friendlyExecutionProgress(steps[steps.length - 1]);
+  // The task rail already announces startup alongside the takeover panel.
+  const latestStep = idPrefix==='fluid-local'
+    ? friendlyExecutionProgress(steps.at(-1))||'正在连接工作文件夹'
+    : executionStepLabel(task,steps.at(-1));
   const api = useContext(PrivateApiContext);
   const status = preparing ? "preparing" : awaitingInput ? "needs_input" : executionNeedsReview(task) ? "needs_input" : task?.status || "preparing";
   const busy = preparing || isExecutionRunning(task);
   const recovery = executionRecovery(task);
+  const uncertain=stale&&busy&&!preparing;
   return <section id={`${idPrefix}-current-execution`} className={`execution-disclosure ${status} ${expanded ? "is-expanded" : ""}`} aria-label="本机执行">
     <div className="execution-disclosure-header">
       <button className="execution-disclosure-toggle" type="button" aria-expanded={expanded} aria-controls={`${idPrefix}-execution-content`} onClick={onToggle}>
-        <span className={`task-indicator ${busy ? "running" : status}`} aria-hidden="true">{status === "completed" ? <Check size={12} /> : null}</span>
-        <span><strong>{awaitingInput ? '等你确认后继续' : executionNeedsReview(task) ? '这轮有个问题，结果需要核对' : executionStatusLabel(task, preparing)}</strong><small>{preparing ? "正在连接这台电脑…" : awaitingInput ? "本机已暂停，要求和已有文件保留" : recovery?.title || (task?.status === "completed" ? "看看做了什么" : latestStep || "看看正在做什么")}</small></span>
+        <span className={`task-indicator ${uncertain ? "needs_input" : busy ? "running" : status}`} aria-hidden="true">{status === "completed" ? <Check size={12} /> : null}</span>
+        <span><strong>{uncertain?'最新进度待核对':awaitingInput ? '等你确认后继续' : executionNeedsReview(task) ? '这轮有个问题，结果需要核对' : executionStatusLabel(task, preparing)}</strong><small>{uncertain?`上次确认 · ${executionStatusLabel(task)}`:preparing ? "正在连接这台电脑…" : awaitingInput ? "本机已暂停，要求和已有文件保留" : recovery?.title || (task?.status === "completed" ? "看看做了什么" : latestStep || "看看正在做什么")}</small></span>
         <span className="execution-expand-label">{expanded ? "收起" : "展开"}</span><ChevronDown size={15} />
       </button>
       {busy || task?.resultDeliveryPending || task?.requiresExecutionCheck ? <button className="execution-stop" type="button" disabled={recoveryDisabled} onClick={event => onStop(event.currentTarget)}><Square size={10} />{busy?'停止本机执行':'再次请求停止原操作'}</button> : awaitingInput&&onEndWait ? <button className="execution-stop" type="button" onClick={onEndWait} title="本轮已暂停；结束等待显示，原任务和已有文件保留。"><Square size={10}/>结束等待</button> : null}
     </div>
+    {readNotice}
     <div className="execution-disclosure-grid" data-open={expanded}>
       <div className="execution-disclosure-clip" inert={!expanded} aria-hidden={!expanded}>
         <div id={`${idPrefix}-execution-content`} className="execution-disclosure-body">
-          {task?.targetName ? <p className="execution-current-step">工作文件夹：{task.targetName}（可在设置 → 本机执行中更换）</p> : null}
+          {!preparing&&task?.targetName ? <p className="execution-current-step">工作文件夹：{task.targetName}（可在设置 → 本机执行中更换）</p> : null}
           {task && !busy && task.targetName ? <StaticPreviewPanel key={task.id} taskId={task.id} readiness={localReadiness} request={(action, path) => api(`/api/executions/${encodeURIComponent(task.id)}/preview`, {method: 'POST', body: JSON.stringify({action, path})})}/> : null}
-          {!busy && recovery ? <div className="execution-problem" role="status"><p>{recovery.message}</p>{recovery.canContinue && onContinue ? <button type="button" disabled={continuationDisabled} onClick={event=>onContinue(event.currentTarget)}>核对后继续这件事</button> : onCheck ? <button type="button" onClick={onCheck}>检查本机状态</button> : null}{task?<ExecutionReconcileStop actorRole={actorRole} task={task} disabled={recoveryDisabled} onReconcile={async request=>{const result=await api<{task:ExecutionTask;events:ExecutionEvent[]}>(request.path,{method:'POST',body:JSON.stringify(request.body)});onReconciled?.(result.task,result.events);}}/>:null}{task?.finalResponse?<MessageMarkdown>{task.finalResponse}</MessageMarkdown>:null}</div> : !busy && task?.status === "completed" && task.finalResponse ? <div className="markdown-body"><MessageMarkdown>{task.finalResponse}</MessageMarkdown></div> : <p className="execution-current-step">{preparing ? "正在连接这台电脑…" : task?.status === "completed" ? "这轮操作已结束，结果保留在对应任务里。" : latestStep || "正在等这台电脑的反馈…"}</p>}
+          {!busy && recovery ? <div className="execution-problem" role="status"><p>{recovery.message}</p>{recovery.canContinue && onContinue ? <button type="button" disabled={continuationDisabled} onClick={event=>onContinue(event.currentTarget)}>核对后继续这件事</button> : onCheck ? <button type="button" onClick={onCheck}>检查本机状态</button> : null}{task?<ExecutionReconcileStop actorRole={actorRole} task={task} disabled={recoveryDisabled} onReconcile={async request=>{const result=await api<{task:ExecutionTask;events:ExecutionEvent[]}>(request.path,{method:'POST',body:JSON.stringify(request.body)});onReconciled?.(result.task,result.events);}}/>:null}{task?.finalResponse?<MessageMarkdown>{task.finalResponse}</MessageMarkdown>:null}</div> : !busy && task?.status === "completed" && task.finalResponse ? <div className="markdown-body"><MessageMarkdown>{task.finalResponse}</MessageMarkdown></div> : null}
+          {task&&!preparing?<ExecutionUsage task={task}/>:null}
           {steps.length > 0 ? <details className="execution-step-history"><summary>过程记录 · {steps.length} 条</summary><ol>{steps.slice(-30).map(event => <li key={event.id} className={event.kind}>{event.text}</li>)}</ol>{steps.length > 30 ? <small>最近 30 条</small> : null}</details> : null}
           {task ? <details className="execution-step-history" onToggle={async event => {
             if (!event.currentTarget.open || trace) return;
@@ -945,14 +973,30 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
   const runtimeCheck = useRef({ pending: false, dispatching: false, generation: 0, lastSuccess: Date.now(), active: false });
   const [runtimeUpdating, setRuntimeUpdating] = useState(false);
   const [executionTasks, setExecutionTasks] = useState<ExecutionTask[]>([]);
-  const [eventsByTask, setEventsByTask] = useState<Record<string, ExecutionEvent[]>>({});
-  const [taskStatusUnavailable, setTaskStatusUnavailable] = useState(true);
+  const [actionReply,setActionReply]=useState<{id:string;round:number;status:string;pending:boolean;text:string}|null>(null);
+  const replyingTo=useRef(0);
+  function replyAt(task:ExecutionTask,text:string){
+    setActionReply({id:task.id,round:task.reportRound??0,status:task.status,pending:!!(task.resultDeliveryPending||task.requiresExecutionCheck),text});
+  }
+  useEffect(()=>{
+    if(!actionReply)return;
+    const timer=window.setTimeout(()=>setActionReply(null),16000);
+    return ()=>window.clearTimeout(timer);
+  },[actionReply]);
+  const [executionIssue,setExecutionIssue]=useState<ExecutionReadIssue|null>(null);
+  const taskStatusUnavailable=!!executionIssue;
+  const executionWorkspace=user.access?.workspaceId??user.defaultWorkspaceId;
+  const watch=useMemo(()=>executionWatch<ExecutionTask>({
+    api,userId:user.id,workspaceId:executionWorkspace,visible:()=>document.visibilityState==='visible',
+    issue:setExecutionIssue,receive:tasks=>setExecutionTasks(items=>mergeTaskSnapshots(items,tasks)),
+  }),[api,user.id,executionWorkspace]);
   const [outputDestination, setOutputDestination] = useState<DocumentDestination>('chat');
   const [selectedExecutionId, setSelectedExecutionId] = useState("");
   const [executionMode, setExecutionMode] = useState(false);
   const [connectionResuming,setConnectionResuming]=useState<string[]>([]);
   const [awaitingExecutionOperationId, setAwaitingExecutionOperationId] = useState('');
   const [preparingExecution, setPreparingExecution] = useState(false);
+  const [showPreparation,setShowPreparation]=useState(false);
   const executionPreparationRef = useRef<{cancelled:boolean;operationId?:string;coordinator?:boolean}|null>(null);
   const stoppedPreparationIdsRef = useRef(new Set<string>());
   const stoppedExecutionIdsRef = useRef(new Set<string>());
@@ -1039,7 +1083,17 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
   const activeLoading = Boolean(loadingByConversation[activeLoadingKey]) || (preview.enabled && preview.state.tasks.some(task => task.id === activeId && task.status === 'running'));
   const executionTask = selectConversationExecution(executionTasks, activeId, selectedExecutionId);
   const thingExecutionTask = selectConversationExecution(executionTasks, thingId, selectedExecutionId);
-  const executionEvents = executionTask ? eventsByTask[executionTask.id] || [] : [];
+  const executionEvents = executionTask?.activity??[];
+  const readNotice=executionIssue?<ExecutionReadNotice issue={executionIssue} check={()=>void watch.check()}/>:null;
+  function currentActionReply(task?:ExecutionTask|null){
+    if(!task||!actionReply||actionReply.id!==task.id||actionReply.round!==(task.reportRound??0)||actionReply.status!==task.status
+       ||actionReply.pending!==!!(task.resultDeliveryPending||task.requiresExecutionCheck))return;
+    return actionReply.text;
+  }
+  function localFeedback(task?:ExecutionTask|null){
+    const text=currentActionReply(task);
+    return text?<><div className="execution-read-notice execution-action-reply" role="status">{text}</div>{readNotice}</>:readNotice;
+  }
   const runningExecutions = executionTasks.filter(isExecutionRunning);
   const currentRunningExecution = runningExecutions.find(task => task.conversationId === activeId);
   const executionShortcut = currentRunningExecution || executionTask;
@@ -1071,7 +1125,8 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
   const coordinatorMetas = coordinator.snapshot?.transfers || coordinator.snapshot?.tasks || [];
   const baseTransfers: Transfer[] = [...coordinatorMetas.filter(t => t.running || t.queued || t.reconciling || t.state==='reconciling' || t.localPrepared || t.state==='prepared_local').map(t => ({id:`work:${t.id}`,taskId:t.id,title:t.title,phase:t.phase,state:t.state||(t.running?'running':t.reconciling?'reconciling':t.paused?'paused':t.localPrepared?'prepared_local':'queued'),reportable:false})),
     ...(coordinator.snapshot?.notices ?? []).map(n => ({id:n.id,taskId:n.taskId,title:n.title||conversations.find(c=>c.id===n.taskId)?.title||'这件事',state:n.state,reported:n.reported,read:n.read,outcome:n.outcome,reportable:true})),
-    ...executionTasks.filter(t=>isExecutionRunning(t)).map(t=>({id:t.id,taskId:t.conversationId,title:conversations.find(c=>c.id===t.conversationId)?.title||'本机任务',state:t.status,local:true,reportable:false}))];
+    ...executionTasks.filter(t=>isExecutionRunning(t)).map(t=>({id:t.id,taskId:t.conversationId,
+      phase:executionIssue?(executionIssue.checking?'正在核对本机进度':'最新进度待核对'):t.status==='selecting_target'?'请在电脑上选择文件夹':t.status==='queued'?'等待电脑接手':codexProgress(t)||'正在这台电脑上处理', title:conversations.find(c=>c.id===t.conversationId)?.title||'本机任务',state:t.status,local:true,reportable:false}))];
   const archivedTaskIds=new Set(conversations.filter(c=>c.archived).map(c=>c.id));
   const followUps=(coordinator.snapshot?.followUps??[]).filter(item=>!archivedTaskIds.has(item.taskId));
   const transfers=withTaskFollowUps(baseTransfers,followUps);
@@ -1105,7 +1160,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
   const fluidActivitySignal = [...(coordinator.enabled?fluidFeedback:[]).filter(task=>!task.followUp||!task.read).map(task=>`${task.id}:${task.state}:${task.outcome||''}`),...featureRuns.map(run=>`feature:${run.operationId}:${run.status}`),...(attentionCount?[`attention:${attentionCount}`]:[]),...(visibleDelivery?[`guide:${visibleDelivery.operationId}:${visibleDelivery.state}`]:[])].sort().join('|');
   const runtimeNotice=Boolean(runtimeUpdate?.available||runtimeUpdate&&runtimeUpdateConfirmed(runtimeUpdate)&&runtimeUpdate.confirmation?.requestId!==dismissedRuntimeReceipt);
   const localTaskSignal = preparingExecution || awaitingExecutionOperationId ? `preparing:${awaitingExecutionOperationId||preparingConversationId}` : fluidLocalTask && (isExecutionRunning(fluidLocalTask)||fluidLocalTask.id===takeoverTaskId||fluidLocalTask.id===executionAppearance.waiting?.id) ? `${fluidLocalTask.id}:${fluidLocalTask.status}` : '';
-  const fluidLocalSignal=[localTaskSignal,runtimeNotice?`runtime:${runtimeUpdate?.latestVersion||runtimeUpdate?.current?.version}:${runtimeUpdate?.progress?.status||'ready'}`:''].filter(Boolean).join('|');
+  const fluidLocalSignal=[localTaskSignal,executionIssue&&liveTaskIds?'lost:'+liveTaskIds:'',runtimeNotice?`runtime:${runtimeUpdate?.latestVersion||runtimeUpdate?.current?.version}:${runtimeUpdate?.progress?.status||'ready'}`:''].filter(Boolean).join('|');
   const hasActivity = Boolean(waitingCount||fluidActivitySignal||visiblePractice||visibleHandbookNotice||featureRunIssue);
   const fluidPanels = useFluidPanels({enabled:fluidEnabled,activitySignal:fluidActivitySignal,localSignal:fluidLocalSignal,
     compact:!fluidDesktop,hasActivity,
@@ -1129,7 +1184,8 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
   const fluidMaterialQuery = new URLSearchParams(window.location.search).get('material');
   const fluidMaterial = fluidMaterialQuery==='titanium'||fluidMaterialQuery==='mist'||fluidMaterialQuery==='smoke'||fluidMaterialQuery==='glass'?fluidMaterialQuery:'optical';
   const activityContentHeight=useFluidActivityHeight(fluidCanvasRef,{enabled:fluidEnabled&&fluidDesktop,canvasHeight:Math.max(560,fluidSize.height)});
-  const fluidSizing = {activityHeight:activityContentHeight,localHeight:runtimeNotice?320:fluidLocalTask?264:224,paired:fluidPanels.activityOpen&&fluidPanels.localOpen};
+  useEffect(()=>{if(!fluidPanels.localOpen&&fluidEnabled||executionBusy||preparingExecution)setShowPreparation(false);},[fluidEnabled,fluidPanels.localOpen,executionBusy,preparingExecution]);
+  const fluidSizing = {activityHeight:activityContentHeight,localHeight:executionIssue&&fluidLocalTask?368:runtimeNotice||showPreparation?320:fluidLocalTask?264:224,paired:fluidPanels.activityOpen&&fluidPanels.localOpen};
   const fluidLayout = getFluidLayout(Math.max(1000,fluidSize.width),Math.max(560,fluidSize.height),fluidSizing);
   const fluidRenderRef=useRef({layout:fluidLayout,desktop:fluidDesktop});fluidRenderRef.current={layout:fluidLayout,desktop:fluidDesktop};
   const flowFluidContent=useFluidContentFlow(fluidCanvasRef,fluidEnabled&&fluidDesktop,fluidLayout,industryPage.open);
@@ -1280,13 +1336,31 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
     const checked=recovery.kind==='connection'&&checkedSource(id,recovery.sourceJobId??follow?.id);
     return {label:checked?'等待你确认继续':guide.statusLabel,content:<>{checked?connectionNextStep(checked):<TaskRecoveryGuidance recovery={recovery} workflow={workflow} compact/>}{recovery.kind==='connection'?<><button type="button" className="coordinator-task-link" onClick={()=>openTaskConnections(id)}>{checked?'查看其他连接':'检查资料连接'}</button><button type="button" className="coordinator-task-link" disabled={connectionResuming.includes(id)} onClick={()=>void continueFromRecovery(id)}>{connectionResuming.includes(id)?'正在检查连接…':'继续这件事'}</button></>:recovery.kind==='input'?<button type="button" className="coordinator-task-link one-action-primary" onClick={()=>focusTaskSupplement(id)}>补充所需资料</button>:null}</>};
   }
+  function prepareOnThisComputer(){
+    setShowPreparation(true);
+    if(fluidEnabled&&!fluidPanels.localOpen)toggleFluidPanel('local');
+  }
+  function returnToDraft(){
+    setShowPreparation(false);
+    if(fluidEnabled&&fluidPanels.localOpen)toggleFluidPanel('local');
+    requestAnimationFrame(()=>document.getElementById('one-studio-input')?.focus());
+  }
+  function renderDraftPreparation(){
+    return <div className="execution-draft-preparation">
+      <strong>本机执行</strong>
+      <LocalPreparation api={api} disabled={preparingExecution||executionBusy} onSettings={openLocalSettings}
+        readyLabel="回到原要求" onReady={returnToDraft}/>
+      <button className="cancel-preparation" type="button" onClick={returnToDraft}>收起</button>
+    </div>;
+  }
+  function openLocalSettings(){setAccountSection('device');openSurface('account');}
   function taskPauseNotice(id:string) {
     const task=coordinator.snapshot?.tasks.find(t=>t.id===id);
     const conversation=coordinator.details[id]?.conversation||conversations.find(c=>c.id===id);
     const detail=coordinator.details[id];
     const lastJob=detail?.jobs.at(-1);
     const local=executionForHandoff(executionTasks,id,lastJob?.inputMessageId);
-    const localNeedsAction=local&&(['failed','cancelled'].includes(local.status)||executionNeedsReview(local))&&!task?.running&&!task?.queued;
+    const localNeedsAction=local&&(local.requiresExecutionCheck||local.resultDeliveryPending||['failed','cancelled'].includes(local.status)||executionNeedsReview(local))&&!task?.running&&!task?.queued;
     if(!coordinator.enabled)return null;
     const localInput=unstartedLocalInput(id,detail?.jobs||[],conversation?.messages||[],executionTasks);
     const blockingLocal=localInput&&(executionTasks.find(item=>item.blocksCurrentDevice&&item.conversationId!==id)||executionTasks.find(item=>item.blocksCurrentDevice&&item.conversationId===id));
@@ -1299,24 +1373,29 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
           : `「${blockerTitle}」的结束情况还没确认，不表示它是这件事的前置步骤。`):'';
       return <section className="task-recovery" role="status">
         <strong>{blockingLocal?blockerActive?'正在等待这台电脑空闲':'这台电脑还有一轮操作需要确认':'本机这件事还没开始'}</strong>
-        <p>{blockingLocal?`${blockerReason}为避免两轮同时改文件，ONE 暂未启动新操作。${executionRecovery(blockingLocal)?.message||'可以等这轮结束；如果不再需要，也可以明确停止原操作。'} 这件事的要求仍保留，其他云端任务不受影响。`:'要求已经保存好了。确认 ONE 已连接后，就可以从这里开始；不会重做其他任务。'}</p>
+        <p>{blockingLocal?`${blockerReason}为避免两轮同时改文件，ONE 暂未启动新操作。${executionRecovery(blockingLocal)?.message||'可以等这轮结束；如果不再需要，也可以明确停止原操作。'} 这件事的要求仍保留，其他云端任务不受影响。`:'原要求已保留。准备好后，从这里继续。'}</p>
         {blockingLocal?<>
           <button type="button" onClick={()=>void openLinkedTask(blockingLocal.conversationId)}>查看「{blockerTitle}」</button>
           <button type="button" onClick={()=>void loadLatestExecution(blockingLocal.conversationId,blockingLocal.id,true)}>检查本机状态</button>
           <button type="button" onClick={event=>void cancelExecution(event.currentTarget,blockingLocal)}>{blockerActive?'停止原操作':'再次请求停止原操作'}</button>
-        </>:<button type="button" disabled={preparingExecution||executionBusy||!localDevice.canRequestExecution||loadingByConversation[id]} onClick={event=>void executeFromMessage(localInput,event.currentTarget,id)}>{preparingExecution&&preparingConversationId===id?'正在连接本机…':'开始本机任务'}</button>}
+        </>:<LocalPreparation key={localInput.id} api={api} disabled={preparingExecution||executionBusy||loadingByConversation[id]||!!executionIssue}
+          onReady={button=>void executeFromMessage(localInput,button,id)} readyLabel={preparingExecution&&preparingConversationId===id?'正在连接本机…':'开始本机任务'} onSettings={openLocalSettings}/>}
+        {blockingLocal?localFeedback(blockingLocal):readNotice}
       </section>;
     }
     const localRecovery=localNeedsAction?executionRecovery(local):undefined;
     if(local&&localRecovery)return <section className="task-recovery" role="status">
-      <strong>{localRecovery.title}</strong><p>{localRecovery.message}</p>
+      <strong>{localRecovery.title}</strong><p className={currentActionReply(local)?'local-action-reply':undefined}>{currentActionReply(local)||localRecovery.message}</p>
       <button type="button" onClick={()=>{setSelectedExecutionId(local.id);setExpandedExecutionId(local.id);setRevealExecutionId(local.id);void loadLatestExecution(id,local.id);}}>查看本轮操作</button>
-      {localRecovery.canContinue?<button type="button" disabled={preparingExecution||executionBusy||!localDevice.canRequestExecution} onClick={event=>void sendExecutionMessage(executionResumeInstruction,local,event.currentTarget,true)}>核对后继续这件事</button>:<>
+      {localRecovery.canContinue?<LocalPreparation key={local.id} api={api} disabled={preparingExecution||executionBusy||!!executionIssue}
+        existingTarget={local.targetName} onReady={button=>void sendExecutionMessage(executionResumeInstruction,local,button,true)}
+        readyLabel="核对后继续这件事" onSettings={openLocalSettings}/>:local.resultDeliveryPending||local.requiresExecutionCheck?<>
         <button type="button" onClick={()=>void loadLatestExecution(id,local.id,true)}>检查本机状态</button>
         <button type="button" onClick={event=>void cancelExecution(event.currentTarget,local)}>再次请求停止原操作</button>
-      </>}
+      </>:null}
     </section>;
-    if(!(task?.paused||conversation?.workPaused||detail?.recovery?.kind==='review_notion'||!task?.running&&(task?.reconciling||task?.state==='reconciling')||localNeedsAction||lastJob?.dependencyBlocked))return task?.running&&lastJob?.progress?.completed.length?<section className="task-recovery task-progress-notice" role="status"><strong>正在处理</strong><p>已完成 {lastJob.progress.completed.length} 项{lastJob.progress.pending.length?`，还有 ${lastJob.progress.pending.length} 项待处理`:'，正在整理结果'}。</p><details><summary>查看处理进度</summary><p>已完成：{lastJob.progress.completed.join('、')}</p>{lastJob.progress.pending.length?<p>待处理：{lastJob.progress.pending.join('、')}</p>:null}</details></section>:null;
+    const needsLocalSetup=lastJob?.failureCode==='task_local_not_started'&&detail?.recovery?.kind==='retry'&&!local;
+    if(!(needsLocalSetup||task?.paused||conversation?.workPaused||detail?.recovery?.kind==='review_notion'||!task?.running&&(task?.reconciling||task?.state==='reconciling')||localNeedsAction||lastJob?.dependencyBlocked))return task?.running&&lastJob?.progress?.completed.length?<section className="task-recovery task-progress-notice" role="status"><strong>正在处理</strong><p>已完成 {lastJob.progress.completed.length} 项{lastJob.progress.pending.length?`，还有 ${lastJob.progress.pending.length} 项待处理`:'，正在整理结果'}。</p><details><summary>查看处理进度</summary><p>已完成：{lastJob.progress.completed.join('、')}</p>{lastJob.progress.pending.length?<p>待处理：{lastJob.progress.pending.join('、')}</p>:null}</details></section>:null;
     const error=lastJob?.error;
     const recovery=detail?.recovery;
     const checked=recovery?.kind==='connection'&&checkedSource(id,recovery.sourceJobId??lastJob?.id);
@@ -1327,12 +1406,14 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
     const actionLabel=recovery?.welcomeStep?'继续制作使用说明':recovery?.kind==='review_image'?'重新生成图片':recovery?.kind==='resume'?'开始处理最新要求':lastJob?.progress?.completed.length?'继续未完成的部分':'重新处理最新要求';
     return <section className="task-recovery" role="status">
       <strong>{lastJob?.dependencyBlocked?'等待关联任务完成':checked?'等待你确认继续':recovery?.kind==='connection'?'连接恢复后可以继续':recovery?.kind==='input'?'需要你补充资料':recovery?.kind==='support'?'这一步遇到内部问题':'任务尚未完成'}</strong>
-      {checked?connectionNextStep(checked):recovery?<TaskRecoveryGuidance recovery={recovery} workflow={lastJob?.workflow}/>:<p>{lastJob?.userReport||error||'正在检查任务状态…'}</p>}
+      {needsLocalSetup?<p>原要求和附件已保留，电脑还没开始操作。确认准备好后，再继续这件事。</p>:checked?connectionNextStep(checked):recovery?<TaskRecoveryGuidance recovery={recovery} workflow={lastJob?.workflow}/>:<p>{lastJob?.userReport||error||'正在检查任务状态…'}</p>}
       {recovery?.kind==='connection'?<><button type="button" onClick={()=>openTaskConnections(id)}>{checked?'查看其他连接':'检查资料连接'}</button><button type="button" disabled={connectionResuming.includes(id)} onClick={()=>void continueFromRecovery(id)}>{connectionResuming.includes(id)?'正在检查连接…':'继续这件事'}</button></>:recovery?.kind==='input'?<button type="button" onClick={()=>focusTaskSupplement(id)}>补充所需资料</button>:null}
       {recovery&&(lastJob?.userReport||error)?<details><summary>查看本次处理记录</summary>{lastJob?.userReport?<p>{lastJob.userReport}</p>:null}{error&&error!==lastJob?.userReport?<p>{error}</p>:null}</details>:null}
       {lastJob?.dependencyBlocked?lastJob.waitingFor?.map(parent=><button type="button" key={parent.taskId} onClick={()=>void selectThing(parent.taskId)}>看看「{parent.title}」</button>):null}
       {recovery&&['retry','resume'].includes(recovery.kind)?<details><summary>查看继续处理的要求</summary><p>{latest}</p></details>:null}
-      {recovery&&['retry','resume','review_image'].includes(recovery.kind)?<button type="button" disabled={retrying} onClick={()=>{
+      {needsLocalSetup?<LocalPreparation key={lastJob.id} api={api} disabled={retrying||preparingExecution||executionBusy||!!executionIssue}
+        onReady={()=>void coordinator.retryTask(id,undefined,lastJob.id).then(()=>refresh()).catch(e=>setError(e.message))}
+        onSettings={openLocalSettings} readyLabel={retrying?'正在恢复…':'继续这件事'}/>:recovery&&['retry','resume','review_image'].includes(recovery.kind)?<button type="button" disabled={retrying} onClick={()=>{
         const price=detail?.jobs.at(-1)?.retryPower;
         if(recovery.kind==='review_image'&&!(typeof price==='number'&&(price>0||price===0&&recovery.welcomeStep==='page'))){setError('这次图片价格还没确认，请稍后刷新任务再试。');return;}
         void coordinator.retryTask(id,undefined,lastJob?.id).then(()=>refresh()).catch(e=>setError(e.message));
@@ -1391,6 +1472,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
   useEffect(() => {
     const settled = getSettledTaskTransitions(observedTasksRef.current, executionTasks);
     observedTasksRef.current = executionTasks;
+    if(settled.length&&coordinator.enabled)void coordinator.refresh();
     for (const task of settled) announceTask({
       id: `${task.id}:${task.updatedAt}`, conversationId: task.conversationId, taskId: task.id,
       title: conversations.find(item => item.id === task.conversationId)?.title || "本机任务",
@@ -1502,6 +1584,24 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
     }
   }
 
+  useEffect(()=>{
+    watch.start();
+    const online=()=>void watch.check();
+    window.addEventListener('online',online);
+    document.addEventListener('visibilitychange',watch.visibility);
+    return ()=>{
+      window.removeEventListener('online',online);
+      document.removeEventListener('visibilitychange',watch.visibility);
+      watch.dispose();
+    };
+  },[watch]);
+  const pollExecutions=coordinator.enabled||!!liveTaskIds||executionTasks.some(t=>t.resultDeliveryPending||t.requiresExecutionCheck);
+  useEffect(()=>watch.poll(pollExecutions),[watch,pollExecutions]);
+  const activeLocalIds=new Set(executionTasks.filter(t=>isExecutionRunning(t)||t.resultDeliveryPending||t.requiresExecutionCheck).map(t=>t.conversationId));
+  const localReceipts=(coordinator.snapshot?.notices??[]).filter(n=>activeLocalIds.has(n.taskId))
+    .map(n=>[n.id,n.updatedAt,n.state,n.resultMessageId].join(':')).sort().join('|');
+  useEffect(()=>{if(localReceipts)watch.receipt();},[watch,localReceipts]);
+
   useEffect(() => {
     refresh().catch((err) => setError(err.message));
     void refreshExecutionTasks();
@@ -1518,7 +1618,6 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
     function refreshWhenVisible() {
       if (document.visibilityState === "visible") {
         refresh().catch(() => undefined);
-        void refreshExecutionTasks();
         void refreshRuntimeUpdate();
       }
     }
@@ -1527,8 +1626,9 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
   }, [showArchived, activeId]);
 
   function rememberExecution(task: ExecutionTask, events?: ExecutionEvent[]) {
-    setExecutionTasks(items => mergeTaskSnapshots(items, [task]));
-    if (events) setEventsByTask(items => ({ ...items, [task.id]: events }));
+    if(!validExecution(task,user.id,executionWorkspace))return;
+    const activity=events?.filter(e=>e.taskId===task.id&&(e.round??0)===(task.reportRound??0));
+    setExecutionTasks(items=>mergeTaskSnapshots(items,[activity?{...task,activity}:task]));
   }
   function rememberReconciledExecution(task: ExecutionTask, events: ExecutionEvent[]) {
     rememberExecution(task,events);
@@ -1536,39 +1636,29 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
     if(coordinator.enabled)void coordinator.load(task.conversationId,true).catch(error=>setError(error instanceof Error?error.message:'操作记录已返回，任务页面暂未刷新；请检查最新状态，不要重复操作。'));
   }
 
-  async function refreshExecutionTasks() {
-    try {
-      const result = await api<{ tasks: ExecutionTask[] }>("/api/executions");
-      setExecutionTasks(current => mergeTaskSnapshots(current, result.tasks));
-      setTaskStatusUnavailable(false);
-    } catch { setTaskStatusUnavailable(true); }
-  }
-
-  useEffect(() => {
-    if (!coordinator.enabled && !liveTaskIds) return;
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void refreshExecutionTasks();
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [coordinator.enabled, liveTaskIds]);
+  function refreshExecutionTasks(){return watch.check();}
 
   useEffect(() => {
     if (!liveTaskIds) return;
+    let disposed=false;
     const streams = liveTaskIds.split("|").map(id => {
       const stream = new EventSource(`/api/executions/${encodeURIComponent(id)}/stream`);
+      // A broken stream must not reconnect forever in parallel with polling.
+      function fallback(){stream.close();if(!disposed)watch.streamLost();}
       stream.onmessage = event => {
+        if(disposed)return;
         try {
           const result = JSON.parse(event.data) as { task: ExecutionTask; events: ExecutionEvent[] };
+          if(!validExecution(result?.task,user.id,executionWorkspace)||result.task.id!==id||!Array.isArray(result.events))return fallback();
           rememberExecution(result.task, result.events);
-          setTaskStatusUnavailable(false);
           if (!isExecutionRunning(result.task)) stream.close();
-        } catch { setTaskStatusUnavailable(true); }
+        } catch { fallback(); }
       };
-      stream.onerror = () => setTaskStatusUnavailable(true);
+      stream.onerror = fallback;
       return stream;
     });
-    return () => streams.forEach(stream => stream.close());
-  }, [liveTaskIds]);
+    return () => {disposed=true;streams.forEach(stream => stream.close());};
+  }, [liveTaskIds,watch]);
 
   useEffect(() => {
     const task = executionTasks.find(item => item.id === takeoverTaskId);
@@ -1590,16 +1680,31 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
 
   async function loadLatestExecution(conversationId: string, selectedTaskId = "", reportStatus = false) {
     if (conversationId.startsWith("tmp_")) return;
+    const subject=executionTasks.find(t=>t.conversationId===conversationId&&t.id===selectedTaskId);
+    const checkId=reportStatus?++replyingTo.current:0;
+    if(checkId&&subject)replyAt(subject,'正在检查本轮操作，不会重新执行。');
     try {
-      const result = await api<{ tasks: ExecutionTask[] }>(`/api/executions?conversationId=${encodeURIComponent(conversationId)}`);
-      const latest = selectConversationExecution(result.tasks, conversationId, selectedTaskId);
-      result.tasks.forEach(task => rememberExecution(task));
-      const detailId = selectedTaskId || latest?.id;
-      if (!detailId) return;
-      const detail = await api<{ task: ExecutionTask; events: ExecutionEvent[] }>(`/api/executions/${encodeURIComponent(detailId)}`);
+      let detailId=selectedTaskId;
+      if(!detailId){
+        const result = await api<{ tasks: ExecutionTask[] }>(`/api/executions?conversationId=${encodeURIComponent(conversationId)}`,{signal:AbortSignal.timeout(12000)});
+        if(!result.tasks.every(item=>validExecution(item,user.id,executionWorkspace)&&item.conversationId===conversationId))throw new Error('当前任务的本机进度还没核对好，请回到原任务查看。');
+        const latest = selectConversationExecution(result.tasks, conversationId, selectedTaskId);
+        result.tasks.forEach(task => rememberExecution(task));
+        detailId=latest?.id??'';
+        if (!detailId) return;
+      }
+      const detail = await api<{ task: ExecutionTask; events: ExecutionEvent[] }>(`/api/executions/${encodeURIComponent(detailId)}`,{signal:AbortSignal.timeout(12000)});
+      if(!validExecution(detail.task,user.id,executionWorkspace)||detail.task.id!==detailId||detail.task.conversationId!==conversationId)throw new Error('未能确认本轮状态，请回到原任务查看。');
       rememberExecution(detail.task, detail.events);
-      if(reportStatus)setNotice(`本机状态已更新：${executionRecovery(detail.task)?.title||executionStatusLabel(detail.task)}。`);
-    } catch (error) { if(reportStatus)setError(error instanceof Error?error.message:'暂时连不上本机状态，请检查 ONE Key 连接后再试。'); }
+      if(checkId&&checkId===replyingTo.current){
+        replyAt(detail.task,`刚刚核对过。${executionRecovery(detail.task)?.title||executionStatusLabel(detail.task)}。`);
+        void watch.check();
+        if(coordinator.enabled)void coordinator.refresh();
+      }
+    } catch (error) {
+      if(checkId&&checkId===replyingTo.current&&subject)
+        replyAt(subject,error instanceof ApiError&&error.status&&error.status<500?error.message:'暂时查不到本机进度，保留上次状态。请检查连接后再核对，不用重复交办。');
+    }
   }
 
   function pointFromElement(element?: HTMLElement | null): TransitionPoint {
@@ -2248,7 +2353,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
     // localExecution (or an exact user-restored retry); the coordinator
     // classifies ordinary messages server-side.
     if(restoredCoordinatorSubmission.current&&coordinatorRestoredLocalIntent(restoredCoordinatorSubmission.current,{topicId:restoreContext.topicId,text:content,outputDestination,modelId:draftModelId,boundTaskId:coordinator.state.boundTask||undefined,attachmentIds:pendingAttachments.map(file=>file.id),featureIds:featureForNext.map(feature=>feature.id),webSearch:canSearch})){
-      if(!localDevice.canRequestExecution){setError(localDeviceDescription);return;}
+      if(!localDevice.canRequestExecution){prepareOnThisComputer();return;}
       await executeDraft(content,document.getElementById('one-studio-send')!,coordinator.enabled?undefined:targetConversation?.id);return;
     }
     if (outputDestination === 'notion' && !coordinator.enabled) { setError('Notion 写入需要启用 ONE 持续对话，请管理员检查配置'); return; }
@@ -2435,7 +2540,15 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
 
   async function sendExecutionMessage(rawText: string, targetTask = executionTask, source?: HTMLElement, preserveDraft = false) {
     const text = rawText.trim();
-    if (!targetTask || !executionCanContinue(targetTask) || !text || executionBusy || preparingExecution || !localDevice.canRequestExecution) return;
+    if (!targetTask || !text || preparingExecution) return;
+    if(!targetTask.targetName?.trim()&&!targetTask.requiresExecutionCheck&&!targetTask.resultDeliveryPending){
+      setError('没找到原工作文件夹。请先查看本轮操作，核对已有文件后再选择文件夹交办。');return;
+    }
+    if(executionIssue||!executionCanContinue(targetTask)||executionBusy){
+      setError('前一轮的进度还需要核对，未开始新的本机操作。');
+      void refreshExecutionTasks();return;
+    }
+    if(!localDevice.canRequestExecution){prepareOnThisComputer();return;}
     const originalDraftKey = composeKeyRef.current;
     const preparation={cancelled:false,operationId:crypto.randomUUID()};executionPreparationRef.current=preparation;
     const request=executionContinuationRequest(targetTask,preparation.operationId,text);
@@ -2454,7 +2567,6 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
       stoppedExecutionIdsRef.current.delete(result.task.id);
       setTakeoverTaskId(result.task.id);
       rememberExecution(result.task);
-      setEventsByTask(items => ({ ...items, [result.task.id]: [] }));
       setComposeMode("chat");
     } catch (err) {
       if(!preserveDraft){
@@ -2465,7 +2577,12 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
         if (isCurrent) { setContent(recovered.content); setPendingAttachments(recovered.attachments); }
       }
       transitionExecutionMode(false);
-      setError(err instanceof Error ? err.message : "无法继续本机任务");
+      const refused=err instanceof ApiError&&err.status&&err.status>=400&&err.status<500&&err.status!==408;
+      const message=refused?err.message:'还没确认电脑是否收到这次要求。请先核对原任务，不用重新发送。';
+      replyAt(targetTask,message);
+      if(!preserveDraft)setError(message);
+      void refreshExecutionTasks();
+      void loadLatestExecution(targetTask.conversationId,targetTask.id);
     } finally {
       setPreparingExecution(false);
       setPreparingConversationId("");
@@ -2483,14 +2600,22 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
     if (!task || !isExecutionRunning(task) && !task.resultDeliveryPending && !task.requiresExecutionCheck) return;
     const request=executionCancellationRequest(task);
     if(!request){setError('本机操作的轮次暂时无法确认，请先检查本机状态。');return;}
+    const stopId=++replyingTo.current;
+    replyAt(task,'正在发送停止请求…');
     stoppedExecutionIdsRef.current.add(task.id);
     const isCurrentTakeover=!takeoverTaskId||task.id===takeoverTaskId||!runningExecutions.some(t=>t.id!==task.id);
     if(isCurrentTakeover)transitionExecutionMode(false,executionOriginRef.current);
     try {
       await api(request.path, { method: "POST", body:JSON.stringify(request.body) });
       if(isCurrentTakeover)transitionExecutionMode(false,executionOriginRef.current);
+      if(stopId===replyingTo.current)replyAt(task,'停止请求已发出，正在核对是否已停止。');
       void refreshExecutionTasks();
-    } catch (err) { stoppedExecutionIdsRef.current.delete(task.id);setError(err instanceof Error ? err.message : "无法停止执行");void refreshExecutionTasks(); }
+    } catch (err) {
+      stoppedExecutionIdsRef.current.delete(task.id);
+      const message=err instanceof ApiError&&err.status&&err.status<500?err.message:'还不能确认是否已停止。请保持电脑连接，先核对原任务。';
+      if(stopId===replyingTo.current)replyAt(task,message);
+      setError(message);void refreshExecutionTasks();
+    }
   }
 
   const visibleReceipt = taskNotices.find(item => item.id === visibleReceiptId);
@@ -2572,6 +2697,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
           }catch(error){setError(error instanceof Error?error.message:'暂时无法确认续写状态，请先查看对话中的提交结果。');}
         }:undefined}
         hasEarlierHistory={coordinator.hasEarlierHistory} loadingHistory={coordinator.loadingHistory} onLoadHistory={coordinator.enabled?coordinator.loadHistory:undefined} inlineEntries={inlineEntries} visible={(view==='chat'||view==='features'||view==='account')} messages={preview.state.dialogue} tasks={preview.state.tasks} pending={Boolean(preview.state.pending)} completed={coordinator.settlement?.status==='completed'&&!coordinator.error} progress={coordinator.enabled?coordinator.progress:null} onStop={coordinator.enabled?coordinator.stop:undefined}
+        renderPreparation={message=><LocalPreparation key={message.id} api={api} disabled={preparingExecution||executionBusy} onSettings={openLocalSettings}/>}
         onRestore={async message=>{
           const sequence=++restoreSequence.current;
           const {userId,workspaceId}=restoreContext;
@@ -2712,7 +2838,22 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
   ); }
 
   function thingItems() {
-    return conversations.filter(c=>!coordinator.snapshot?.conversation||c.id!==coordinator.snapshot.conversation.id).map(c=>{const task=coordinatorMetas.find(t=>t.id===c.id)||coordinator.snapshot?.tasks.find(t=>t.id===c.id);const local=executionTasks.find(t=>t.conversationId===c.id);const notices=coordinator.snapshot?.notices.filter(n=>n.taskId===c.id)||[];const notice=notices.at(-1);const followUp=followUps.find(item=>item.taskId===c.id);const reconciling=!task?.running&&Boolean(task?.reconciling||task?.state==='reconciling');const paused=!reconciling&&(task?.paused||c.workPaused);const unread=notices.some(n=>!n.read);const outcome=reconciling?'reconciling':taskUiOutcome({paused,localStatus:local?.status,receiptOutcome:followUp?.state??notice?.outcome,receiptState:notice?.state});return {...c,messages:taskConversationView(c.messages,coordinator.details[c.id]?.jobs),outcome,unread,taskState:taskCategory({paused,active:Boolean(reconciling||task?.running||task?.queued||task?.localPrepared||local&&isExecutionRunning(local)),unread,outcome,isTask:Boolean(task||local||c.executorProfileId)})};});
+    return conversations.filter(c=>c.id!==coordinator.snapshot?.conversation?.id).map(c=>{
+      const task=coordinatorMetas.find(t=>t.id===c.id)||coordinator.snapshot?.tasks.find(t=>t.id===c.id);
+      const local=executionTasks.find(t=>t.conversationId===c.id);
+      const notices=coordinator.snapshot?.notices.filter(n=>n.taskId===c.id)||[];
+      const notice=notices.at(-1),followUp=followUps.find(item=>item.taskId===c.id);
+      const reconciling=!task?.running&&Boolean(task?.reconciling||task?.state==='reconciling');
+      const paused=!reconciling&&(task?.paused||c.workPaused);
+      const unread=notices.some(n=>!n.read);
+      const active=Boolean(reconciling||task?.running||task?.queued||local&&isExecutionRunning(local));
+      const prepared=!active&&Boolean(task?.localPrepared||task?.state==='prepared_local');
+      const outcome=taskUiOutcome({paused,localPrepared:prepared,localStatus:local?.status,
+        localPending:!active&&!!(local?.resultDeliveryPending||local?.requiresExecutionCheck),
+        receiptOutcome:followUp?.state??notice?.outcome,receiptState:notice?.state});
+      return {...c,messages:taskConversationView(c.messages,coordinator.details[c.id]?.jobs),outcome,unread,
+        taskState:taskCategory({paused,active,unread,outcome,isTask:Boolean(task||local||c.executorProfileId)})};
+    });
   }
 
   function browseAvailableSkills(){
@@ -2741,9 +2882,9 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
         availableContent={availableResults?.length?<TaskAvailableResults results={availableResults}/>:undefined}
         executionDisabled={!localDevice.canRequestExecution || preparingExecution || executionBusy || Boolean(loadingByConversation[thingId])}
         executionPreparing={preparingExecution && preparingConversationId===thingId}
-        executionContent={preparingExecution && preparingConversationId===thingId || thingExecutionTask ? <ExecutionDisclosure
+        executionContent={preparingExecution && preparingConversationId===thingId || thingExecutionTask ? <ExecutionDisclosure stale={taskStatusUnavailable} readNotice={localFeedback(thingExecutionTask)}
           key={thingExecutionTask?.id || "thing-preparing"} task={thingExecutionTask}
-          events={thingExecutionTask ? eventsByTask[thingExecutionTask.id] || [] : []}
+          events={thingExecutionTask?.activity??[]}
           preparing={preparingExecution && preparingConversationId===thingId}
           expanded={Boolean(thingExecutionTask && expandedExecutionId===thingExecutionTask.id)}
           onToggle={()=>setExpandedExecutionId(expandedExecutionId===thingExecutionTask?.id ? "" : thingExecutionTask?.id || "")}
@@ -2751,7 +2892,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
           onContinue={source=>void sendExecutionMessage(executionResumeInstruction,thingExecutionTask,source,true)}
           awaitingInput={Boolean(executionAppearance.waiting&&executionAppearance.waiting.id===thingExecutionTask?.id&&executionAppearance.waiting.round===(thingExecutionTask?.reportRound??0))} onEndWait={()=>{if(thingExecutionTask)executionAppearance.endWait(thingExecutionTask);}}
           actorRole={user.role} onReconciled={rememberReconciledExecution}
-          continuationDisabled={preparingExecution||executionBusy||!localDevice.canRequestExecution}
+          continuationDisabled={preparingExecution||executionBusy||!localDevice.canRequestExecution||!!executionIssue}
           localReadiness={localDevice.status==='confirmed'?localDevice.value:undefined}
           onCheck={()=>{if(thingExecutionTask)void loadLatestExecution(thingExecutionTask.conversationId,thingExecutionTask.id,true);}} /> : null}
         hasMore={hasMoreConversations||(coordinator.enabled&&(coordinator.snapshot?.total??0)>coordinator.state.tasks.length)}
@@ -2916,7 +3057,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
             ))
           ) : <div className="studio-empty">{activeLoading ? "正在打开…" : failedTaskIds.has(activeId) ? "发送失败，草稿已保留。" : "发一条消息。"}</div>}
           {replyPending?<ResponseProgress key={`waiting:${activeId}:${latestTurnStart}`}/>:null}
-          {activePreparing || executionTask ? <ExecutionDisclosure key={executionTask?.id || "preparing"} task={executionTask} events={executionEvents} preparing={activePreparing} expanded={Boolean(executionTask && expandedExecutionId === executionTask.id)} onToggle={() => setExpandedExecutionId(expandedExecutionId === executionTask?.id ? "" : executionTask?.id || "")} onStop={source => cancelExecution(source,activePreparing?null:executionTask)} onContinue={source=>void sendExecutionMessage(executionResumeInstruction,executionTask,source,true)} awaitingInput={Boolean(executionAppearance.waiting&&executionAppearance.waiting.id===executionTask?.id&&executionAppearance.waiting.round===(executionTask?.reportRound??0))} onEndWait={()=>{if(executionTask)executionAppearance.endWait(executionTask);}} actorRole={user.role} onReconciled={rememberReconciledExecution} localReadiness={localDevice.status==='confirmed'?localDevice.value:undefined} continuationDisabled={preparingExecution||executionBusy||!localDevice.canRequestExecution} onCheck={()=>{if(executionTask)void loadLatestExecution(executionTask.conversationId,executionTask.id,true);}} /> : null}
+          {activePreparing || executionTask ? <ExecutionDisclosure key={executionTask?.id || "preparing"} task={executionTask} stale={taskStatusUnavailable} readNotice={localFeedback(executionTask)} events={executionEvents} preparing={activePreparing} expanded={Boolean(executionTask && expandedExecutionId === executionTask.id)} onToggle={() => setExpandedExecutionId(expandedExecutionId === executionTask?.id ? "" : executionTask?.id || "")} onStop={source => cancelExecution(source,activePreparing?null:executionTask)} onContinue={source=>void sendExecutionMessage(executionResumeInstruction,executionTask,source,true)} awaitingInput={Boolean(executionAppearance.waiting&&executionAppearance.waiting.id===executionTask?.id&&executionAppearance.waiting.round===(executionTask?.reportRound??0))} onEndWait={()=>{if(executionTask)executionAppearance.endWait(executionTask);}} actorRole={user.role} onReconciled={rememberReconciledExecution} localReadiness={localDevice.status==='confirmed'?localDevice.value:undefined} continuationDisabled={preparingExecution||executionBusy||!localDevice.canRequestExecution||!!executionIssue} onCheck={()=>{if(executionTask)void loadLatestExecution(executionTask.conversationId,executionTask.id,true);}} /> : null}
         </div>
       </section>
       )}
@@ -2949,7 +3090,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
             {otherRows.length === 0 ? <p className="attention-empty">当前没有其他事情。</p> : null}
             <button className="attention-all-tasks" type="button" onClick={() => setHistoryOpen(true)}>查看全部记录 <ArrowUpRight size={12} /></button>
           </div>
-          {taskStatusUnavailable ? <button className="studio-status-retry" type="button" onClick={refreshExecutionTasks}>进度暂未连接 · 重试</button> : null}
+          {readNotice}
         </section> : null}
 
         <div className="attention-receipt-slot" aria-live="polite" aria-atomic="true">
@@ -3029,7 +3170,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
             <button id="one-studio-send" className="primary send" type="submit" aria-label={composeMode === "execution" ? "发送并继续执行" : "发送消息"} title={targetLoading ? (preview.enabled ? "ONE 正在回复，可以先编辑下一条" : "这件事正在回复，可以新开一件事") : "发送消息"} disabled={uploadingAttachments || pendingAttachments.some(a => a.status && a.status !== "ready") || (composeMode === "execution" ? !localDevice.canRequestExecution || preparingExecution || executionBusy || !content.trim() || pendingAttachments.length > 0 : !activeModelId || targetLoading || (!content.trim() && !pendingAttachments.length))}>
               {composeMode === "execution" ? <Zap size={18} /> : <ArrowUp size={19} />}
             </button>
-            {composeMode==='chat' && !demo.enabled && outputDestination !== 'notion' && currentModel?.kind==='chat' ? <button type="button" className="composer-execute" aria-label="发送并执行本机任务" title={blockedUpload?"请先继续或取消待上传文件":"把当前要求和相关上下文交给本机执行"} disabled={!content.trim()||targetLoading||!!blockedUpload||uploadingAttachments||pendingAttachments.some(file=>file.status!=='ready')||pendingAttachments.length>0&&!coordinator.enabled||preparingExecution||executionBusy||!localDevice.canRequestExecution} onClick={event=>void executeDraft(content,event.currentTarget,coordinator.enabled?undefined:targetConversation?.id)}><Zap size={16}/><span>本机执行</span></button> : null}
+            {composeMode==='chat' && !demo.enabled && outputDestination !== 'notion' && currentModel?.kind==='chat' ? <button type="button" className="composer-execute" aria-label={localDevice.canRequestExecution?'发送并执行本机任务':'准备本机执行'} title={blockedUpload?'请先继续或取消待上传文件':!localDevice.canRequestExecution?'查看本机准备情况':'把当前要求和相关上下文交给本机执行'} disabled={!content.trim()||targetLoading||!!blockedUpload||uploadingAttachments||pendingAttachments.some(file=>file.status!=='ready')||pendingAttachments.length>0&&!coordinator.enabled||preparingExecution||executionBusy} onClick={event=>{if(!localDevice.canRequestExecution){prepareOnThisComputer();return;}setShowPreparation(false);void executeDraft(content,event.currentTarget,coordinator.enabled?undefined:targetConversation?.id);}}><Zap size={16}/><span>本机执行</span></button> : null}
           </div>
           </div>
           <div className="studio-compose-tools">
@@ -3040,6 +3181,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
             {composeMode==='chat'&&currentModel?.kind==='chat'&&!coordinator.state.boundTask&&!preview.state.pending?renderTopicControl():null}
             <span className="studio-keyboard-hint">Enter 发送 · ⇧ Enter 换行</span>
           </div>
+          {showPreparation&&!fluidEnabled?renderDraftPreparation():null}
           <div className="studio-composer-status">
             {!fluidEnabled && active && !composeNew && executionTask && !isExecutionRunning(executionTask) ? <button type="button" className="studio-mode-switch" onClick={() => setComposeMode(mode => mode === "chat" ? "execution" : "chat")}>{composeMode === "execution" ? "切回对话" : "切换到执行"}</button> : executionBusy && composeMode === "chat" ? <p className="studio-context-hint">本机任务仍在执行。</p> : null}
           </div>
@@ -3070,7 +3212,7 @@ function ChatApp({ user, onLogout }: { user: User; onLogout: () => Promise<void>
           <header className="fluid-panel-heading"><h2>接管任务</h2><button type="button" aria-label="收起本机执行" onClick={()=>toggleFluidPanel('local')}><X size={15}/></button></header>
           <div className="fluid-panel-content" data-fluid-panel-content="local">
           <div className="fluid-runtime-notices">{renderRuntimeNotices()}</div>
-          {fluidLocalTask||preparingExecution||awaitingExecutionOperationId?<ExecutionDisclosure idPrefix="fluid-local" task={fluidLocalTask} events={fluidLocalTask?eventsByTask[fluidLocalTask.id]||[]:[]} preparing={preparingExecution||Boolean(awaitingExecutionOperationId)} expanded={true} onToggle={()=>toggleFluidPanel('local')} onStop={source=>void cancelExecution(source,preparingExecution||awaitingExecutionOperationId?null:fluidLocalTask)} onContinue={source=>void sendExecutionMessage(executionResumeInstruction,fluidLocalTask,source,true)} awaitingInput={Boolean(executionAppearance.waiting&&executionAppearance.waiting.id===fluidLocalTask?.id&&executionAppearance.waiting.round===(fluidLocalTask?.reportRound??0))} onEndWait={()=>{if(fluidLocalTask)executionAppearance.endWait(fluidLocalTask);}} actorRole={user.role} onReconciled={rememberReconciledExecution} localReadiness={localDevice.status==='confirmed'?localDevice.value:undefined} continuationDisabled={preparingExecution||executionBusy||!localDevice.canRequestExecution} onCheck={()=>{if(fluidLocalTask)void loadLatestExecution(fluidLocalTask.conversationId,fluidLocalTask.id,true);}}/>:<LocalTaskEmptyState unavailable={taskStatusUnavailable} canExecute={localDevice.canRequestExecution&&composeMode==='chat'&&!demo.enabled&&outputDestination!=='notion'&&currentModel?.kind==='chat'} onCompose={()=>{focusFluid('main');requestAnimationFrame(()=>featurePicker.input.current?.focus({preventScroll:true}));}} onSettings={()=>{setAccountSection('device');openSurface('account');}} onRetry={()=>void refreshExecutionTasks()}/>}
+          {showPreparation&&!executionBusy&&!preparingExecution&&!awaitingExecutionOperationId?renderDraftPreparation():fluidLocalTask||preparingExecution||awaitingExecutionOperationId?<ExecutionDisclosure idPrefix="fluid-local" stale={taskStatusUnavailable} readNotice={localFeedback(fluidLocalTask)} task={fluidLocalTask} events={fluidLocalTask?.activity??[]} preparing={preparingExecution||Boolean(awaitingExecutionOperationId)} expanded={true} onToggle={()=>toggleFluidPanel('local')} onStop={source=>void cancelExecution(source,preparingExecution||awaitingExecutionOperationId?null:fluidLocalTask)} onContinue={source=>void sendExecutionMessage(executionResumeInstruction,fluidLocalTask,source,true)} awaitingInput={Boolean(executionAppearance.waiting&&executionAppearance.waiting.id===fluidLocalTask?.id&&executionAppearance.waiting.round===(fluidLocalTask?.reportRound??0))} onEndWait={()=>{if(fluidLocalTask)executionAppearance.endWait(fluidLocalTask);}} actorRole={user.role} onReconciled={rememberReconciledExecution} localReadiness={localDevice.status==='confirmed'?localDevice.value:undefined} continuationDisabled={preparingExecution||executionBusy||!localDevice.canRequestExecution||!!executionIssue} onCheck={()=>{if(fluidLocalTask)void loadLatestExecution(fluidLocalTask.conversationId,fluidLocalTask.id,true);}}/>:<LocalTaskEmptyState unavailable={taskStatusUnavailable} canExecute={localDevice.canRequestExecution&&composeMode==='chat'&&!demo.enabled&&outputDestination!=='notion'&&currentModel?.kind==='chat'} onCompose={()=>{focusFluid('main');requestAnimationFrame(()=>featurePicker.input.current?.focus({preventScroll:true}));}} onSettings={()=>{setAccountSection('device');openSurface('account');}} onRetry={()=>void refreshExecutionTasks()}/>}
           {runningExecutions.length>1?<p className="fluid-queue-note">另有 {runningExecutions.length-1} 个任务等待这台电脑处理</p>:null}
                   </div>
         </section>

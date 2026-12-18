@@ -110,6 +110,8 @@ export type ExecutionTraceStep = {
 };
 
 export type ModelUsageRecord = {
+  /** Server-created local execution identity. Not a price or an authorization. */
+  localExecution?: {taskId:string;round:number};
   inputProfile?: import('./oneContext.js').InputProfile;
   sponsorship?: { kind:'welcome_gift'; operationId:string;stage?:'manual'|'image' };
   batchBudget?: import('./executionBatchBudget.js').ExecutionBatchBudget;

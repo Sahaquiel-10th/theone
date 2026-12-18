@@ -29,5 +29,5 @@ export function withoutFeatureMention(text: string, mention: ReturnType<typeof f
   return text.slice(0, mention.start) + text.slice(mention.end);
 }
 export function transferStateLabel(state: string) {
-  return ({ paused: '已暂停', queued: '排队中', selecting_target: '请选择工作文件夹', completed: '已完成', returned: '有新结果', needs_input: '需要你处理', partial: '部分完成', failed: '未完成', interrupted: '结果待核对', cancelled: '已停止' } as Record<string,string>)[state] || '正在处理';
+  return ({ prepared_local:'等待确认本机执行', paused: '已暂停', queued: '排队中', selecting_target: '请选择工作文件夹', completed: '已完成', returned: '有新结果', needs_input: '需要你处理', partial: '部分完成', failed: '未完成', interrupted: '结果待核对', cancelled: '已停止' } as Record<string,string>)[state] || '正在处理';
 }

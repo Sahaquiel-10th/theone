@@ -1,0 +1,95 @@
+.local-preparation {
+  display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px;
+  padding:5px 0; max-width:100%; min-width:0;
+  font-size:13px; line-height:1.55; color:inherit;
+}
+.local-preparation .local-preparation-note {
+  min-width:0; white-space:normal; overflow-wrap:anywhere; color:inherit;
+}
+.local-preparation .local-preparation-actions {
+  display:flex; flex-wrap:wrap; align-items:center; gap:6px;
+  min-width:0; max-width:100%;
+}
+.local-preparation .local-preparation-actions:empty {display:none}
+.local-preparation .local-preparation-actions>button {
+  display:inline-flex; align-items:center; justify-content:center;
+  min-height:34px; width:auto; max-width:100%; margin:0; padding:6px 12px;
+  border:1px solid var(--fluid-line, currentColor); border-radius:10px;
+  font:inherit; font-weight:550; white-space:normal; overflow-wrap:anywhere;
+  color:inherit; background:transparent; cursor:pointer;
+}
+.local-preparation .local-preparation-actions>button:first-child {
+  background:color-mix(in srgb,currentColor 9%,transparent);
+}
+.local-preparation .local-preparation-actions>button:enabled:hover {
+  background:color-mix(in srgb,currentColor 15%,transparent);
+}
+.local-preparation .local-preparation-actions>button:focus-visible {
+  outline:2px solid currentColor; outline-offset:2px;
+}
+.local-preparation .local-preparation-actions>button:disabled {opacity:.62;cursor:default}
+@media (max-width:600px),(pointer:coarse) {
+  .local-preparation .local-preparation-actions>button {min-height:44px}
+}
+
+/* The contour already offsets the reading column when the local panel opens.
+   Centering the suggestions a second time puts their right edge in the panel. */
+main.one-fluid-workspace[data-fluid-desktop="true"]:has(.fluid-local-panel[data-open="true"])
+  .fluid-canvas > .studio-assistant > .studio-suggestions {
+  align-self:flex-start;
+}
+
+@media (max-width:600px) {
+  /* Reserve the full line for the status before laying out the stop action. */
+  .things-browser .things-thread .execution-disclosure-header {
+    flex-wrap:wrap; gap:6px; padding:8px 10px;
+  }
+  .things-browser .things-thread .execution-disclosure-toggle {
+    flex:1 1 190px;
+  }
+  .things-browser .things-thread .execution-stop {min-height:36px}
+  .things-browser .execution-disclosure > .execution-read-notice {
+    margin:0 8px 6px; padding:6px 8px; font-size:13px; line-height:1.45;
+  }
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer
+    .things-browser.things-density.is-fluid .things-thread > .execution-disclosure:has(.execution-read-notice) {
+    max-height:36%;
+  }
+
+  /* Keep both actions visible above the task history on narrow screens. */
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer
+    .things-browser.things-density.is-fluid .things-task-notice:has(.local-preparation) {
+    max-height:38%;
+  }
+  .things-browser .task-recovery:has(> button + .local-preparation[data-mode="ready"]) {
+    display:grid; grid-template-columns:1fr 1.35fr; gap:6px; padding:9px;
+  }
+  .things-browser .task-recovery:has(> button + .local-preparation[data-mode="ready"]) > :is(strong,p) {
+    grid-column:1/-1; margin:0;
+  }
+  .things-browser .task-recovery:has(> button + .local-preparation[data-mode="ready"]) > button {
+    order:1; margin:0; padding-inline:4px;
+  }
+  .things-browser .task-recovery > button + .local-preparation[data-mode="ready"] {
+    display:contents; font-size:12px;
+  }
+  .things-browser .task-recovery > button + .local-preparation[data-mode="ready"] .local-preparation-note {
+    grid-column:1/-1;
+  }
+  .things-browser .task-recovery > button + .local-preparation[data-mode="ready"] .local-preparation-actions {
+    order:1;
+  }
+  .things-browser .task-recovery > button + .local-preparation[data-mode="ready"] button {
+    width:100%; padding-inline:4px;
+  }
+  /* On short phones let the whole task scroll before shrinking the receipt
+     between its recovery actions, progress and reply controls. */
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid
+    .things-task-split > .fluid-split-secondary:has(.task-recovery):has(.execution-disclosure) {
+    overflow-y:auto;
+  }
+  main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid
+    .things-task-split .things-thread:has(.task-recovery):has(> .execution-disclosure) {
+    min-height:640px;
+  }
+}

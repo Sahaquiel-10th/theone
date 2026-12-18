@@ -136,3 +136,10 @@ test('task overview arrives at one useful detail without losing a remembered sel
  assert.equal(taskEntryCategory([{id:'chat',updatedAt:'today'}]),'history');
  assert.deepEqual(items,before);
 });
+
+test('local reminders separate confirmed failure from a missing outcome',()=>{
+ const item:Transfer={id:'r',taskId:'t',title:'报价表',state:'failed',followUp:true,recovery:{kind:'review_local',message:'核对文件'}};
+ assert.equal(transferFeedbackLabel(item),'本机未完成，查看原因');
+ assert.equal(transferFeedbackLabel({...item,state:'interrupted'}),'原电脑结果待核对');
+ assert.equal(transferFeedbackLabel({...item,state:'needs_input'}),'请核对本机结果');
+});

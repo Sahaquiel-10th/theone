@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {executionCanContinue,executionContinuationRequest,executionCancellationRequest,executionForHandoff,executionRecovery,executionResumeInstruction} from './executionRecovery';
 
 test('settled stopped work has a next action without claiming it is still running',()=>{
-  const task={id:'selected-task',status:'cancelled'};
+  const task={id:'selected-task',targetName:'原文件夹',status:'cancelled'};
   const recovery=executionRecovery(task)!;
   assert.equal(recovery.canContinue,true);
   assert.match(recovery.title,/已停止/);
@@ -15,7 +15,7 @@ test('settled stopped work has a next action without claiming it is still runnin
 test('unknown ending and pending stop do not offer an execution action',()=>{
   for(const status of ['failed','cancelled','completed']){
     for(const protection of [{requiresExecutionCheck:true},{resultDeliveryPending:true}]){
-      const task={id:'held',status,...protection};
+      const task={id:'held',targetName:'原文件夹',status,...protection};
       assert.equal(executionCanContinue(task),false);
       assert.equal(executionRecovery(task)?.canContinue,false);
       assert.equal(executionContinuationRequest(task,'op','继续'),undefined);
@@ -25,27 +25,30 @@ test('unknown ending and pending stop do not offer an execution action',()=>{
 });
 
 test('human stop causes are retained while machine diagnostics never become the only instruction',()=>{
-  const human=executionRecovery({id:'failed',status:'failed',lastError:'目标文件夹暂时无法访问。'})!;
+  const human=executionRecovery({id:'failed',targetName:'原文件夹',status:'failed',lastError:'目标文件夹暂时无法访问。'})!;
   assert.match(human.message,/目标文件夹暂时无法访问/);
-  const machine=executionRecovery({id:'failed',status:'failed',lastError:'execution_unconfirmed'})!;
+  const machine=executionRecovery({id:'failed',targetName:'原文件夹',status:'failed',lastError:'execution_unconfirmed'})!;
   assert.doesNotMatch(machine.message,/execution_unconfirmed/);
   assert.match(machine.message,/继续这件事/);
 });
 
 test('explicit continuation addresses its selected task and reuses its original target',()=>{
-  const request=executionContinuationRequest({id:'own-task',status:'cancelled'},'new-round',executionResumeInstruction)!;
+  const request=executionContinuationRequest({id:'own-task',targetName:'原文件夹',status:'cancelled'},'new-round',executionResumeInstruction)!;
   assert.equal(request.path,'/api/executions/own-task/messages');
   assert.equal(request.body.operationId,'new-round');
   assert.match(request.body.content,/沿用这件事原来的工作文件夹/);
   assert.match(request.body.content,/只继续原任务未完成/);
-  assert.deepEqual(Object.keys(request.body).sort(),['content','operationId']);
-  assert.notEqual(request.path,executionContinuationRequest({id:'other-task',status:'failed'},'other-round','继续')!.path);
-  for(const status of ['queued','selecting_target','running'])assert.equal(executionContinuationRequest({id:'active',status},'op','继续'),undefined);
-  assert.equal(executionContinuationRequest({id:'done',status:'completed'},'op','  '),undefined);
+  assert.deepEqual(Object.keys(request.body).sort(),['content','expectedRound','operationId']);
+  assert.equal(request.body.expectedRound,0);
+  assert.equal(executionContinuationRequest({id:'same',targetName:'原文件夹',status:'completed',reportRound:4},'op','继续')?.body.expectedRound,4);
+  assert.equal(executionContinuationRequest({id:'same',targetName:'原文件夹',status:'completed',reportRound:-1},'op','继续'),undefined);
+  assert.notEqual(request.path,executionContinuationRequest({id:'other-task',targetName:'原文件夹',status:'failed'},'other-round','继续')!.path);
+  for(const status of ['queued','selecting_target','running'])assert.equal(executionContinuationRequest({id:'active',targetName:'原文件夹',status},'op','继续'),undefined);
+  assert.equal(executionContinuationRequest({id:'done',targetName:'原文件夹',status:'completed'},'op','  '),undefined);
 });
 
 test('successful complete work does not acquire a failure notice',()=>{
-  assert.equal(executionRecovery({id:'done',status:'completed',finalResponse:'已经完成并核对。'}),undefined);
+  assert.equal(executionRecovery({id:'done',targetName:'原文件夹',status:'completed',finalResponse:'已经完成并核对。'}),undefined);
   assert.equal(executionRecovery({id:'working',status:'running'}),undefined);
   assert.equal(executionRecovery(null),undefined);
 });
@@ -90,4 +93,15 @@ test('matching running work precedes terminal history and terminal order uses st
   const running=handoffTask('active','input','running','2026-10-24','2026-10-24');
   assert.equal(executionForHandoff([old,fresh,running],'own','input'),running);
   assert.equal(executionForHandoff([old,fresh],'own','input'),fresh);
+});
+
+test('missing answer asks for verification and a missing folder cannot be resumed blindly',()=>{
+ for(const answer of [undefined,'  ','Codex 本轮已结束。']){
+   const task={id:'t',status:'completed',finalResponse:answer};
+   const review=executionRecovery({...task,targetName:'园区'})!;
+   assert.match(review.title,/待核对/);assert.match(review.message,/不会自动重跑/);
+   assert.equal(executionRecovery(task)?.canContinue,false);
+   assert.match(executionRecovery(task)!.message,/原工作文件夹/);
+   assert.equal(executionContinuationRequest(task,'op','继续'),undefined);
+ }
 });

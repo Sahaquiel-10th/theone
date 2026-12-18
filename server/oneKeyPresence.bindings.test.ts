@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {WebSocket} from 'ws';
 import {OneKeyPresence,executionTaskBinding} from './oneKeyPresence.js';
+import {ExecutionRoundChangedError} from './executionService.js';
+import {executionConnectors} from './connectors/execution.js';
 
 const installationId='a'.repeat(32);
 const task={id:'task-a',workspaceId:'workspace-a',userId:'user-a',deviceId:'device-a',installationId,
@@ -27,6 +29,35 @@ test('continuation after resident restart sends persisted root/thread, not curre
   assert.equal(f.frames.length,1);assert.deepEqual(f.frames[0].taskBinding,executionTaskBinding(task as any,true));
   assert.equal(f.frames[0].round,2);
 });
+for(const action of ['start','continue'] as const){
+  const round=action==='start'?0:2;
+  test(`an outdated ${action} cannot assign its instruction to a new round on either adapter`,async()=>{
+    const f=fixture(),calls:string[]=[];
+    const adapters=executionConnectors(f.presence,{start(){calls.push('local');},async cancel(){}});
+    const current={...task,reportRound:round+1,instruction:'new instruction'};
+    f.db.executionTasks[0].reportRound=current.reportRound;
+    for(const adapter of adapters){
+      await assert.rejects(adapter.dispatch(action,{...current,provider:adapter.provider} as any,'old follow-up',round),ExecutionRoundChangedError);
+    }
+    assert.deepEqual(calls,[]);
+    assert.deepEqual(f.frames,[]);
+  });
+
+  test(`Codex ${action} rejects a changed round before gateway preparation and again before sending to older launchers`,async()=>{
+    for(const changed of ['before','during'] as const){
+      const f=fixture(),stored=f.db.executionTasks[0];
+      let prepared=0;
+      stored.reportRound=changed==='before'?round+1:round;
+      (f.presence as any).gatewayConfiguration=async()=>{prepared++;stored.reportRound=round+1;};
+      const method=action==='start'?'startExecution':'continueExecution';
+      await assert.rejects(f.presence[method](task.deviceId,task.id,'old request',installationId,round),ExecutionRoundChangedError);
+      assert.equal(prepared,changed==='before'?0:1);
+      assert.deepEqual(f.frames,[]);
+      assert.equal(stored.status,'queued');
+    }
+  });
+}
+
 test('unbound or unsupported continuation never issues a local execution',async()=>{
   for(const patch of [{targetName:''},{providerThreadId:''}]){
     const f=fixture();Object.assign(f.db.executionTasks[0],patch);

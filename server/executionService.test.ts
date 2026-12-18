@@ -3,7 +3,8 @@ import test from "node:test";
 import type { Database, ExecutionTask, MessageRecord } from "./types.js";
 import { appendExecutionEvent, buildExecutionCompilerMessages, executionHandoffs, saveExecutionInput, messagesThrough, publicExecutionTask, taskEvents, executionTrace, type ExecutionHandoff } from "./executionService.js";
 import { saveExecutionReceipt, executionReceipts, assertLocalExecutionAvailable, executionDeliveryPending, executionBlocksDevice,
-  executionHasCurrentTerminal, localExecutionBlocker, requestExecutionCancellation } from './executionService.js';
+  executionHasCurrentTerminal, localExecutionBlocker, requestExecutionCancellation,
+  assertContinuationRound, ExecutionRoundChangedError } from './executionService.js';
 import {localExecutionCapabilityGuidance} from './localDocumentPolicy.js';
 import {createTaskInputSource,TaskInputSourceError} from './taskInputSource.js';
 
@@ -109,12 +110,58 @@ test('repeated stop never clears an unknown-process hold even with a delivered t
   }
 });
 
+function continuationConflict(error: unknown) {
+  assert.ok(error instanceof ExecutionRoundChangedError);
+  assert.equal(error.code, 'EXECUTION_ROUND_CHANGED');
+  assert.match(error.message, /查看最新结果.*继续.*没有启动/);
+  assert.doesNotMatch(error.message, /没有停止|\/QA\//);
+  return true;
+}
+
+test('a continuation uses the exact result seen by the tab even when a later round has already finished', () => {
+  const targetName = '/QA/project';
+  const original = { targetName, status:'completed', finalResponse:'第一版' };
+  assert.doesNotThrow(() => assertContinuationRound(original, 0, targetName));
+  const current = { ...original, reportRound:1, finalResponse:'第二版' };
+  const before = structuredClone(current);
+  // The readiness check yielded to another tab. Recheck the stored task,
+  // not the old snapshot, before incrementing the round and clearing output.
+  assert.throws(() => assertContinuationRound(current, 0, targetName), continuationConflict);
+  assert.throws(() => assertContinuationRound(current, 2, targetName), continuationConflict);
+  assert.deepEqual(current, before);
+  assert.doesNotThrow(() => assertContinuationRound(current, 1, targetName));
+});
+
+test('continuation cannot silently use a missing, switched or similarly named working folder', () => {
+  const task = { reportRound:3, targetName:'/QA/project' };
+  for (const folder of [undefined, '', '/QA/other', '/QA/project-copy', '/QA/project/child', '/QA/Project']) {
+    assert.throws(() => assertContinuationRound(task, 3, folder), continuationConflict);
+    assert.throws(() => assertContinuationRound({ ...task, targetName:folder }, 3, task.targetName), continuationConflict);
+  }
+  for (const targetName of [undefined, '', '   '])
+    assert.throws(() => assertContinuationRound({ ...task, targetName }, 3, targetName), continuationConflict);
+});
+
+test('continuation rejects coerced, malformed and non-incrementable rounds even with an invalid stored value', () => {
+  const task = { reportRound:0, targetName:'/QA/project' };
+  for (const expected of [undefined, null, '0', false, [], {}, -1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])
+    assert.throws(() => assertContinuationRound(task, expected, task.targetName), continuationConflict);
+  for (const reportRound of [-1, 0.5, Infinity, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER + 1])
+    assert.throws(() => assertContinuationRound({ ...task, reportRound }, reportRound, task.targetName), continuationConflict);
+});
+
 test('an old cancel round cannot change a resumed task and malformed supplied rounds fail closed', () => {
   const task = {id:'t',workspaceId:'a',userId:'u',deviceId:'d',installationId:'i',status:'running',reportRound:2,
     deliveryAttempt:{id:'new-attempt',round:2,issuedAt:'now'}} as ExecutionTask;
   const db = {executionTasks:[task],conversations:[]} as unknown as Database;
   const before = JSON.stringify(db);
-  assert.throws(() => requestExecutionCancellation(db, task, 'stop', 1), /已进入新一轮/);
+  assert.throws(() => requestExecutionCancellation(db, task, 'stop', 1), error => {
+    assert.ok(error instanceof ExecutionRoundChangedError);
+    assert.equal(error.code, 'EXECUTION_ROUND_CHANGED');
+    assert.match(error.message, /已进入新一轮.*没有停止/);
+    assert.doesNotMatch(error.message, /没有启动/);
+    return true;
+  });
   for (const bad of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '2', null] as any[])
     assert.throws(() => requestExecutionCancellation(db, task, 'stop', bad), /轮次无效/);
   assert.equal(JSON.stringify(db), before);

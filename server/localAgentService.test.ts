@@ -4,10 +4,10 @@ import { createServer } from "node:http";
 import test from "node:test";
 import { LocalAgentService } from "./localAgentService.js";
 import type { Database, ModelConfig } from "./types.js";
-import {requestExecutionCancellation} from './executionService.js';
+import {ExecutionRoundChangedError,requestExecutionCancellation} from './executionService.js';
 const installationId = "a".repeat(32);
 
-for (const scenario of ["normal", "unplug", "excluded", "native-command"]) test(`Local Agent policy: ${scenario}`, async () => {
+for (const scenario of ["normal", "unplug", "excluded", "native-command", "windows-name", "windows-picker"]) test(`Local Agent policy: ${scenario}`, async () => {
   const unplugAfterFirstTool = scenario === "unplug";
   let modelCalls = 0;
   const modelServer = createServer((request, response) => {
@@ -48,7 +48,18 @@ for (const scenario of ["normal", "unplug", "excluded", "native-command"]) test(
   const toolRequests: unknown[] = [];
   let present = true;
   let proofCount = 0;
+  const windowsFolder='C:\\QA\\project-a';
+  const windows=scenario.startsWith('windows');
+  if (scenario==='windows-name') database.executionTasks[0].targetName=windowsFolder;
+  let folderReads=0;
   const presence = {
+    readinessMetadata(){return {platform:windows?'windows':'unknown'};},
+    async localConfiguration(scope:unknown,change:boolean) {
+      folderReads++;
+      assert.deepEqual(scope,{workspaceId:'workspace-a',userId:'user-a',deviceId:'device-a',installationId});
+      assert.equal(change,false);
+      return {targetName:windowsFolder};
+    },
     requireProof: async (scope: { userId: string; workspaceId: string; installationId: string }) => { proofCount++; assert.equal(scope.userId, "user-a"); assert.equal(scope.workspaceId, "workspace-a"); assert.equal(scope.installationId, installationId); if (!present) throw new Error("请插入 ONE Key"); },
     prepareLocalExecution: async (_deviceId: string, _taskId: string, computer: string) => { assert.equal(computer, installationId); return { targetName: "project-a", output: scenario === "native-command" ? "files_only" : undefined }; },
     executeLocalTool: async (_deviceId: string, _taskId: string, tool: string, args: unknown, computer: string) => { assert.equal(computer, installationId); toolRequests.push({ tool, args }); if (unplugAfterFirstTool) present = false; return { output: "README.md" }; },
@@ -56,20 +67,61 @@ for (const scenario of ["normal", "unplug", "excluded", "native-command"]) test(
   } as any;
   const service = new LocalAgentService(store, presence);
   try {
-    service.start("task-a");
+    await service.start("task-a");
     for (let attempt = 0; attempt < 200 && !["completed", "failed"].includes(database.executionTasks[0].status); attempt++) {
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
     assert.equal(database.executionTasks[0].status, unplugAfterFirstTool || scenario === "excluded" || scenario === "native-command" ? "failed" : "completed");
-    assert.equal(database.executionTasks[0].targetName, "project-a");
+    assert.equal(database.executionTasks[0].targetName, windows?windowsFolder:"project-a");
+    assert.equal(folderReads,windows?1:0);
     assert.deepEqual(toolRequests, scenario === "excluded" || scenario === "native-command" ? [] : [{ tool: "list_files", args: { path: ".", maxDepth: 2 } }]);
     assert.equal(database.modelUsageRecords.length, unplugAfterFirstTool ? 1 : 2);
+    for(const row of database.modelUsageRecords) assert.deepEqual(row.localExecution,{taskId:'task-a',round:0});
     assert.equal(modelCalls, unplugAfterFirstTool ? 1 : 2);
     assert.equal(proofCount, 2);
     assert.equal(database.powerAccounts[0].reservedMicros, 0);
     assert.match(database.executionEvents.at(-1)?.text ?? "", unplugAfterFirstTool ? /请插入 ONE Key/ : /已检查授权文件夹/);
   } finally {
     await new Promise<void>((resolve, reject) => modelServer.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
+test('Local Agent rejects a stale dispatch before reserving a worker or clearing the newer cancellation marker', async () => {
+  const task={id:'local-task',reportRound:3,status:'queued',targetName:'/QA/original'};
+  const db={executionTasks:[task]};
+  const service=new LocalAgentService({read:async()=>db} as any,{} as any);
+  (service as any).cancelled.set(task.id,3);
+  await assert.rejects(async()=>service.start(task.id,'old instruction',2),ExecutionRoundChangedError);
+  assert.equal(service.isRunning(task.id),false);
+  assert.equal((service as any).isCancelled(task),true);
+  assert.equal(task.status,'queued');
+});
+
+test('Local Agent keeps the bound working folder if the computer changed or lost it during preparation', async () => {
+  for(const reportRound of [0,2])for(const changed of ['/QA/unrelated','original',undefined]){
+    const owner={workspaceId:'w',userId:'u'};
+    const targetName=changed==='original'?'C:\\QA\\original':'/QA/original';
+    const task={...owner,id:'local-task',deviceId:'d',installationId,conversationId:'c',provider:'local_agent',
+      status:'queued',reportRound,targetName} as Database['executionTasks'][number];
+    const db={executionTasks:[task],conversations:[{...owner,id:'c',modelId:'stub',messages:[]}],
+      models:[{id:'stub',kind:'chat',enabled:true}],settings:{},executionEvents:[],auditLogs:[],messages:[],modelUsageRecords:[]} as unknown as Database;
+    const store={read:async()=>db,mutate:async<T>(fn:(data:Database)=>T)=>fn(db)};
+    let preparations=0,proofs=0,folderReads=0;
+    const service=new LocalAgentService(store,{
+      async prepareLocalExecution(){preparations++;return {targetName:changed};},
+      async localConfiguration(){folderReads++;return {targetName:'D:\\unrelated\\original'};},
+      async requireProof(){proofs++;throw new Error('unexpected model preparation');}
+    } as any);
+    await service.start(task.id,reportRound?'follow-up':undefined,reportRound);
+    for(let i=0;i<40&&service.isRunning(task.id);i++)await new Promise<void>(resolve=>setImmediate(resolve));
+    assert.equal(preparations,1);assert.equal(proofs,0);
+    assert.equal(task.status,'failed');assert.match(task.lastError!,/原工作文件夹/);
+    assert.equal(task.targetName,targetName);
+    assert.equal(folderReads,changed==='original'?1:0);
+    assert.equal(task.startedAt,undefined);
+    assert.equal(db.modelUsageRecords.length,0);
+    assert.equal(db.messages.length,1);
+    assert.doesNotMatch(db.messages[0].content,/unrelated/);
   }
 });
 

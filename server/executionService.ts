@@ -10,7 +10,22 @@ export const executionTerminal = (status: string) => ["completed", "failed", "ca
 export type ExecutionDeviceScope = Pick<ExecutionTask, 'workspaceId' | 'userId' | 'deviceId' | 'installationId'>;
 export class ExecutionRoundChangedError extends Error {
   readonly code = 'EXECUTION_ROUND_CHANGED';
-  constructor() { super('任务已进入新一轮，请先核对最新状态再停止；没有停止新一轮。'); }
+  constructor(action:'stop'|'continue'='stop') {
+    super(action==='continue'?'这件事的进度或工作文件夹已经变化。请查看最新结果再继续，本次没有启动新操作。':'任务已进入新一轮，请先核对最新状态再停止；没有停止新一轮。');
+  }
+}
+// Recheck inside the same mutation that increments the round. An old tab
+// may show an earlier result even after a later turn has already finished.
+export function assertContinuationRound(task:Pick<ExecutionTask,'reportRound'|'targetName'>,expected:unknown,folder?:string){
+  if(typeof expected!=='number'||!Number.isSafeInteger(expected)||expected<0||expected>=Number.MAX_SAFE_INTEGER
+    ||expected!==(task.reportRound??0)||!task.targetName?.trim()||task.targetName!==folder)
+    throw new ExecutionRoundChangedError('continue');
+}
+// Admission checks the previous result. Dispatch must stay on the new round
+// admitted by that exact request, even if a stop and another edit raced it.
+export function assertExecutionDispatchRound(task:Pick<ExecutionTask,'reportRound'>,expected:unknown) {
+  if(typeof expected!=='number'||!Number.isSafeInteger(expected)||expected<0||expected!==(task.reportRound??0))
+    throw new ExecutionRoundChangedError('continue');
 }
 const onExecutionDevice = (task: ExecutionTask, scope: ExecutionDeviceScope) => task.workspaceId === scope.workspaceId
   && task.userId === scope.userId && task.deviceId === scope.deviceId && task.installationId === scope.installationId;

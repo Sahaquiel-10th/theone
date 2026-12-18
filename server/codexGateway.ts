@@ -192,6 +192,7 @@ export class CodexGateway {
     try {
       await runBilledModel(this.store, { workspaceId: grant.workspaceId, userId: grant.userId, conversationId: grant.conversationId,
         model: billingModel, batchBudget: grant.batchBudget, input: { taskId: grant.id, round: grant.round, request: body }, activity: "codex_execution", requestId,
+        localExecution: {taskId:grant.id,round:grant.round},
         beforeReserve: db => {
           this.active(db, grant);
           const calls = db.modelUsageRecords.filter(row => row.workspaceId === grant.workspaceId && row.userId === grant.userId && row.requestId?.startsWith(prefix));

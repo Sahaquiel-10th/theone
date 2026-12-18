@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Database, ExecutionTask, Message } from './types.js';
 import { appendExecutionEvent, executionTerminal, saveExecutionReceipt } from './executionService.js';
 import { currentCodexGatewayFailure } from './codexGatewayFailure.js';
+import { executionAnswerMissing } from './executionResultState.js';
 
 export const terminalReceiptCapability = 'execution_terminal_receipt_v1';
 export const maxTerminalReceiptBytes = 512 * 1024;
@@ -90,6 +91,8 @@ function supplement(database: Database, task: ExecutionTask, receipt: TerminalRe
   const id = `execution_receipt_${task.id}_${receipt.round}_recovery_${receipt.receiptHash.slice(0, 24)}`;
   if (conversation.messages?.some(m => m.id === id)) return id;
   const explanation = !currentRound ? '这是较早一轮补回的执行结果，当前一轮保持不变。'
+    : task.status === 'cancelled' && !receipt.finalResponse.trim() && !receipt.error?.trim()
+      ? '电脑已确认这轮操作结束。已产生的修改不会自动撤销，任务不会自动重启。'
     : task.status === 'cancelled' ? '任务仍保持已取消；下面只是执行器补回的结果，已产生的修改不会自动撤销。'
     : task.status === 'completed' ? '连接恢复后，已补回本轮真实回答；是否达到目标请以验证证据为准。'
     : '连接恢复后，已补回执行器说明；本轮仍未完成或需要核对，不会自动重跑。';
@@ -147,7 +150,7 @@ export function acceptTerminalReceipt(database: Database, owner: TerminalOwner, 
       : '这轮还有工具没有确认结束，暂时不能算完成。请先核对本机文件，不要重复操作；不会自动重跑。';
   }
   if (canApply) {
-    const meaningful = receipt.finalResponse.trim() && !/^Codex 本轮已结束/.test(receipt.finalResponse.trim());
+    const meaningful = !executionAnswerMissing(receipt.finalResponse);
     task.status = receipt.outcome === 'cancelled' ? 'cancelled'
       : safetyHold || receipt.outcome === 'completed' && !meaningful ? 'failed' : receipt.outcome;
     task.finalResponse = receipt.finalResponse || undefined;
@@ -175,7 +178,11 @@ export function acceptTerminalReceipt(database: Database, owner: TerminalOwner, 
       text: receipt.finalResponse || receipt.error || '执行器本轮已结束，没有可确认的回答。', createdAt: timestamp });
     if (oldReceipt) task.terminalReceipt.receiptMessageId = supplement(database, task, receipt, timestamp, true);
     else { saveExecutionReceipt(database, task); task.terminalReceipt.receiptMessageId = `execution_receipt_${task.id}_${receipt.round}`; }
-  } else if (disposition === 'supplemental') {
+  } else if (disposition === 'supplemental' || (currentRound && firstForAttempt && interrupted
+    && task.status === 'cancelled' && !task.executionSafetyHold)) {
+    // A stop acknowledgement may have no body. Keep its wire disposition but
+    // give it fresh durable evidence: the earlier "still stopping" notice may
+    // already be read. A duplicate or a late prior round cannot clear it.
     const receiptMessageId = supplement(database, task, receipt, timestamp, currentRound);
     if (currentRound && firstForAttempt) {
       // A late terminal settles delivery, not an unknown child process. Keep

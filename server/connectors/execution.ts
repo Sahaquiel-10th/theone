@@ -1,9 +1,12 @@
 import type { OneKeyPresence } from "../oneKeyPresence.js";
 import type { LocalAgentService } from "../localAgentService.js";
 import type { ExecutionAdapter } from "./registry.js";
+import { assertExecutionDispatchRound } from "../executionService.js";
 
 export type ExecutionPresence = Pick<OneKeyPresence, "isConnected" | "supportsLocalAgent" | "startExecution" | "continueExecution" | "cancelExecution"> & { supportsCodex?: OneKeyPresence["supportsCodex"] };
-export type LocalExecutor = Pick<LocalAgentService, "start" | "cancel">;
+export type LocalExecutor = Pick<LocalAgentService, "cancel"> & {
+  start(...args: Parameters<LocalAgentService['start']>): void | Promise<void>;
+};
 
 export function executionConnectors(presence: ExecutionPresence, local: LocalExecutor, options: { preferCodex?: boolean } = {}): ExecutionAdapter[] {
   const providers = options.preferCodex ? ["codex", "local_agent"] as const : ["local_agent", "codex"] as const;
@@ -22,12 +25,16 @@ export function executionConnectors(presence: ExecutionPresence, local: LocalExe
       return { state: "transport_ready", code: "TRANSPORT_CONNECTED", message: "本机通道在线；运行环境、账号和目录权限仍需执行时确认", evidence: "transport" };
     },
     async dispatch(action, task, instruction, expectedRound) {
-      if (provider === "local_agent") {
-        if (action === "cancel") await local.cancel(task.id, expectedRound);
-        else local.start(task.id, action === "continue" ? instruction : undefined);
-      } else if (action === "start") await presence.startExecution(task.deviceId, task.id, task.instruction, task.installationId);
-      else if (action === "continue") await presence.continueExecution(task.deviceId, task.id, instruction!, task.installationId);
-      else await presence.cancelExecution(task.deviceId, task.id, task.installationId, expectedRound);
+      if (action === "cancel") {
+        if (provider === "local_agent") await local.cancel(task.id, expectedRound);
+        else await presence.cancelExecution(task.deviceId, task.id, task.installationId, expectedRound);
+        return;
+      }
+      const round = expectedRound ?? task.reportRound ?? 0;
+      assertExecutionDispatchRound(task, round);
+      if (provider === "local_agent") await local.start(task.id, action === "continue" ? instruction : undefined, round);
+      else if (action === "start") await presence.startExecution(task.deviceId, task.id, task.instruction, task.installationId, round);
+      else await presence.continueExecution(task.deviceId, task.id, instruction!, task.installationId, round);
     }
   }));
 }

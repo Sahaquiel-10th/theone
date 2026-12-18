@@ -47,6 +47,24 @@ test('history archive ignores busy tasks in other workspaces and other users in 
   assert.equal(target.archived, true);
 });
 
+test('archive waits for the original computer to settle a pending stop or disconnect', () => {
+  for (const status of ['cancelled','failed'] as const) {
+    const { db, target, local } = sample();
+    local.status = status;
+    local.deliveryAttempt = { id:'one', round:0, issuedAt:'now' };
+    local.transportInterruption = { attemptId:'one', round:0, reason:status==='cancelled'?'cancellation_pending':'socket_close', at:'now' };
+    db.executionTasks.push(local);
+    assert.throws(()=>setConversationArchive(db,target,true),/核对/);
+    assert.equal(target.archived,false);
+    local.transportInterruption = undefined;
+    local.executionSafetyHold = 'command_unconfirmed';
+    assert.throws(()=>setConversationArchive(db,target,true),/核对/);
+    local.executionSafetyHold = undefined;
+    setConversationArchive(db,target,true);
+    assert.equal(target.archived,true);
+  }
+});
+
 test('history archive protects a pending save after the worker stopped and ignores exhausted checks', () => {
   const { db, target, job } = sample();
   job.status = 'failed';
