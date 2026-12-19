@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="ocv-art" width="660" height="400" aria-hidden="true" focusable="false" viewBox="0 0 660 400" preserveAspectRatio="xMidYMid slice">
+<style>
+svg.ocv-art{display:block;max-width:none;flex:none;pointer-events:none;user-select:none;overflow:hidden;stroke:none;text-anchor:start;font-family:"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif;font-style:normal;letter-spacing:0;text-rendering:geometricPrecision}
+.ocv-art .ocv-label{font-size:25px;font-weight:600;letter-spacing:2px}
+.ocv-art .ocv-display{font-size:68px;font-weight:800;letter-spacing:-2px}
+.ocv-art .ocv-song{font-family:"Songti SC",STSong,"Noto Serif CJK SC",serif;font-size:67px;font-weight:700;letter-spacing:-2px}
+.ocv-art .ocv-index{font:italic 32px Georgia,serif}
+.ocv-art .ocv-digit{font:600 23px ui-monospace,Menlo,monospace;letter-spacing:1px}
+</style>
+    <defs>
+      <linearGradient id="ocv-2-blue" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#132133"/><stop offset="1" stop-color="#213850"/></linearGradient>
+      <pattern id="ocv-2-grid" width="36" height="39" patternUnits="userSpaceOnUse"><path d="M0 39V0H36" fill="none" stroke="#94afcb" opacity=".22" stroke-width="2"/></pattern>
+      <pattern id="ocv-2-cut" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(40)"><rect width="3" height="10" fill="#5b321c" opacity=".20"/></pattern>
+    </defs>
+    <rect width="660" height="400" fill="url(#ocv-2-blue)"/>
+    <path d="M36 82H624" stroke="#88a2bc" stroke-width="2"/>
+    <text x="36" y="56" class="ocv-label" fill="#f2f6ff">西窗店 · 经营周报</text>
+    <text x="625" y="55" text-anchor="end" class="ocv-digit" fill="#9bc5e7">W / 32</text>
+    <rect x="349" y="112" width="276" height="239" fill="url(#ocv-2-grid)"/>
+    <path d="M349 351H625" stroke="#96b3ce" stroke-width="2"/>
+    <path d="M387 156H454V121H521V223H602" fill="none" stroke="#a9c2da" stroke-dasharray="6 4" stroke-width="2"/>
+    <path d="M361 156H412V350H361Z" fill="#c2ccda"/>
+    <path d="M428 121H479V156H428Z" fill="#64d5b9"/>
+    <path d="M495 121H546V223H495Z" fill="#ff995f"/>
+    <path d="M495 121H546V223H495Z" fill="url(#ocv-2-cut)"/>
+    <path d="M562 223H613V350H562Z" fill="#8fbff0"/>
+    <path d="M371 156H412M438 121H479M505 121H546M572 223H613" fill="none" stroke="#fff" opacity=".24" stroke-width="3"/>
+    <path d="M520 145V197M505 182 520 197 535 182" fill="none" stroke="#69351f" stroke-width="5"/>
+    <g class="ocv-display" fill="#f3f6fd"><text x="31" y="179">多卖了，</text><text x="31" y="262">为什么</text><text x="31" y="345" fill="#ffa574">少赚了？</text></g></svg>

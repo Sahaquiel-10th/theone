@@ -1,4 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
+import {PanelsTopLeft} from 'lucide-react';
+import {CoverLift} from './CoverLift';
 import type {api as Api} from './oneApi';
 export type ProposalView={round:number;path:string;sameDevice:boolean;canCheck:boolean;messageId:string;title?:string;checkedAt?:string;amountGroups?:number;issue?:string};
 type Item={id:string;reportRound?:number;status:string;proposal?:ProposalView};
@@ -57,6 +59,10 @@ export function useLocalProposals(tasks:Item[],api:typeof Api,refresh:()=>void){
     state?.busy?checked?'正在核对原文件…':'正在检查这份网页…':state?.error||p.issue||
      (checked?state?.url?'预览已就绪，仅限这台电脑。':state?.done?.includes('打开')?state.done:'已检查手机和桌面布局、打印与跳转。':state?.done||'核对后再打开，不会重新制作。');
    return <section className="one-local-proposal" aria-label="本机方案">
+    {checked&&p.canCheck&&p.sameDevice&&<button type="button" className="proposal-mark" disabled={!!state?.busy}
+      aria-label={`预览${p.title||'这份方案'}`} onClick={()=>void act(task,true)}>
+      <CoverLift><PanelsTopLeft size={26} strokeWidth={1.45} aria-hidden="true"/></CoverLift>
+    </button>}
     <b>{checked?p.title:'网页待核对'}</b>
     <small>原项目文件夹 / {p.path}</small><p role="status">{label}</p>
     {checked&&<p>{p.amountGroups?`已核对 ${p.amountGroups} 组分项和合计。请对照原报价确认价格。`:'没有可核算的分项合计。关键事实请对照原材料确认。'}</p>}

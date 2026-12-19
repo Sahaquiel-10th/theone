@@ -1,5 +1,15 @@
 import {ApiError} from './oneApi';
 
+type SessionOwner={id:string;defaultWorkspaceId:string;role:string;enabled:boolean;access?:unknown};
+
+/** A tab notification never supplies identity. Compare the server's response
+ * to the exact scope that owns the draft, including company privileges. */
+export function sameWorkspaceSession(before:SessionOwner|null,after:SessionOwner,access?:unknown){
+  return !!before?.id && !!before.defaultWorkspaceId && before.enabled && after.enabled &&
+    before.id===after.id && before.defaultWorkspaceId===after.defaultWorkspaceId &&
+    before.role===after.role && JSON.stringify(before.access)===JSON.stringify(access);
+}
+
 export type KeyLoginState='start'|'expired'|'unavailable'|'disconnected'|'upgrade'|'offline'|'unknown'|'signed-out';
 
 /** A tab return must not race a one-use code with an unauthenticated GET.

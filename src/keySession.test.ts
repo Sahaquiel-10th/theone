@@ -3,7 +3,7 @@ import test from 'node:test';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {ApiError} from './oneApi';
-import {confirmLogout,keyLoginFailure,startKeyLogin} from './keySession';
+import {confirmLogout,keyLoginFailure,sameWorkspaceSession,startKeyLogin} from './keySession';
 import {KeyLogin} from './KeyLogin';
 import {WorkspaceStartup} from './WorkspaceStartup';
 
@@ -77,4 +77,19 @@ test('logout requires an explicit success receipt and never automatically resubm
     await assert.rejects(confirmLogout(async()=>value),/退出未确认/);
   }
   await confirmLogout(request);assert.equal(count,2);
+});
+
+test('a reopened Key can keep a draft only within the same confirmed active account and workspace',()=>{
+  const user={id:'person',defaultWorkspaceId:'personal',role:'user',enabled:true};
+  const access={workspaceId:'team',kind:'company',role:'employee'};
+  const owner={...user,access};
+  assert.equal(sameWorkspaceSession(owner,user,{...access}),true);
+  assert.equal(sameWorkspaceSession(user,user),true);
+  for(const change of [{id:'another'},{defaultWorkspaceId:'other'},{role:'admin'},{enabled:false}]){
+    assert.equal(sameWorkspaceSession(owner,{...user,...change},access),false);
+  }
+  for(const change of [undefined,{...access,workspaceId:'other'},{...access,role:'company_admin'}]){
+    assert.equal(sameWorkspaceSession(owner,user,change),false);
+  }
+  assert.equal(sameWorkspaceSession(null,user),false);
 });

@@ -28,11 +28,17 @@ import {useOneGreeting} from './OnePersonality';
 import {ResponseProgress} from './ResponseProgress';
 import {LocalTaskEmptyState} from './LocalTaskEmptyState';
 import {WorkspaceStartup} from './WorkspaceStartup';
+import {WakeEntry,prepareWake} from './WakeEntry';
+import {interruptWake,launcherEntry} from './wakeEntryState';
+import './wake-entry.css';
+import {useWorkspaceMotion} from './workspaceMotion';
+import './workspace-motion.css';
 import {workspaceStartupMode,workspaceDestinationPending} from './workspaceStartupState';
 import {PersonalMethods,type MethodCommands} from './PersonalMethods';
 import {IndustryExamples} from './IndustryExamples';
 import {useLocalProposals,type ProposalView} from './LocalProposalDelivery';
 import './industry-examples.css';
+import './cover-lift.css';
 import {IndustryWorkspaces} from './IndustryWorkspaces';
 import {primaryWorkspaceNavigation} from './industryWorkspaceState';
 import {closeWorkspacePanel,openWorkspacePanel,exitIndustryPageNavigation,industryWorkspaceFromHref,observeWorkspaceViewport,openIndustryPageNavigation,readIndustryPageNavigation,syncIndustryPageNavigation,type IndustryPageLocation,type OnePageSurface} from './industryPageNavigation';
@@ -208,7 +214,7 @@ import { buildTaskActivityRows, getSettledTaskTransitions, selectConversationExe
 import { OneCompanionEye as OneHeroEye } from "./OneCompanionEye";
 import { api, apiForUser, ApiError, expectUser, announceSessionChange, SESSION_EVENT, SESSION_STORAGE_KEY } from "./oneApi";
 import {KeyLogin,LogoutAction} from './KeyLogin';
-import {confirmLogout,keyLoginFailure,startKeyLogin,type KeyLoginState} from './keySession';
+import {confirmLogout,keyLoginFailure,sameWorkspaceSession,startKeyLogin,type KeyLoginState} from './keySession';
 import { chatSubmission, forgetChatSubmission, pendingChatSubmissions } from "./chatSubmission";
 import {coordinatorDrafts} from './coordinatorDrafts';
 import { ProfileNameEditor, BetaFeedbackControls, type AccountProfile, type ProfilePatch } from "./Onboarding";
@@ -662,7 +668,7 @@ function ExecutionDisclosure({ task, events, readNotice, stale, preparing, expan
 type TaskNotice = { id: string; conversationId: string; title: string; outcome: "reply" | "completed" | "failed" | "cancelled"; taskId?: string; read?: boolean };
 
 type RuntimeHandoff={pending?:RuntimeWait;recent?:RuntimeWait & {until:number}};
-function ChatApp({ user, onLogout, handoff }: { user: User; handoff: RuntimeHandoff; onLogout: () => Promise<void> }) {
+function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boolean; finishWake:()=>void; user: User; handoff: RuntimeHandoff; onLogout: () => Promise<void> }) {
   const guideEffectPreview=onboardingEffectPreview(window.location,document.documentElement.dataset.onePreviewMode);
   const [storyLaunchError,setStoryLaunchError]=useState(''),[storyLaunching,setStoryLaunching]=useState(false);
   const storyLaunchPending=useRef(false);
@@ -1147,6 +1153,14 @@ function ChatApp({ user, onLogout, handoff }: { user: User; handoff: RuntimeHand
     || coordinatorMetas.find(t=>t.id===task.taskId)?.updatedAt}));
   // Material-only animation: the coordinator and composer remain mounted in place.
   const fluidEnabled = startup==='workspace' && view === 'chat' && preview.enabled;
+  useWorkspaceMotion({enabled:fluidEnabled,scope:JSON.stringify([user.id,executionWorkspace]),coordinator,featureRuns});
+  const interrupted=interruptWake({
+    startup, issue:Boolean(error||coordinator.snapshotFailure||storyLaunchError),
+    recovery:Boolean(runtimeSuccess||runtimeUpdating||runtimeUpdateIssue||runtimeInstallError||handoff.pending),
+    otherDestination:view!=='chat'||industryPage.open||Boolean(workLayer)||demo.enabled
+  });
+  useLayoutEffect(()=>{if(waking&&interrupted)finishWake();},[waking,interrupted,finishWake]);
+  const wake=waking&&!interrupted?<WakeEntry onDone={finishWake} checkingUpdate={!runtimeUpdate&&!runtimeReadLost}/>:null;
   const legacyGuidePending=!!profile.onboarding.journey&&profile.onboarding.journey.stage!=='complete';
   const firstCurious=curiousChecked&&!storyHidden&&!hasSubmittedChat&&!conversations.length&&!profile.onboarding.completedAt&&!preview.state.dialogue.length&&(demo.enabled||coordinator.ready);
   const curiousVisible=view==='chat'&&workLayer!=='guide'&&!guideEffectPreview&&(!legacyGuidePending||curiousEntered)&&profileLoaded&&(curiousEntered||storyOpen||user.access?.kind!=='company'&&firstCurious);
@@ -2998,14 +3012,14 @@ function ChatApp({ user, onLogout, handoff }: { user: User; handoff: RuntimeHand
   // Until the authenticated first snapshot arrives, a missing feature flag is
   // unknown. Keep the new shell instead of briefly mounting the legacy app.
   // Admin/company/connector destinations also wait for work-layer adoption.
-  if(startup==='loading'||startup==='retry')return <WorkspaceStartup scene={fluidScene}
+  if(startup==='loading'||startup==='retry')return <>{wake}<WorkspaceStartup scene={fluidScene}
     waitingForSnapshot={!demo.enabled&&!coordinator.ready}
     failure={startup==='retry'?coordinator.snapshotFailure:undefined}
     onLogout={user.role==='admin'?onLogout:undefined}
     onRetry={async()=>{
       if(coordinator.snapshotFailure==='session'||coordinator.snapshotFailure==='key'&&user.role==='admin')window.dispatchEvent(new Event(SESSION_EVENT));
       else await coordinator.refresh();
-    }}/>;
+    }}/></>;
 
   function putDraft(text:string,expected:string){
     if(currentDraftRef.current.content!==expected||uploadingAttachments||coordinator.changingTopic||coordinator.state.pending||
@@ -3023,6 +3037,7 @@ function ChatApp({ user, onLogout, handoff }: { user: User; handoff: RuntimeHand
     });
   }
   return (
+    <>{wake}
     <PersonalMethods ref={methodCommands} api={api} enabled={!demo.enabled&&coordinator.enabled} key={JSON.stringify([user.id,executionWorkspace])}
       draft={content} topic={coordinator.snapshot?.topicId} tasks={coordinator.snapshot?.tasks??[]} onDraft={putDraft}>
     <IndustryExamples enabled={!demo.enabled&&coordinator.enabled} draft={content} topic={coordinator.snapshot?.topicId} onDraft={putDraft}>
@@ -3335,7 +3350,7 @@ function ChatApp({ user, onLogout, handoff }: { user: User; handoff: RuntimeHand
       {preview.enabled?<FeatureHandoff transfer={featureTransfer} target={()=>document.querySelector<HTMLElement>('.studio-composer .composer-energy-shell')}  onComplete={()=>setFeatureTransfer(current=>current?.id===featureTransfer?.id?null:current)}/>:null}
     </main>
     </IndustryExamples>
-    </PersonalMethods>
+    </PersonalMethods></>
   );
 }
 
@@ -4261,10 +4276,25 @@ function ModelsTab({ models, reload }: { models: Model[]; reload: () => Promise<
   );
 }
 
+// Keep the old tree mounted, but conceal it and block input until the server
+// confirms who reopened ONE in another tab.
+function SessionCheck(){
+  const dialog=useRef<HTMLDialogElement>(null);
+  useLayoutEffect(()=>{
+    const node=dialog.current!;
+    node.showModal();
+    return ()=>node.close();
+  },[]);
+  return <dialog className="one-session-check" aria-label="正在确认当前账号" ref={dialog} onCancel={e=>e.preventDefault()}>正在确认当前账号…</dialog>;
+}
+
 function App() {
   const [user, setUser] = useState<User | null>(null);
   const privateApi = useMemo(() => user ? apiForUser(user.id,user.access?.workspaceId??user.defaultWorkspaceId) : api, [user?.id,user?.access?.workspaceId]);
   const [booting, setBooting] = useState(true);
+  const [keyLaunch,setKeyLaunch]=useState(false);
+  const [checkingSession,setCheckingSession]=useState(false);
+  const finishWake=useCallback(()=>setKeyLaunch(false),[]);
   const [bootMessage, setBootMessage] = useState("加载中…");
   const [loginState, setLoginState] = useState<KeyLoginState>('start');
   const [recoveryLogin, setRecoveryLogin] = useState(false);
@@ -4286,10 +4316,15 @@ function App() {
     if(exchanging.current){exchanging.current.verifyOnReturn();return;}
     const generation = ++bootGeneration.current;
     quietCheck.current=quiet;
+    setCheckingSession(false);
     expectUser(""); if (!quiet) setBooting(true); setUser(null);
     const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ""));
     const loginCode = fragment.get("one-key");
+    setKeyLaunch(false);
     if (loginCode) window.history.replaceState({}, "", `${window.location.pathname}${window.location.search}`);
+    const launch=launcherEntry(!!loginCode&&!quiet&&!recovering.current,window.location.pathname,
+      (performance.getEntriesByType?.('navigation')?.[0] as PerformanceNavigationTiming|undefined)?.type);
+    if(launch)prepareWake();
     try {
       setBootMessage(loginCode ? "正在验证 ONE Key…" : "正在连接…");
       if(loginCode)exchanging.current=startKeyLogin(async()=>{
@@ -4302,6 +4337,7 @@ function App() {
       },checkLogin);
       const result=await (exchanging.current?.result??checkLogin());
       if (generation !== bootGeneration.current) return;
+      setKeyLaunch(launch);
       expectUser(result.user.id,result.access?.workspaceId??result.user.defaultWorkspaceId); setUser({...result.user,access:result.access}); setRecoveryLogin(false); setUpdateRecovery("");setLoginState('start');
     } catch (error) {
       if (generation !== bootGeneration.current) return;
@@ -4326,21 +4362,23 @@ function App() {
   useEffect(() => {
     void boot();
     const changed = () => { void boot(); };
-    // The new resident opens a fresh tab. Recheck identity first, then let the
-    // original tab reconcile the exact receipt even if the next status read fails.
+    // Reopening a Key creates a new tab. Preserve unsent work in this tab
+    // only on a confirmed match. An update still checks its own receipt.
     const storage = async(event: StorageEvent) => {
       if(event.key!==SESSION_STORAGE_KEY)return;
       const before=currentUser.current;
       const recent=handoff.recent&&handoff.recent.until>Date.now()?handoff.recent:undefined;
       const wait=handoff.pending??recent;
-      if(!before||!wait){changed();return;}
+      if(!before){changed();return;}
+      setCheckingSession(!wait);
+      setKeyLaunch(false);
       const generation=++bootGeneration.current;
       try{
         const next=await checkLogin();
         if(generation!==bootGeneration.current)return;
-        if(next.user.id===before.id&&next.user.defaultWorkspaceId===before.defaultWorkspaceId&&
-          JSON.stringify(next.access)===JSON.stringify(before.access)&&next.user.role===before.role){
-          window.dispatchEvent(new Event('one-runtime-reconnected'));
+        if(sameWorkspaceSession(before,next.user,next.access)){
+          setCheckingSession(false);
+          if(wait)window.dispatchEvent(new Event('one-runtime-reconnected'));
           return;
         }
       }catch{/* On identity loss use the normal session boundary. */}
@@ -4356,7 +4394,7 @@ function App() {
       }
       const generation=bootGeneration.current;
       void checkLogin().then(result => {
-        if (generation===bootGeneration.current&&(result.user.id !== currentUser.current?.id || JSON.stringify(result.access)!==JSON.stringify(currentUser.current?.access))) void boot();
+        if (generation===bootGeneration.current&&!sameWorkspaceSession(currentUser.current,result.user,result.access)) void boot();
       }).catch(error => {
         if (generation===bootGeneration.current&&error instanceof ApiError && error.status === 401) void boot();
       });
@@ -4379,7 +4417,7 @@ function App() {
     ? <Login onDone={next => { bootGeneration.current++;expectUser(next.id,next.defaultWorkspaceId);setUser(next);setRecoveryLogin(false);setUpdateRecovery('');setLoginState('start');announceSessionChange(); }} onBack={()=>setRecoveryLogin(false)}/>
     : <KeyLogin state={loginState} update={updateRecovery} onCheck={()=>void boot()} onAdmin={()=>setRecoveryLogin(true)}/>;
   return (
-    <PrivateApiContext.Provider value={privateApi}><ChatApp handoff={handoff}
+    <PrivateApiContext.Provider value={privateApi}><ChatApp handoff={handoff} waking={keyLaunch} finishWake={finishWake}
       key={`${user.id}:${user.access?.workspaceId??user.defaultWorkspaceId}:${user.access?.role??user.role}`}
       user={user}
       onLogout={async() => {
@@ -4387,9 +4425,9 @@ function App() {
         await confirmLogout(privateApi);
         if(generation!==bootGeneration.current)return;
         bootGeneration.current++;
-        expectUser(""); setUser(null); setUpdateRecovery(''); setRecoveryLogin(false);setLoginState('signed-out');announceSessionChange();
+        expectUser(""); setCheckingSession(false); setKeyLaunch(false); setUser(null); setUpdateRecovery(''); setRecoveryLogin(false);setLoginState('signed-out');announceSessionChange();
       }}
-    /></PrivateApiContext.Provider>
+    />{checkingSession?<SessionCheck/>:null}</PrivateApiContext.Provider>
   );
 }
 

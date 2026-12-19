@@ -1,0 +1,4 @@
+.wake-loading{position:fixed;inset:0;z-index:10050;background:#101317;display:grid;place-items:end center;padding-bottom:max(10vh,32px)}
+.wake-loading button{padding:10px 22px;font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#ccd6df;background:#ffffff09;border:1px solid #ffffff30;border-radius:30px;cursor:pointer}
+#root[data-waking=true] main[data-fluid-desktop=true] .one-fluid-eye-art,
+#root[data-waking=true] main[data-fluid-desktop=false] .studio-presence .companion-art {visibility:hidden}

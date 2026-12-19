@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="ocv-art" width="660" height="400" aria-hidden="true" focusable="false" viewBox="0 0 660 400" preserveAspectRatio="xMidYMid slice">
+<style>
+svg.ocv-art{display:block;max-width:none;flex:none;pointer-events:none;user-select:none;overflow:hidden;stroke:none;text-anchor:start;font-family:"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif;font-style:normal;letter-spacing:0;text-rendering:geometricPrecision}
+.ocv-art .ocv-label{font-size:25px;font-weight:600;letter-spacing:2px}
+.ocv-art .ocv-display{font-size:68px;font-weight:800;letter-spacing:-2px}
+.ocv-art .ocv-song{font-family:"Songti SC",STSong,"Noto Serif CJK SC",serif;font-size:67px;font-weight:700;letter-spacing:-2px}
+.ocv-art .ocv-index{font:italic 32px Georgia,serif}
+.ocv-art .ocv-digit{font:600 23px ui-monospace,Menlo,monospace;letter-spacing:1px}
+</style>
+    <defs>
+      <pattern id="ocv-3-rain" patternUnits="userSpaceOnUse" width="46" height="60" patternTransform="rotate(24)"><path d="M5 3V24M28 30V44" stroke="#7197b6" stroke-width="4" stroke-linecap="round"/></pattern>
+    </defs>
+    <rect width="660" height="400" fill="#fffdf5"/>
+    <path d="M411 0H660V400H309L378 262Z" fill="#e2edf2"/>
+    <path d="M411 0H660V286H365Z" fill="url(#ocv-3-rain)"/>
+    <path d="M36 34H217V82H36Z" fill="#ffe04a"/>
+    <text x="51" y="67" class="ocv-label" fill="#172539">场地方案 B</text>
+    <g class="ocv-display" fill="#142538"><text x="31" y="179">下雨时，</text><text x="31" y="264">队伍怎么走？</text></g>
+    <g transform="rotate(13 527 151)" stroke="#173145" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M526 43V245Q525 278 497 278Q472 278 472 253" stroke-width="11" fill="none"/>
+      <path d="M406 180C409 20 643 20 647 180Q616 154 587 180Q557 154 526 180Q496 154 466 180Q435 154 406 180Z" fill="#ffdf39" stroke-width="6"/>
+      <path d="M526 60Q467 88 466 180Q496 154 526 180Q557 154 587 180Q585 88 526 60Z" fill="#ffed87" stroke-width="5"/>
+      <path d="M526 60V180" fill="none" stroke-width="5"/>
+    </g>
+    <path d="M49 342H292L322 312H407L437 342H600" fill="none" stroke="#1653a1" stroke-width="12" stroke-linejoin="round"/>
+    <path d="M585 320 625 342 585 364Z" fill="#1653a1"/>
+    <circle cx="50" cy="342" r="13" stroke="#1653a1" stroke-width="6" fill="#fffdf5"/>
+    <circle cx="224" cy="342" r="14" stroke="#182338" stroke-width="5" fill="#ffdf39"/>
+    <circle cx="489" cy="342" r="14" stroke="#182338" stroke-width="5" fill="#ffdf39"/></svg>

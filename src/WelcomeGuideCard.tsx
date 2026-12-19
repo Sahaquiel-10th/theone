@@ -3,6 +3,7 @@ import {createPortal} from 'react-dom';
 import {BookOpen,Download,FileText,Share2,Workflow,X} from 'lucide-react';
 import {api,authenticatedBlob} from './oneApi';
 import {confirmAction} from './ConfirmAction';
+import {CoverLift} from './CoverLift';
 import {guideDraftFromMessage} from './guideDraft';
 
 type Preview={html:string;name:string;shared:boolean;shareable?:boolean;report?:boolean;posterAvailable?:boolean};
@@ -91,7 +92,11 @@ export function WelcomeGuideCard({id,title,kind='web',showShareAction=false,comp
   async function revoke(){if(!options.shareable)return;setBusy(true);setError('');try{await request(`/api/welcome-pages/${encodeURIComponent(id)}/share`,{method:'DELETE'});setShare('');setPreview(old=>old?{...old,shared:false}:old);}catch(e){setError(e instanceof Error?e.message:'分享暂时没关闭。');}finally{setBusy(false);}}
   return <>
     <section className={`welcome-guide-card${compact?' welcome-guide-card-compact':''}`} data-visual-kind={kind}>
-      <span className="welcome-guide-card-icon"><Icon size={compact?20:24} aria-hidden="true"/></span>
+      <span className="welcome-guide-card-icon">
+        {compact?<Icon size={20} aria-hidden="true"/>:<button type="button" className="one-cover-open" aria-label={`预览${displayName}`} onClick={()=>opener.current?.click()}>
+          <CoverLift><Icon size={24} aria-hidden="true"/></CoverLift>
+        </button>}
+      </span>
       <div>
         <strong>{displayName}</strong>
         <small>{caption??(welcome?'图文成果 · 可以打开、放大和保存':flow?'流程图 · 可下载 SVG 原图':'互动网页 · 下载后可离线查看')}</small>

@@ -46,27 +46,42 @@ export function FluidCompanionLogo() {
     }
     function follow(event:PointerEvent){if(event.pointerType!=='mouse'||!fineQuery.matches||reducedQuery.matches)return;pointer={x:event.clientX,y:event.clientY};resolveTarget();}
     function release(){pointer=null;pressed=false;resolveTarget();}
+    let halo:Animation|undefined;
+    function acknowledge(){
+      const now=performance.now();
+      if(!reducedQuery.matches&&now-lastBlinkAt>500){blinkAt=now;lastBlinkAt=now;wake();}
+    }
+    function response(event:Event){
+      if(stage!=='rest'||document.hidden||reducedQuery.matches)return;
+      acknowledge();
+      if((event as CustomEvent).detail!=='completed'||halo?.playState==='running')return;
+      // Paint on the round SVG only. The parent owns position and migration.
+      halo=logo!.animate?.([
+        {boxShadow:'0 0 0 0 transparent'},
+        {boxShadow:'0 0 0 2px var(--fluid-eye-white), 0 0 9px 2px var(--fluid-eye-white)',offset:.28},
+        {boxShadow:'0 0 0 8px transparent, 0 0 14px 4px transparent'}
+      ],{duration:520,easing:'ease-out'});
+    }
     function press(event:PointerEvent){
       if(!currentTrigger(event.target)||stage!=='rest')return;
       pressed=true;focused=false;
-      const now=performance.now();
       // A click is acknowledged once. Passing over the logo never replays a greeting.
-      if(!reducedQuery.matches&&now-lastBlinkAt>500){blinkAt=now;lastBlinkAt=now;}
+      acknowledge();
       resolveTarget();
     }
     function lift(){if(pressed){pressed=false;resolveTarget();}}
     function focus(event:FocusEvent){const trigger=currentTrigger(event.target);focused=!!trigger?.matches(':focus-visible');resolveTarget();}
     function blur(){focused=false;resolveTarget();}
-    function preferences(){if(frame)cancelAnimationFrame(frame);frame=0;blinkAt=null;pointer=null;motion=restingLogoMotion();resolveTarget();render();}
+    function preferences(){halo?.cancel();if(frame)cancelAnimationFrame(frame);frame=0;blinkAt=null;pointer=null;motion=restingLogoMotion();resolveTarget();render();}
     function visibility(){
-      if(document.hidden){if(frame)cancelAnimationFrame(frame);frame=0;blinkAt=null;pointer=null;pressed=false;motion=restingLogoMotion();render();}
+      if(document.hidden){halo?.cancel();if(frame)cancelAnimationFrame(frame);frame=0;blinkAt=null;pointer=null;pressed=false;motion=restingLogoMotion();render();}
       else resolveTarget();
     }
     // Geometry remains the authority; only react when its actual owner/stage changes.
     const observer=new MutationObserver(()=>{
       if(owner===scene.dataset.eyeOwner&&stage===scene.dataset.eyeStage)return;
       owner=scene.dataset.eyeOwner;stage=scene.dataset.eyeStage;focused=false;pressed=false;
-      if(stage!=='rest'){blinkAt=null;pointer=null;motion=restingLogoMotion();render();}
+      if(stage!=='rest'){halo?.cancel();blinkAt=null;pointer=null;motion=restingLogoMotion();render();}
       resolveTarget();
     });
     observer.observe(scene,{attributes:true,attributeFilter:['data-eye-owner','data-eye-stage']});
@@ -76,6 +91,7 @@ export function FluidCompanionLogo() {
     window.addEventListener('blur',release);
     document.addEventListener('pointerleave',release);
     document.addEventListener('visibilitychange',visibility);
+    scene.addEventListener('one-workspace-response',response);
     scene.addEventListener('pointerdown',press,{passive:true});
     scene.addEventListener('focusin',focus);scene.addEventListener('focusout',blur);
     reducedQuery.addEventListener('change',preferences);fineQuery.addEventListener('change',preferences);
@@ -84,6 +100,7 @@ export function FluidCompanionLogo() {
       disposed=true;if(frame)cancelAnimationFrame(frame);observer.disconnect();
       window.removeEventListener('pointermove',follow);window.removeEventListener('pointerup',lift);window.removeEventListener('pointercancel',release);window.removeEventListener('blur',release);
       document.removeEventListener('pointerleave',release);document.removeEventListener('visibilitychange',visibility);
+      halo?.cancel();scene.removeEventListener('one-workspace-response',response);
       scene.removeEventListener('pointerdown',press);scene.removeEventListener('focusin',focus);scene.removeEventListener('focusout',blur);
       reducedQuery.removeEventListener('change',preferences);fineQuery.removeEventListener('change',preferences);
     };

@@ -1,0 +1,20 @@
+.one-cover,.one-cover-face{display:block;position:relative;width:100%;height:100%;border-radius:inherit}
+.one-cover-face{pointer-events:none;isolation:isolate}
+.one-cover img{display:block;width:100%;height:auto;border-radius:inherit}
+@media (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference) {
+  .one-cover-face{transition:transform .28s cubic-bezier(.2,.76,.23,1),box-shadow .21s}
+  .one-cover-face::after{content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;opacity:0;
+    background:radial-gradient(ellipse 72% 110% at var(--cover-x,30%) var(--cover-y,10%),#fff4,transparent 74%);
+    transition:opacity .21s}
+  .one-cover:hover .one-cover-face{transform:perspective(800px) translateY(-2px) rotateX(var(--cover-pitch,0deg)) rotateY(var(--cover-yaw,0deg));transition-duration:.15s;
+    box-shadow:0 10px 18px -6px #25333b33,0 3px 6px #192d3216,0 0 0 1px #1d303113}
+  .one-cover:hover .one-cover-face::after{opacity:1}
+  .one-cover:active .one-cover-face{transform:scale(.99)}
+}
+.one-local-proposal .proposal-mark{float:left;margin:0 14px 8px 0;width:60px;height:72px;padding:0;border:0;background:none}
+.one-local-proposal .proposal-mark .one-cover-face{display:grid;place-items:center;border-radius:10px;background:linear-gradient(140deg,#355863,#1c3c42);color:#e3eeea;box-shadow:inset 0 1px #fff3}
+.one-local-proposal .proposal-mark .one-cover-face::before{position:absolute;content:"";top:10px;left:12px;width:15px;height:2px;background:#f7d96c}
+.one-local-proposal .proposal-mark:disabled{cursor:wait}
+.welcome-guide-card .welcome-guide-card-icon .one-cover-face{display:grid;place-items:center;background:#e7eddd}
+.welcome-guide-card .welcome-guide-card-icon button.one-cover-open{height:100%;width:100%;min-height:0;padding:0;margin:0;background:none;border:none;color:inherit;border-radius:inherit;display:block}
+.welcome-guide-card .welcome-guide-card-icon:has(.one-cover-open){background:transparent}

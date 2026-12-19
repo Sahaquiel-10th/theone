@@ -1,0 +1,72 @@
+/* The hit boxes, the fluid seams and the text stay put. Only the ink reacts. */
+main.one-fluid-workspace #one-studio-send:enabled:is(:hover,:active) {transform:none}
+main.one-fluid-workspace #one-studio-send>svg {pointer-events:none}
+main.one-fluid-workspace :is(.studio-attach:has(input:enabled),.method-result-actions>button:enabled,.studio-suggestions>button:enabled):active {
+  background-color:var(--fluid-hover);
+}
+@media (prefers-reduced-motion:no-preference) {
+  main.one-fluid-workspace .studio-composer .composer-row {transition:border-color .17s,box-shadow .22s}
+  main.one-fluid-workspace.one-studio.one-shell[data-fluid-scene] .fluid-canvas .studio-composer:not([data-feature-armed="true"]) .composer-row:focus-within {
+    box-shadow:inset 0 1px 0 #ffffff42,0 0 0 3px color-mix(in srgb,var(--fluid-focus) 11%,transparent),0 8px 26px #1327350c;
+  }
+  main.one-fluid-workspace .method-result-actions>[data-method-saved="true"]>svg {
+    transform-origin:center;
+    animation:one-method-checked .26s cubic-bezier(.18,.7,.28,1);
+  }
+  main.one-fluid-workspace .composer-attachments .attachment-chip {animation:one-draft-appears .18s ease-out}
+}
+@keyframes one-method-checked {from{opacity:.35;transform:scale(.62)}65%{transform:scale(1.1)}to{opacity:1;transform:scale(1)}}
+@keyframes one-draft-appears {from{opacity:.5}to{opacity:1}}
+
+@media (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference) {
+  main.one-fluid-workspace .studio-composer:not([data-feature-armed="true"]) .composer-row::after,
+  main.one-fluid-workspace .studio-suggestions>button::before {
+    content:"";position:absolute;pointer-events:none;border-radius:inherit;opacity:0;
+    transition:opacity .2s;z-index:-1;
+  }
+  main.one-fluid-workspace .studio-composer:not([data-feature-armed="true"]) .composer-row::after {
+    inset:0;
+    background:radial-gradient(ellipse 100px 26px at var(--one-glint-x,50%) 0%,#ffffffae,transparent);
+  }
+  main.one-fluid-workspace.execution-shell .studio-composer:not([data-feature-armed="true"]) .composer-row::after {
+    background:radial-gradient(ellipse 100px 26px at var(--one-glint-x,50%) 0%,#cde2f426,transparent);
+  }
+  main.one-fluid-workspace .studio-suggestions>button {position:relative;isolation:isolate}
+  main.one-fluid-workspace .studio-suggestions>button::before {
+    inset:3px -8px;border-radius:10px;
+    background:radial-gradient(ellipse 116px 54px at var(--one-glint-x,50%) 35%,#ffffff45,transparent),#ffffff21;
+  }
+  main.one-fluid-workspace.execution-shell .studio-suggestions>button::before {
+    background:radial-gradient(ellipse 116px 54px at var(--one-glint-x,50%) 35%,#ffffff12,transparent),var(--fluid-hover);
+  }
+  main.one-fluid-workspace .studio-composer:not([data-feature-armed="true"]) .composer-row:hover::after,
+  main.one-fluid-workspace .studio-suggestions>button:enabled:hover::before {opacity:1}
+  main.one-fluid-workspace #one-studio-send:enabled:hover {
+    box-shadow:inset 0 1px #fff6,var(--one-send-x,0px) 3px 10px #13273626;
+  }
+  main.one-fluid-workspace #one-studio-send:enabled>svg,
+  main.one-fluid-workspace :is(.fluid-rail-top,.fluid-rail-bottom,.studio-compose-tools-left,.method-result-actions)>:is(button,label)>svg:first-child,
+  main.one-fluid-workspace :is(.composer-execute,.destination-trigger)>svg:first-child,
+  main.one-fluid-workspace .coordinator-task-link>span[aria-hidden] {
+    transition:transform .21s cubic-bezier(.18,.7,.28,1);
+  }
+  main.one-fluid-workspace #one-studio-send:enabled:hover>svg {
+    transform:translate(var(--one-send-x,0px),var(--one-send-y,0px));
+  }
+  main.one-fluid-workspace #one-studio-send:enabled:active>svg {transform:scale(.93)}
+  main.one-fluid-workspace :is(.fluid-rail-top,.fluid-rail-bottom,.studio-compose-tools-left,.method-result-actions)>button:enabled:not([aria-current]):hover>svg:first-child,
+  main.one-fluid-workspace :is(.composer-execute:enabled,.destination-trigger:enabled,.studio-attach:has(input:enabled)):hover>svg:first-child {
+    transform:translateY(-1.4px);
+  }
+  main.one-fluid-workspace .coordinator-task-link:hover>span[aria-hidden] {transform:translate(1.4px,-1.4px)}
+  main.one-fluid-workspace :is(.composer-attachments .attachment-chip,.coordinator-attachment[data-attachment-state="ready"]) {
+    transition:border-color .18s,box-shadow .18s;
+  }
+  main.one-fluid-workspace :is(.composer-attachments .attachment-chip,.coordinator-attachment[data-attachment-state="ready"]):is(:hover,:focus-within) {
+    border-color:color-mix(in srgb,var(--fluid-ink) 15%,var(--fluid-line));
+    box-shadow:0 2px 6px #14222d0a;
+  }
+}
+@media (prefers-reduced-motion:reduce),(hover:none) {
+  main.one-fluid-workspace.one-studio .studio-suggestions button:hover i {transition:none;transform:none}
+}

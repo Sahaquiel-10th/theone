@@ -1,0 +1,134 @@
+.one-wake {
+  --pad: clamp(22px, 3.2vw, 58px);
+  position: fixed;
+  inset: 0;
+  z-index: 10050;
+  isolation: isolate;
+  color-scheme: dark;
+  color: #eef1f4;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+}
+.one-wake:focus {outline: none}
+.one-wake [hidden] {display: none}
+.one-wake button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  background: none;
+  border: none;
+  margin: 0;
+  padding: 0;
+}
+.one-wake button:focus-visible {outline: 2px solid #f4d55f; outline-offset: 4px}
+.one-wake-matte, .one-wake-world, .one-wake-metal, .one-wake-lens {
+  position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none;
+}
+.one-wake-matte {
+  background: radial-gradient(ellipse 60% 70% at 50% 45%, #252c34 0%, #161b21 47%, #0e1115 84%, #0d1014);
+  z-index: 1;
+}
+.one-wake-world {z-index: 2; display: block}
+.one-wake-metal {
+  z-index: 2;
+  background: radial-gradient(ellipse at 36% 9%, #fff 0%, #c1cbd4 15%, #6c7889 24%, #242a32 46%, #131a1f 49%, #84909f 60%, #d0d7dd 76%, #101318 90%);
+  overflow: hidden;
+  border-radius: 50%;
+  inset: auto;
+  box-shadow: inset 1px 2px 7px #fff9, inset -2px -3px 10px #0e131bd4;
+}
+.one-wake-friend {
+  position: absolute; z-index: 3; left: 0; top: 0; transform-origin: 0 0;
+  will-change: transform; overflow: visible; pointer-events: none;
+}
+.one-wake-friend svg {width: 100%; height: 100%; display: block; overflow: visible}
+.one-wake-lens {pointer-events: auto; z-index: 5; inset: auto; left: 0; top: 0; border-radius: 50%; transform-origin: 0 0}
+.one-wake-mast {
+  position: absolute; z-index: 6; top: max(env(safe-area-inset-top), clamp(25px, 4.4vh, 53px));
+  left: max(env(safe-area-inset-left), var(--pad)); height: 36px; display: flex; align-items: center;
+  pointer-events: none; color: #f3f4f4;
+}
+.one-wake-mast svg {width: 63px; height: 21px}
+.one-wake-launch {
+  position: absolute; z-index: 7; bottom: max(calc(env(safe-area-inset-bottom) + 19px), 10.4%);
+  left: 50%; transform: translateX(-50%); text-align: center;
+  display: flex; flex-direction: column; gap: 15px; align-items: center; white-space: nowrap;
+}
+.one-wake .one-wake-run {
+  border-radius: 50px; position: relative; min-height: 48px; padding: 0 28px;
+  display: flex; align-items: center; gap: 12px; letter-spacing: .035em; font-weight: 500; font-size: 15px;
+  color: #f3f5f8;
+  background: linear-gradient(170deg,#ffffff18,#ffffff08 48%,#ffffff0c), #191e24;
+  box-shadow: inset 0 .85px 0 #ffffff45, inset 0 -1px 1px #ffffff18, 0 0 0 1px #ffffff12, 0 4px 14px #0002;
+  transition: box-shadow .23s, background-color .2s, transform .15s ease-out;
+  overflow: hidden;
+}
+.one-wake-run::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(ellipse 65% 90% at var(--beam,50%) 0%,#ffffff20,transparent); opacity: 0; transition: opacity .2s;
+}
+.one-wake-run svg {color: #f6d963; width: 13px; height: 14px; position: relative}
+.one-wake-run:active {transform: scale(.974)}
+.one-wake-timing {display: flex; gap: 11px; align-items: center; font-size: 12px; color: #abb4c0; line-height: 20px}
+.one-wake-timing i {height: 11px; width: 1px; background: currentColor; opacity: .4}
+.one-wake .one-wake-direct {color: #d0d8e1; min-height: 26px}
+.one-wake-direct:hover {text-decoration: underline; text-underline-offset: 3px}
+.one-wake-line {
+  position: absolute; bottom: 1px; left: 12%; width: 76%; height: 1px;
+  background: #ffe78a9c; transform-origin: 0 50%; transform: scaleX(0);
+}
+.one-wake-controls {
+  position: absolute; z-index: 7; display: flex; gap: 4px; border-radius: 24px;
+  bottom: max(calc(env(safe-area-inset-bottom) + 15px), 29px); right: max(env(safe-area-inset-right), var(--pad));
+}
+.one-wake-controls button {border-radius: 21px; min-width: 38px; height: 36px; color: #bbc4ce; font-size: 13px}
+.one-wake-controls svg {
+  display: block; margin: auto; width: 16px; height: 16px; fill: none;
+  stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
+}
+.one-wake-controls .one-wake-skip {display: none; padding: 0 13px}
+.one-wake[data-phase=playing] :is(.one-wake-launch,.one-wake-mast,.one-wake-lens),
+.one-wake[data-paused] .one-wake-pause svg:first-child,
+.one-wake:not([data-paused]) .one-wake-pause svg:last-child {display: none}
+.one-wake[data-phase=playing] .one-wake-controls {
+  top: max(env(safe-area-inset-top), clamp(25px, 4.4vh, 53px)); bottom: auto; background: #161d24b8;
+}
+.one-wake[data-phase=playing] .one-wake-controls button {display: block; color: #f3f5f8}
+@media (hover:hover) and (pointer:fine) {
+  .one-wake-controls button:hover {color: #fff; background-color: #ffffff10}
+  .one-wake .one-wake-run:hover {
+    box-shadow: inset 0 1px 0 #ffffff65, inset 0 -1px 1px #ffffff25, 0 0 0 1px #ffffff21, 0 7px 22px #0002;
+    background-color: #232931;
+  }
+  .one-wake-run:hover::before {opacity: 1}
+}
+@media (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference) {
+  .one-wake-run :is(span,svg) {transition: transform .22s cubic-bezier(.2,.76,.23,1)}
+  .one-wake-run:hover :is(span,svg) {transform: translate(var(--sx,0),var(--sy,0))}
+}
+@media (max-width:580px) {
+  .one-wake {--pad: 20px}
+  .one-wake-mast, .one-wake[data-phase=playing] .one-wake-controls {top: max(22px, env(safe-area-inset-top))}
+  .one-wake-mast svg {width: 49px; height: 16px}
+  .one-wake-launch {bottom: max(calc(env(safe-area-inset-bottom) + 40px), 11.4%)}
+  .one-wake .one-wake-run {min-height: 46px}
+  .one-wake-controls {bottom: max(calc(env(safe-area-inset-bottom) + 9px), 16px)}
+}
+@media (max-height:550px) {
+  .one-wake-mast, .one-wake[data-phase=playing] .one-wake-controls {top: 14px}
+  .one-wake .one-wake-run {min-height: 38px; font-size: 13px; padding: 0 20px}
+  .one-wake-launch {bottom: 5%; gap: 3px}
+  .one-wake-timing {font-size: 11px}
+  .one-wake-controls {bottom: 4%}
+}
+@media (max-height:370px) {.one-wake-launch {bottom: 3%}}
+@media (prefers-reduced-motion:reduce) {
+  .one-wake .one-wake-run, .one-wake-run::before {transition: none; transform: none}
+}

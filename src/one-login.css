@@ -228,3 +228,6 @@
 .workspace-startup-status .account-signout button { border-color: transparent; background: transparent; }
 .account-preferences .settings-security-entry:has(.account-signout [role=alert]) { flex-wrap: wrap; }
 .account-preferences .settings-security-entry:has(.account-signout [role=alert]) .settings-tabs { flex-wrap: wrap; max-width: 100%; }
+
+dialog.one-session-check,dialog.one-session-check::backdrop { background:#f6f5f1; }
+dialog.one-session-check { border:0; margin:auto; font-size:14px; color:#464944; }

@@ -1,5 +1,6 @@
 import {createContext,useContext,useState,useRef,useEffect,type ReactNode} from 'react';
 import {ArrowUpRight,X} from 'lucide-react';
+import {CoverLift} from './CoverLift';
 import {exampleDraft,examples} from './industryExamplesData';
 
 type Request={draft:string;topic?:string};
@@ -30,9 +31,12 @@ export function IndustryExamples({children,draft,topic,enabled,onDraft}:Request&
    {source&&enabled?<dialog ref={dialog} className="industry-samples" aria-labelledby="sample-title" onClose={()=>select(undefined)}
     onCancel={close} onKeyDown={e=>{if(e.key==='Escape')e.stopPropagation();}}>
     <header><h2 id="sample-title">行业案例</h2><button type="button" onClick={close} aria-label="关闭案例"><X size={18}/></button></header>
-    <nav aria-label="选择案例">{examples.map((e,i)=><button type="button" key={e.id} aria-pressed={index===i} onClick={()=>{setIndex(i);setError('');}}>{e.name}</button>)}</nav>
+    <nav aria-label="选择案例">{examples.map((e,i)=><button type="button" key={e.id} aria-pressed={index===i} onClick={()=>{setIndex(i);setError('');}}>
+      <CoverLift><img src={`/industry-examples/${e.id}-cover.svg`} width="660" height="400" alt="" draggable="false"/></CoverLift>
+      <span>{e.name}</span>
+    </button>)}</nav>
     <div className="sample-body">
-      <a className={`example-cover is-${active.id}`} href={`/industry-examples/${active.id}.html`} target="_blank" rel="noopener noreferrer">
+      <a className="example-cover" href={`/industry-examples/${active.id}.html`} target="_blank" rel="noopener noreferrer">
         <span>{active.audience}</span><strong>{active.title}</strong><p>{active.detail}</p>
         <b>打开示例成品 <ArrowUpRight aria-hidden size={18}/></b>
       </a>

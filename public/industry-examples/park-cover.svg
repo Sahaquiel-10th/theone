@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="ocv-art" width="660" height="400" aria-hidden="true" focusable="false" viewBox="0 0 660 400" preserveAspectRatio="xMidYMid slice">
+<style>
+svg.ocv-art{display:block;max-width:none;flex:none;pointer-events:none;user-select:none;overflow:hidden;stroke:none;text-anchor:start;font-family:"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif;font-style:normal;letter-spacing:0;text-rendering:geometricPrecision}
+.ocv-art .ocv-label{font-size:25px;font-weight:600;letter-spacing:2px}
+.ocv-art .ocv-display{font-size:68px;font-weight:800;letter-spacing:-2px}
+.ocv-art .ocv-song{font-family:"Songti SC",STSong,"Noto Serif CJK SC",serif;font-size:67px;font-weight:700;letter-spacing:-2px}
+.ocv-art .ocv-index{font:italic 32px Georgia,serif}
+.ocv-art .ocv-digit{font:600 23px ui-monospace,Menlo,monospace;letter-spacing:1px}
+</style>
+    <defs>
+      <pattern id="ocv-1-slats" width="25" height="120" patternUnits="userSpaceOnUse"><rect width="25" height="120" fill="#89a59a"/><path d="M0 0V120" stroke="#2b574c" stroke-width="7"/></pattern>
+      <g id="ocv-1-leaf"><path d="M0 0Q-8-29-49-30Q-33 0 0 0" fill="#84a578"/><path d="M0 0Q12-30 44-26Q26 2 0 0" fill="#bed197"/></g>
+    </defs>
+    <rect width="660" height="400" fill="#faf6e9"/>
+    <path fill="#d5dfbc" d="M389 0H660V400H279Q374 371 397 241Z"/>
+    <circle fill="#f7be58" cx="570" cy="107" r="63"/>
+    <path d="M660 267V400H0V387Q195 374 330 298L462 227Z" fill="#f0d8a3"/>
+    <path d="M438 152H660V289H438Z" fill="#f8eacd"/>
+    <path d="M463 181H660V287H463Z" fill="url(#ocv-1-slats)"/>
+    <path d="M431 151H660V166H431Z" fill="#234f46"/>
+    <path d="M397 288H660" stroke="#496951" stroke-width="4"/>
+    <path d="M223 382 397 327H441L351 379 575 333H619L424 389H234Z" fill="#c5aa74"/>
+    <path d="M400 335Q422 167 404 79M412 187Q423 132 485 86M408 134 330 68" fill="none" stroke="#264e40" stroke-width="14"/>
+    <path d="M249-8Q231 49 316 50Q304 101 390 97Q454 173 504 87Q559 79 549 24Q557 6 574-8Z" fill="#42785a"/>
+    <path d="M318-9Q302 34 383 54Q404 83 448 71Q483 30 527 34Q568 48 626-9Z" fill="#285641"/>
+    <use href="#ocv-1-leaf" transform="translate(359 72) rotate(13) scale(.78)"/>
+    <use href="#ocv-1-leaf" transform="translate(452 109) rotate(-11) scale(.87)"/>
+    <use href="#ocv-1-leaf" transform="translate(490 48) rotate(-18) scale(.65)"/>
+    <use href="#ocv-1-leaf" transform="translate(404 22) rotate(-10) scale(.65)"/>
+    <path d="M457 331H641M467 335V362M631 335V362M463 316H636" stroke="#294d41" stroke-width="9"/>
+    <path d="M534 327 514 350 509 363M554 327 538 358" stroke="#243f38" stroke-width="12" fill="none"/>
+    <circle cx="549" cy="251" r="17" fill="#244538"/>
+    <path d="M536 271Q570 258 579 326H518Z" fill="#bb522c"/>
+    <path d="M509 286 536 295 561 287V310L535 318 512 308Z" fill="#fff6d7"/>
+    <path d="M536 295V318" stroke="#e0ba83" stroke-width="2"/>
+    <text x="36" y="59" class="ocv-label" fill="#9e4923">梧桐园区</text>
+    <path d="M36 83H229" stroke="#ae6a47" stroke-width="2"/>
+    <g class="ocv-song" fill="#193e35"><text x="31" y="171">午休的</text><text x="31" y="252">四十五分钟</text></g>
+    <text class="ocv-index" x="38" y="332" fill="#345c4c">12:15 — 13:00</text></svg>

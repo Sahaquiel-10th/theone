@@ -91,7 +91,7 @@ function SaveControl({candidate,session,position}:{candidate:MethodCandidate;ses
     {receipt?.value.deletedAt?<span role="status">已从我的做法移除</span>:null}
     <button type="button" onClick={()=>setConfirmRestore(true)}>恢复{label}做法</button>
    </>:record?<>
-    <span role="status"><Check size={14} aria-hidden="true"/>{label?label+' · ':''}已存到我的做法</span>
+    <span role="status" data-method-saved={receipt?.undo && receipt.value.revision===record.revision || undefined}><Check size={14} aria-hidden="true"/>{label?label+' · ':''}已存到我的做法</span>
     <button type="button" onClick={()=>session.show({methodId:record.id})}>查看</button>
     {receipt?.undo&&receipt.value.revision===record.revision?<button type="button" onClick={()=>revise('delete')}>撤销</button>:null}
    </>:<button type="button" title="私有保存步骤和验收要求，不会重新执行" onClick={write}>
