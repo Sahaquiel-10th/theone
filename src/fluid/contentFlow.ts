@@ -61,7 +61,9 @@ export function useFluidContentFlow(canvas:RefObject<HTMLDivElement|null>,enable
       assistant.dataset.fluidReadingWidth=column.width.toFixed(1);
       // Paragraphs get a local CSS shape: their individual lines can use the
       // recovered upper/lower region. Rich blocks keep a safe rectangular area.
-      const blocks=assistant.querySelectorAll<HTMLElement>('.coordinator-message.user, .coordinator-message.assistant > *, .coordinator-history-button, .coordinator-messages > [data-task-dispatch-anchor], .studio-presence, .studio-composer, .curious-footer, .curious-session-divider, .studio-suggestions, .attention-receipt-slot');
+      // Inline timeline rows (handoffs, topic markers, progress) sit beside
+      // messages, so they need their own exclusion at their actual height.
+      const blocks=assistant.querySelectorAll<HTMLElement>('.coordinator-message.user, .coordinator-message.assistant > *, .coordinator-messages > :not(.coordinator-message), .studio-presence, .studio-composer, .curious-footer, .studio-suggestions, .attention-receipt-slot');
       for(const block of blocks){
         const rect=block.getBoundingClientRect(),top=rect.top-origin.top,bottom=rect.bottom-origin.top;
         if(bottom<0||top>layout.height)continue;
@@ -98,7 +100,7 @@ export function useFluidContentFlow(canvas:RefObject<HTMLDivElement|null>,enable
     }
     function observe(){
       observer.disconnect();observer.observe(root!);
-      root!.querySelectorAll<HTMLElement>('.studio-assistant,.coordinator-messages,.coordinator-message,.coordinator-message > *, .studio-composer,.curious-footer').forEach(el=>observer.observe(el));
+      root!.querySelectorAll<HTMLElement>('.studio-assistant,.coordinator-messages,.coordinator-messages > *,.coordinator-message > *, .studio-composer,.curious-footer').forEach(el=>observer.observe(el));
       schedule();
     }
     const mutations=new MutationObserver(observe);mutations.observe(root,{childList:true,subtree:true,characterData:true});

@@ -199,6 +199,7 @@ import './fluid-work-layers.css';
 import './fluid-flow-integration.css';
 import './fluid-workflow-system.css';
 import './fluid-control-rhythm.css';
+import './fluid/rail-clearance.css';
 import './fluid/fluid-work-layer-arrival.css';
 import './conversation-clarity.css';
 import './ux-clarity.css';
@@ -1156,7 +1157,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
   useWorkspaceMotion({enabled:fluidEnabled,scope:JSON.stringify([user.id,executionWorkspace]),coordinator,featureRuns});
   const interrupted=interruptWake({
     startup, issue:Boolean(error||coordinator.snapshotFailure||storyLaunchError),
-    recovery:Boolean(runtimeSuccess||runtimeUpdating||runtimeUpdateIssue||runtimeInstallError||handoff.pending),
+    update:{busy:runtimeUpdating,issue:runtimeUpdateIssue,waiting:handoff.pending,installError:runtimeInstallError},
     otherDestination:view!=='chat'||industryPage.open||Boolean(workLayer)||demo.enabled
   });
   useLayoutEffect(()=>{if(waking&&interrupted)finishWake();},[waking,interrupted,finishWake]);
@@ -2833,7 +2834,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
     if(!runtimeNotice||!runtimeUpdate)return null;
     if(runtimeSuccess)return <section className="one-runtime-update completed" role="status">
       <span className="one-runtime-update-icon"><Check size={16}/></span>
-      <span><strong>ONE 已升级至 {runtimeUpdate.current?.version}</strong><small>新版已连接，可以继续使用。</small></span>
+      <span><strong>启动器已更新</strong><small>{runtimeUpdate.current?.version} · 已连接</small></span>
       <button type="button" onClick={()=>{
         try{rememberRuntimeNotice(localStorage,runtimeOwner,runtimeSuccess);}catch{/* Optional browser storage. */}
         setRuntimeSuccess('');

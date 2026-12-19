@@ -1,0 +1,29 @@
+/* The 56px toggle is centred 4px outside the rail. The transparent rail
+   must not intercept the inside half of the toggle, even while collapsing. */
+main.one-fluid-workspace[data-fluid-desktop="true"] .fluid-rail {
+  pointer-events: none;
+}
+main.one-fluid-workspace[data-fluid-desktop="true"] .fluid-rail > :is(.fluid-rail-top,.fluid-rail-bottom,.fluid-rail-tasks) {
+  pointer-events: auto;
+}
+
+/* Keep the scrolling viewport, including its scrollbar, clear of the eye.
+   8px rail padding + 28px margin allows for the 24px hit area and handoff. */
+main.one-fluid-workspace[data-fluid-desktop="true"] .fluid-rail-tasks {
+  margin-inline-end: 28px;
+  overflow-x: hidden;
+}
+
+/* Give up vertical padding before scrolling. The number of account links
+   varies with permissions, so the available height is set by the flex rail. */
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="true"] .fluid-rail-tasks > button {
+  flex: 0 1 54px;
+  min-height: 44px;
+  padding-block: 4px;
+  align-content: center;
+}
+@media (max-height: 600px) {
+  main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="true"] .fluid-rail-tasks {
+    gap: 4px;
+  }
+}

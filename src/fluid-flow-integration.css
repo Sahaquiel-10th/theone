@@ -32,6 +32,31 @@ main.one-fluid-workspace .fluid-runtime-notices .one-runtime-update small,main.o
 main.one-fluid-workspace .fluid-runtime-notices .one-runtime-update-detail{flex-basis:100%;min-width:0}
 main.one-fluid-workspace .fluid-runtime-notices .one-runtime-update button{font-size:13px;min-height:36px;flex-shrink:0;white-space:nowrap;background:var(--fluid-accent);color:var(--fluid-on-accent,#242513)}
 main.one-fluid-workspace .fluid-runtime-notices .one-runtime-update{position:static;transform:none;inset:auto;display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start;width:100%;max-width:100%;min-height:0;margin:0;padding:12px;font-size:11px;border:1px solid var(--fluid-line);border-radius:14px;background:var(--fluid-hover);box-shadow:none;color:var(--fluid-ink)}
+/* Keep the confirmation and its action in one row even when both pockets
+   are open on a short display. Pending updates keep their full instructions. */
+main.one-fluid-workspace .fluid-runtime-notices .one-runtime-update.completed {
+  display:grid;
+  grid-template-columns:24px minmax(0,1fr) auto;
+  align-items:center;
+  gap:6px;
+  padding:10px 8px;
+}
+main.one-fluid-workspace .fluid-runtime-notices .completed .one-runtime-update-icon {width:24px;height:24px;border-radius:9px}
+main.one-fluid-workspace .fluid-runtime-notices .one-runtime-update.completed small {font-size:12px}
+main.one-fluid-workspace .fluid-runtime-notices .one-runtime-update.completed button {padding:7px 10px}
+/* A scroll timeline is inactive for a list that fits. Remove the soft edge
+   at the end of a long list so the last action stays completely visible. */
+@supports (animation-timeline:scroll(self)) {
+  @keyframes one-activity-more-below {
+    0%,99.99% {mask-image:linear-gradient(black calc(100% - 18px),transparent)}
+    100% {mask-image:none}
+  }
+  main.one-fluid-workspace[data-fluid-desktop="true"] .fluid-activity-panel > .fluid-panel-content {
+    animation:one-activity-more-below auto linear;
+    animation-timeline:scroll(self);
+    scroll-padding-bottom:18px;
+  }
+}
 main.one-fluid-workspace .fluid-feature-runs{display:flex;flex-direction:column;gap:7px;min-height:0;overflow:auto;flex-shrink:0;max-height:160px}
 main.one-fluid-workspace .fluid-feature-runs article{display:flex;align-items:flex-start;gap:6px;border-bottom:1px solid var(--fluid-line);padding:8px 0}
 main.one-fluid-workspace .fluid-feature-runs article>button{display:flex;flex-direction:column;gap:4px;flex:1;min-width:0;border:0;padding:0;background:transparent;text-align:left;color:var(--fluid-ink);cursor:pointer;font:inherit}

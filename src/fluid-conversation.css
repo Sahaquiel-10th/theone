@@ -25,9 +25,12 @@ main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="true"] .fluid-
   margin-left: var(--fluid-reading-offset, max(0px, calc((100% - 800px) / 4)));
   margin-right: 0;
 }
-main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="true"] .coordinator-messages > :is(.coordinator-history-button,[data-task-dispatch-anchor]) {
-  max-width: min(100%, var(--fluid-block-width, var(--fluid-reading-measure, calc((100% + 800px) / 2))));
-  margin-left: var(--fluid-reading-offset, max(0px, calc((100% - 800px) / 4)));
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="true"] .coordinator-messages > :not(.coordinator-message) {
+  --fluid-row-measure: min(100%, var(--fluid-block-width, var(--fluid-reading-measure, calc((100% + 800px) / 2))));
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: max(0px, calc(var(--fluid-row-measure) - var(--fluid-row-inset, 0px)));
+  margin-left: calc(var(--fluid-reading-offset, max(0px, calc((100% - 800px) / 4))) + var(--fluid-row-inset, 0px));
   margin-right: 0;
 }
 main.one-fluid-workspace.one-shell.one-studio .coordinator-messages .coordinator-message {

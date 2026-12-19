@@ -7,8 +7,12 @@ export function launcherEntry(redeemed:boolean, path:string, navigation?:string)
 }
 
 export function interruptWake(state:{
-  startup: WorkspaceStartupMode; issue:boolean; recovery:boolean; otherDestination:boolean;
+  startup: WorkspaceStartupMode; issue:boolean; otherDestination:boolean;
+  update:{busy:boolean;issue:string;waiting?:{version:string};installError?:string};
 }){
-  return state.issue || state.recovery || state.otherDestination ||
+  // A connected launcher may keep returning an old confirmation for 24 hours.
+  // An unread success notice can wait until the workspace is visible.
+  const {busy,issue,waiting,installError}=state.update;
+  return state.issue || Boolean(busy||issue||waiting||installError) || state.otherDestination ||
     state.startup==='retry' || state.startup==='legacy';
 }
