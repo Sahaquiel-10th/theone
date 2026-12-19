@@ -3,6 +3,12 @@ import type {IndustryWorkspaceId} from './industryWorkspaceState';
 import {clearTeachingWorkbenchParams} from './teachingWorkbenchNavigation';
 
 export type OnePageSurface='chat'|'things'|'features'|'avatars'|'account'|'admin'|'company'|'agents'|'agentEditor';
+// Platform management is an explicit visit. Company owners retain their
+// separate company home when no deep link or tab history takes precedence.
+export function defaultWorkspaceSurface(accessRole?:string):'chat'|'company'{
+  return accessRole==='company_admin'?'company':'chat';
+}
+
 export type IndustryPageLocation={open:boolean;workspace:IndustryWorkspaceId|null;surface:OnePageSurface};
 type NavigationRecord={version:1;scopeKey:string;surface:OnePageSurface;fromChat?:true};
 export type IndustryNavigationBrowser={

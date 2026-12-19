@@ -41,7 +41,7 @@ import './industry-examples.css';
 import './cover-lift.css';
 import {IndustryWorkspaces} from './IndustryWorkspaces';
 import {primaryWorkspaceNavigation} from './industryWorkspaceState';
-import {closeWorkspacePanel,openWorkspacePanel,exitIndustryPageNavigation,industryWorkspaceFromHref,observeWorkspaceViewport,openIndustryPageNavigation,readIndustryPageNavigation,syncIndustryPageNavigation,type IndustryPageLocation,type OnePageSurface} from './industryPageNavigation';
+import {defaultWorkspaceSurface,closeWorkspacePanel,openWorkspacePanel,exitIndustryPageNavigation,industryWorkspaceFromHref,observeWorkspaceViewport,openIndustryPageNavigation,readIndustryPageNavigation,syncIndustryPageNavigation,type IndustryPageLocation,type OnePageSurface} from './industryPageNavigation';
 import type {IndustryWorkspaceId} from './industryWorkspaceState';
 import {CommerceIndustryTool} from './CommerceIndustryTool';
 import {ThingsPanel} from './ThingsPanel';
@@ -855,7 +855,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const industryScopeKey=`${user.id}:${user.access?.workspaceId??user.defaultWorkspaceId}`;
-  const defaultOneSurface:OnePageSurface=user.access?.role==='company_admin'?'company':user.role==='admin'?'admin':'chat';
+  const defaultOneSurface=defaultWorkspaceSurface(user.access?.role);
   const [industryPage,setIndustryPage]=useState(()=>readIndustryPageNavigation(window,industryScopeKey,defaultOneSurface).page);
   const industryPageRef=useRef(industryPage);industryPageRef.current=industryPage;
   const [industryVisited,setIndustryVisited]=useState(industryPage.open);

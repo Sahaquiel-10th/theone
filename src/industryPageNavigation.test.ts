@@ -5,7 +5,7 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {createServer} from 'vite';
 import type {IndustryWorkspaces as IndustryComponent} from './IndustryWorkspaces';
-import {openWorkspacePanel,closeWorkspacePanel,exitIndustryPageNavigation,industryWorkspaceFromHref,observeWorkspaceViewport,openIndustryPageNavigation,readIndustryPageNavigation,syncIndustryPageNavigation,type IndustryNavigationBrowser} from './industryPageNavigation';
+import {defaultWorkspaceSurface,openWorkspacePanel,closeWorkspacePanel,exitIndustryPageNavigation,industryWorkspaceFromHref,observeWorkspaceViewport,openIndustryPageNavigation,readIndustryPageNavigation,syncIndustryPageNavigation,type IndustryNavigationBrowser} from './industryPageNavigation';
 
 function browserAt(href='https://one.example/?task=task-a#task:task-a'){
   const entries=[{href,state:null as unknown}],storage=new Map<string,string>();let index=0;
@@ -21,6 +21,30 @@ function browserAt(href='https://one.example/?task=task-a#task:task-a'){
   };
   return {browser,entries,back(){if(index>0)index--;},forward(){if(index<entries.length-1)index++;}};
 }
+
+test('a fresh platform administrator starts in chat and can explicitly open and close management',()=>{
+  const {browser,entries,forward}=browserAt('https://one.example/');
+  const home=defaultWorkspaceSurface('platform_admin');
+  assert.equal(readIndustryPageNavigation(browser,'operator',home).page.surface,'chat');
+  assert.equal(syncIndustryPageNavigation(browser,'operator',home).surface,'chat');
+  assert.equal(entries.length,1);
+  assert.equal(openWorkspacePanel(browser,'operator','admin').surface,'admin');
+  assert.equal(syncIndustryPageNavigation(browser,'operator',home).surface,'admin');
+  closeWorkspacePanel(browser,'operator',true);
+  assert.equal(syncIndustryPageNavigation(browser,'operator',home).surface,'chat');
+  forward();
+  assert.equal(syncIndustryPageNavigation(browser,'operator',home).surface,'admin');
+  // A fresh Key exchange consumes the fragment and discards the old tab destination.
+  browser.history.replaceState({},'','/');
+  assert.equal(syncIndustryPageNavigation(browser,'operator',home).surface,'chat');
+});
+
+test('management is never a platform login fallback and connector returns still win',()=>{
+  for(const role of [undefined,'platform_admin','personal','employee'])assert.equal(defaultWorkspaceSurface(role),'chat');
+  assert.equal(defaultWorkspaceSurface('company_admin'),'company');
+  const {browser}=browserAt('https://one.example/?knowledge=notion&status=connected');
+  assert.equal(syncIndustryPageNavigation(browser,'operator',defaultWorkspaceSurface('platform_admin')).surface,'account');
+});
 
 test('the directory and registered workflow URLs route inside ONE',()=>{
   const base='https://one.example/';
