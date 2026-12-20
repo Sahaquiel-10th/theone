@@ -79,7 +79,8 @@ import {runtimeNoticeSeen, rememberRuntimeNotice} from './runtimeNoticeMemory';
 import {executionNeedsReview} from './executionReview';
 import {executionCanContinue,executionContinuationRequest,executionCancellationRequest,executionForHandoff,executionRecovery,executionResumeInstruction} from './executionRecovery';
 import {ExecutionReconcileStop} from './ExecutionReconcileStop';
-import {withTaskFollowUps} from './taskFollowUp';
+import {withTaskFollowUps,reminderTargets} from './taskFollowUp';
+import {RailReminder,ReminderResult,ShelveAllReminders} from './TaskReminderControls';
 import {FollowUpList,TopicControl} from './TaskRecordControls';
 import './task-record-controls.css';
 import {TaskTransferRail, dismissibleReceiptIds, visibleTransfers, transferSettled, type Transfer} from './TaskTransferRail';
@@ -267,6 +268,7 @@ type Model = {
   imagePowerPerCall?: number;
   costImagePowerPerCall?: number;
   hasApiKey: boolean;
+  canUseChannel?: boolean;
   createdAt: string;
 };
 
@@ -905,12 +907,6 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
   const [removedFromDraft,setRemovedFromDraft]=useState(false);
   const [uploadingAttachments, setUploadingAttachments] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [shelvedReminder,setShelvedReminder]=useState('');
-  useEffect(()=>{
-    if(!shelvedReminder)return;
-    const timer=window.setTimeout(()=>setShelvedReminder(''),8000);
-    return ()=>window.clearTimeout(timer);
-  },[shelvedReminder]);
   const [archiveFeedback, setArchiveFeedback] = useState<Pick<Conversation, 'title' | 'archived'> | null>(null);
   useEffect(() => {
     if (!archiveFeedback) return;
@@ -1175,7 +1171,9 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
     setFluidAttention(old=>({target:owner,version:old.version+1}));
   }
   const fluidFeedback = visibleTransfers(uniqueTransfers);
-  const waitingCount=fluidFeedback.filter(task=>task.followUp).length;
+  const pendingReminders=reminderTargets(fluidFeedback);
+  const waitingCount=pendingReminders.length;
+  const shelveAllReminders=()=>void coordinator.shelveReminders(pendingReminders);
   const fluidReminderCount=unviewedResultCount+attentionCount+featureRuns.filter(run=>run.status!=='pending').length;
   const fluidLocalTask = runningExecutions.find(task=>task.id===takeoverTaskId) || runningExecutions[0] || executionTasks.find(task=>task.id===executionAppearance.waiting?.id) || executionTasks.find(task=>task.id===takeoverTaskId) || executionTask;
   const fluidDesktop = fluidSize.viewportWidth>=1100 && fluidSize.viewportHeight>=584;
@@ -1906,11 +1904,10 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
   }
   async function dismissTaskReminder(task:Transfer){
     if(!task.followUp)return coordinator.acknowledge(task.taskId,dismissibleReceiptIds(uniqueTransfers,task.taskId));
-    await coordinator.setFollowUp(task,'shelved');
-    setShelvedReminder(task.id);
+    await coordinator.shelveReminders(reminderTargets([task]));
   }
   function openHistory(){
-    setShelvedReminder('');
+    coordinator.setReminderReceipt(null);
     setShowArchived(false);setHistoryQuery('');setArchiveFeedback(null);
     if(industryPageRef.current.open)leaveIndustryPage('chat');
     else if(preview.enabled&&workLayer)closeWorkLayer();
@@ -2902,7 +2899,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
                 {archiveFeedback.archived ? '查看归档' : '查看任务记录'}
               </button>
             </p> : null}
-            {coordinator.enabled&&!showArchived?<FollowUpList items={waiting} onOpen={id=>void openLinkedTask(id)} onChange={coordinator.setFollowUp}
+            {coordinator.enabled&&!showArchived?<FollowUpList items={waiting} shelving={coordinator.shelving} searching={!!historyQuery.trim()} onOpen={id=>void openLinkedTask(id)} onChange={coordinator.setFollowUp}
               archiveFor={id=>{
                 const c=visibleConversations.find(item=>item.id===id);
                 return c ? ()=>archiveConversation(c) : undefined;
@@ -3084,7 +3081,15 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
         <div className="fluid-rail-top">
           {primaryWorkspaceNavigation.map(item=>{const Icon=({chat:MessageSquare,things:Folder,features:Sparkles,workbenches:LayoutGrid,avatars:Users})[item.id];return <button type="button" key={item.id} title={item.label} aria-label={item.label} aria-current={(industryPage.open?item.id==='workbenches':item.id==='chat'?!workLayer:workLayer===item.id)?'page':undefined} onClick={()=>openSurface(item.id)}><Icon size={19}/><span>{item.label}</span>{item.id==='things'&&fluidReminderCount?<i className="fluid-task-dot" aria-label={`${fluidReminderCount} 条待查看动态`}/>:null}</button>;})}
         </div>
-        <div className="fluid-rail-tasks" aria-label="待处理任务"><small className="fluid-rail-section-label">任务进展</small>{fluidFeedback.slice(0,4).map(task=><button type="button" key={task.id} title={task.title} onClick={()=>void openLinkedTask(task.taskId)}><span aria-hidden="true">{transferSettled(task.state)?'•':'·'}</span><strong>{task.title}</strong><small>{task.followUp?'待处理':transferSettled(task.state)?'待查看':'处理中'}</small></button>)}{featureRuns.slice(0,2).map(run=><button type="button" key={`feature:${run.operationId}`} title={run.name} onClick={()=>openFeatureRun(run.operationId)}><span aria-hidden="true">•</span><strong>{run.name}</strong><small>{run.status==='pending'?'处理中':'待查看'}</small></button>)}</div>
+        <div className="fluid-rail-tasks" aria-label="待处理任务">
+          {waitingCount?<div className="fluid-rail-reminder-tools"><small>任务进展</small>
+            <ShelveAllReminders count={waitingCount} busy={coordinator.shelving} onShelve={shelveAllReminders}/>
+          </div>:<small className="fluid-rail-section-label">任务进展</small>}
+          {fluidFeedback.slice(0,4).map(task=>task.followUp?
+            <RailReminder key={task.id} task={task} busy={coordinator.shelving} onOpen={()=>void openLinkedTask(task.taskId)} onShelve={()=>void dismissTaskReminder(task)}/>:
+            <button type="button" key={task.id} title={task.title} onClick={()=>void openLinkedTask(task.taskId)}><span aria-hidden="true">{transferSettled(task.state)?'•':'·'}</span><strong>{task.title}</strong><small>{transferSettled(task.state)?'待查看':'处理中'}</small></button>)}
+          {featureRuns.slice(0,2).map(run=><button type="button" key={`feature:${run.operationId}`} title={run.name} onClick={()=>openFeatureRun(run.operationId)}><span aria-hidden="true">•</span><strong>{run.name}</strong><small>{run.status==='pending'?'处理中':'待查看'}</small></button>)}
+        </div>
         <div className="fluid-rail-bottom">{fluidDesktop?<>
           <button type="button" title={waitingCount?`任务记录 · ${waitingCount} 件待处理`:"任务记录"} aria-label="任务记录" onClick={openHistory}><Archive size={18}/><span>任务记录</span>{waitingCount?<i className="fluid-task-dot" aria-hidden="true"/>:null}</button>
           <button type="button" title="设置" aria-label="设置" onClick={()=>openSurface('account')}><Settings size={18}/><span>设置</span></button>
@@ -3193,7 +3198,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
 
 {!curiousVisible&&preview.enabled&&preview.state.dialogue.length>0?renderMainConversation():null}
         {coordinator.removedTask?<p role="status">任务已删除，历史保留。<button type="button" onClick={()=>void coordinator.restoreTask().then(()=>refresh()).catch(e=>setError(e.message))}>恢复任务（不会自动重跑）</button></p>:null}
-{!fluidEnabled ? coordinator.enabled && view==='chat' ? <TaskTransferRail tasks={uniqueTransfers} busy={Boolean(isComposing || coordinator.state.pending)} departureAnchor={()=>document.querySelector<HTMLElement>('[data-task-dispatch-anchor]') || document.querySelector<HTMLElement>('.studio-presence')} returnAnchor={()=>document.querySelector<HTMLElement>('[data-task-return-anchor]') || document.querySelector<HTMLElement>('.coordinator-message.assistant:last-of-type')} recentReportedReceiptIds={coordinator.snapshot?.recentReportedReceiptIds} onReadAll={readAllTaskMessages} onOpenAll={openHistory} onDismiss={dismissTaskReminder} onOpen={id=>void openLinkedTask(id)} onStop={async(task,source)=>{const local=executionTasks.find(t=>t.id===task.id&&isExecutionRunning(t));if(local)await cancelExecution(source,local);else await coordinator.stopTask(task.taskId);}} onReport={ids=>coordinator.report(ids)} /> : null : null}
+{!fluidEnabled ? coordinator.enabled && view==='chat' ? <TaskTransferRail tasks={uniqueTransfers} busy={Boolean(isComposing || coordinator.state.pending)} departureAnchor={()=>document.querySelector<HTMLElement>('[data-task-dispatch-anchor]') || document.querySelector<HTMLElement>('.studio-presence')} returnAnchor={()=>document.querySelector<HTMLElement>('[data-task-return-anchor]') || document.querySelector<HTMLElement>('.coordinator-message.assistant:last-of-type')} recentReportedReceiptIds={coordinator.snapshot?.recentReportedReceiptIds} onReadAll={readAllTaskMessages} onOpenAll={openHistory} onDismiss={dismissTaskReminder} onShelveAll={shelveAllReminders} shelving={coordinator.shelving} onOpen={id=>void openLinkedTask(id)} onStop={async(task,source)=>{const local=executionTasks.find(t=>t.id===task.id&&isExecutionRunning(t));if(local)await cancelExecution(source,local);else await coordinator.stopTask(task.taskId);}} onReport={ids=>coordinator.report(ids)} /> : null : null}
 
         {!preview.enabled && (otherRows.length > 0 || unreadNotices.length > 0 || taskStatusUnavailable) ? <section className="studio-activity attention-activity" aria-label="任务动态">
           {otherRows.length > 0 || unreadNotices.length > 0 ? <button className="attention-activity-toggle" type="button" aria-expanded={activityExpanded} aria-controls="attention-task-list" onClick={() => setActivityExpanded(value => !value)}>
@@ -3210,6 +3215,9 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
           {readNotice}
         </section> : null}
 
+        {coordinator.enabled&&coordinator.reminderReceipt?<div className="attention-receipt-slot one-reminder-slot">
+          <ReminderResult receipt={coordinator.reminderReceipt} onHistory={openHistory} onClose={()=>coordinator.setReminderReceipt(null)}/>
+        </div>:null}
         <div className="attention-receipt-slot" aria-live="polite" aria-atomic="true">
           {visibleReceipt ? <div className={`attention-receipt ${visibleReceipt.outcome}`} key={visibleReceipt.id}>
             {visibleReceipt.outcome === "failed" ? <span aria-hidden="true">!</span> : visibleReceipt.outcome === "cancelled" ? <Square size={10} aria-hidden="true" /> : <Check size={12} aria-hidden="true" />}<button type="button" onClick={() => openReceipt(visibleReceipt)} title={visibleReceipt.title}><span>{visibleReceipt.outcome === "reply" ? "回复已返回" : visibleReceipt.outcome === "completed" ? "已完成 · 查看结果" : visibleReceipt.outcome === "failed" ? "未完成 · 查看原因" : "已停止"}</span><strong>{visibleReceipt.title}</strong></button>
@@ -3222,8 +3230,6 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
           onSpace={available=>setBlockedUpload(old=>old&&({...old,available}))}
           retryUpload={canResumeUpload?resumeUpload:undefined}/>}
         <form className="composer studio-composer" hidden={curiousVisible&&curiousActive} data-feature-armed={preview.enabled&&featureForNext.length>0} onSubmit={send} onFocusCapture={()=>setComposerFocused(true)} onBlurCapture={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node|null))setComposerFocused(false);}} onKeyDown={event=>{if(event.key==='Escape'&&event.target!==featurePicker.input.current&&!featurePicker.isOpen&&!isComposing){setComposerSuggestionDismiss(value=>value+1);featurePicker.input.current?.focus({preventScroll:true});}}}>
-          {coordinator.enabled&&shelvedReminder&&followUps.some(item=>item.id===shelvedReminder&&item.disposition==='shelved')?
-            <div className="one-shelved-receipt" role="status">已收起提醒，原任务保留。<button type="button" onClick={openHistory}>查看任务记录</button></div>:null}
           {coordinator.enabled&&coordinator.state.boundTask&&coordinator.state.boundTask!==activeId?taskPauseNotice(coordinator.state.boundTask):null}
           {!models.length ? <div className="chat-error"><span>模型未就绪，请联系管理员。</span><button type="button" onClick={() => void refresh()}>重试</button></div> : null}
           {pendingRequests.length ? <details className="one-pending-answers"><summary>有 {pendingRequests.length} 条消息待确认 · 查看原结果，不重复扣费</summary>{pendingRequests.map(item => <button type="button" key={item.operationId} onClick={() => void recoverAnswer(item.operationId)}>查看 {dateTime(item.createdAt)} 的结果</button>)}</details> : null}
@@ -3321,7 +3327,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
           {renderAttentionInbox()}{renderGuideDelivery()}
           {featureRuns.length?<div className="fluid-feature-runs" aria-label="Skills 运行进展">{featureRuns.map(run=><article key={run.operationId} data-status={run.status}><button type="button" onClick={()=>openFeatureRun(run.operationId)}><strong>{run.name}</strong><small>{({pending:'正在处理',completed:'成果已返回',failed:'需要查看',interrupted:'已中断'} as Record<string,string>)[run.status]||'查看进展'} ↗</small></button>{run.status!=='pending'?<button type="button" aria-label={`收起${run.name}的动态`} onClick={()=>setFeatureRuns(old=>old.filter(item=>item.operationId!==run.operationId))}><X size={13}/></button>:null}</article>)}</div>:null}
           {featureRunIssue?<p className="fluid-queue-note" role="status">{featureRunIssue}</p>:null}
-          {coordinator.enabled ? <TaskTransferRail animateNotes={false} tasks={uniqueTransfers} busy={Boolean(isComposing || coordinator.state.pending)} departureAnchor={()=>document.querySelector<HTMLElement>('[data-task-dispatch-anchor]') || document.querySelector<HTMLElement>('.studio-presence')} returnAnchor={()=>document.querySelector<HTMLElement>('[data-task-return-anchor]') || document.querySelector<HTMLElement>('.coordinator-message.assistant:last-of-type')} recentReportedReceiptIds={coordinator.snapshot?.recentReportedReceiptIds} onReadAll={readAllTaskMessages} onOpenAll={openHistory} onDismiss={dismissTaskReminder} onOpen={id=>void openLinkedTask(id)} onStop={async(task,source)=>{const local=executionTasks.find(t=>t.id===task.id&&isExecutionRunning(t));if(local)await cancelExecution(source,local);else await coordinator.stopTask(task.taskId);}} onReport={ids=>coordinator.report(ids)} /> : null}
+          {coordinator.enabled ? <TaskTransferRail animateNotes={false} tasks={uniqueTransfers} busy={Boolean(isComposing || coordinator.state.pending)} departureAnchor={()=>document.querySelector<HTMLElement>('[data-task-dispatch-anchor]') || document.querySelector<HTMLElement>('.studio-presence')} returnAnchor={()=>document.querySelector<HTMLElement>('[data-task-return-anchor]') || document.querySelector<HTMLElement>('.coordinator-message.assistant:last-of-type')} recentReportedReceiptIds={coordinator.snapshot?.recentReportedReceiptIds} onReadAll={readAllTaskMessages} onOpenAll={openHistory} onDismiss={dismissTaskReminder} onShelveAll={shelveAllReminders} shelving={coordinator.shelving} onOpen={id=>void openLinkedTask(id)} onStop={async(task,source)=>{const local=executionTasks.find(t=>t.id===task.id&&isExecutionRunning(t));if(local)await cancelExecution(source,local);else await coordinator.stopTask(task.taskId);}} onReport={ids=>coordinator.report(ids)} /> : null}
           {fluidDesktop&&!hasActivity?<div className="fluid-panel-empty"><p>暂无任务</p><button type="button" onClick={()=>openSurface('things')}>查看所有任务 <ArrowUpRight size={12}/></button></div>:null}
                   </div>
         </section>
@@ -3701,6 +3707,7 @@ function AccountPage({ user, onLogout, profile, onSaveProfile, onOpenGuide, intr
         {introductionActive&&section!=='profile'?<div className="curious-settings-return"><span>设置好资料后，可以回到刚才的聊天。</span><button type="button" onClick={()=>void onOpenGuide('continue').catch(e=>setNotice(e.message))}>返回这段聊天 <ArrowUpRight size={15}/></button></div>:null}
         {section === "device" ? <LocalDeviceSettings key={user.id} api={api}/> : section === "knowledge" ? <>{knowledge}<FeatureBudgetSettings key={user.id} api={api}/></> : section === "power" ? user.access?.kind === "company" ? <div className="settings-empty"><p>费用由公司按协议对公打款承担，无需个人充值。</p><p>公司可用电力：{((billing?.availableMicros??0)/1e6).toFixed(3)}；个人额度由公司管理员配置。</p></div> : billing ? <PaymentPanel userId={user.id} api={api} rate={billing.rechargeCnyPerPower} balance={billing.balanceMicros} reserved={billing.reservedMicros} onPaid={loadBilling} /> : <p className="settings-empty">正在加载会员与额度…</p> : <>
         <div className="account-profile-grid">
+        {modelPreference}
         <section className="account-panel account-span-full story-settings-entry"><OnboardingEntry profile={profile} request={api} onOpen={onOpenGuide}/></section>
         <AppearanceSettings profile={profile} onSave={onSaveProfile}/>
         <section className="account-panel account-span-full"><CompanionSettings profile={profile} onSave={onSaveProfile}/></section>
@@ -3708,7 +3715,6 @@ function AccountPage({ user, onLogout, profile, onSaveProfile, onOpenGuide, intr
         <ContextSettings key={'context-'+user.id} api={api}/>
         <AttentionSettings key={'attention-'+user.id} api={api} onOpenKnowledge={()=>setSection('knowledge')}/>
         <SavedWelcomeGuides api={api}/>
-        {modelPreference}
         <section className="account-panel account-span-full settings-security-entry"><div><div className="account-panel-title"><LockKeyhole size={18} /><h3>账号</h3></div><p className="settings-muted">{user.username}</p></div><div className="settings-tabs">{user.role==='admin'?<button type="button" onClick={()=>{setNotice('');setPasswordOpen(true);}}>修改密码</button>:null}<LogoutAction onLogout={()=>{setNotice('');return onLogout();}}/></div></section>
         </div>
         {passwordOpen?<SettingsDialog title="修改密码" onClose={()=>{setPasswordOpen(false);setCurrentPassword('');setNewPassword('');setConfirmPassword('');}}><form className="settings-password-form" onSubmit={changePassword}>
@@ -4159,30 +4165,51 @@ function ModelsTab({ models, reload }: { models: Model[]; reload: () => Promise<
   const [notice, setNotice] = useState("");
   const [query, setQuery] = useState(""), [page, setPage] = useState(1);
   const filtered = models.filter(m => `${m.name} ${m.model}`.toLowerCase().includes(query.trim().toLowerCase()));
-  const [form, setForm] = useState({
-    name: "",
-    kind: "chat" as "chat" | "image",
-    protocol: "openai" as "openai" | "anthropic",
-    baseUrl: "https://app.yylx.io/v1",
-    apiKey: "",
-    model: "",
-    systemPrompt: "",
-    inputPowerPerMillion: 3,
-    outputPowerPerMillion: 15,
-    costInputPowerPerMillion: 2,
-    costOutputPowerPerMillion: 10,
-    imagePowerPerCall: 0,
-    costImagePowerPerCall: 0,
-    enabled: true,
-    isDefault: false
-  });
+  const empty = {name: "", kind: "chat" as "chat" | "image", protocol: "openai" as "openai" | "anthropic",
+    baseUrl: "", apiKey: "", model: "", systemPrompt: ""};
+  const [form, setForm] = useState(empty);
+  const [channelId, setChannelId] = useState("");
+  const [busy, setBusy] = useState("");
+  const [checks, setChecks] = useState<Record<string, string>>({});
+  const channels = models.filter(m => m.enabled && m.canUseChannel);
+  const source = channels.find(m => m.id === channelId);
   const [editing, setEditing] = useState<Record<string, { name: string; kind: "chat" | "image"; protocol: "openai" | "anthropic"; baseUrl: string; model: string; apiKey: string; systemPrompt: string; inputPowerPerMillion: number; outputPowerPerMillion: number; costInputPowerPerMillion: number; costOutputPowerPerMillion: number; imagePowerPerCall: number; costImagePowerPerCall: number; enabled: boolean; isDefault: boolean }>>({});
 
   async function createModel(event: FormEvent) {
     event.preventDefault();
-    await api("/api/admin/models", { method: "POST", body: JSON.stringify({ ...form, enabled: false, isDefault: false, inputPowerPerMillion: 0, outputPowerPerMillion: 0, costInputPowerPerMillion: 0, costOutputPowerPerMillion: 0, imagePowerPerCall: 0, costImagePowerPerCall: 0 }) });
-    setForm({ name: "", kind: "chat", protocol: "openai", baseUrl: "https://app.yylx.io/v1", apiKey: "", model: "", systemPrompt: "", inputPowerPerMillion: 3, outputPowerPerMillion: 15, costInputPowerPerMillion: 2, costOutputPowerPerMillion: 10, imagePowerPerCall: 0, costImagePowerPerCall: 0, enabled: true, isDefault: false });
-    await reload();
+    if (busy) return;
+    if (channelId && !source) return setNotice("通道已变化，请重新选择");
+    setBusy("create");
+    setNotice("");
+    try {
+      if (source) {
+        await api(`/api/admin/models/${source.id}/sibling`, {method:"POST", body:JSON.stringify({
+          name:form.name, model:form.model, sourceModel:source.model, sourceProtocol:source.protocol
+        })});
+      } else {
+        await api("/api/admin/models", {method:"POST", body:JSON.stringify({...form, enabled:false, isDefault:false})});
+      }
+      setNotice(`${form.name} 已保存，尚未启用。请先配置价格。`);
+      setForm(empty);
+      setChannelId("");
+      setQuery("");
+      setPage(Math.floor(models.length / 8) + 1);
+      await reload().catch(() => setNotice("模型已保存，请刷新列表查看。"));
+    } catch (e) { setNotice(e instanceof Error ? e.message : "保存失败，请刷新列表核对后再试。"); }
+    finally { setBusy(""); }
+  }
+
+  async function check(model: Model) {
+    if (busy || !confirm(`测试 ${model.name}？只发送一次「请只回复 OK」，会使用少量通道额度，不扣用户电力。`)) return;
+    setBusy(model.id);
+    setChecks(prev => ({...prev, [model.id]:"正在等待回复…"}));
+    try {
+      const result = await api<{ok:boolean; message:string; tokens?:number}>(`/api/admin/models/${model.id}/check`,
+        {method:"POST", body:JSON.stringify({model:model.model, confirm:true})});
+      setChecks(prev => ({...prev, [model.id]:result.ok ? `测试通过 · ${result.message}（${result.tokens} Token）` : result.message}));
+    } catch (e) {
+      setChecks(prev => ({...prev, [model.id]:e instanceof Error ? e.message : "测试结果未确认，请查看操作日志。"}));
+    } finally { setBusy(""); }
   }
 
   async function toggle(model: Model) {
@@ -4195,12 +4222,13 @@ function ModelsTab({ models, reload }: { models: Model[]; reload: () => Promise<
     if (!draft) return;
     const payload = { ...draft } as Record<string, unknown>;
     for (const field of ["inputPowerPerMillion", "outputPowerPerMillion", "costInputPowerPerMillion", "costOutputPowerPerMillion", "imagePowerPerCall", "costImagePowerPerCall"]) delete payload[field];
-    await api(`/api/admin/models/${model.id}`, {
-      method: "PATCH",
-      body: JSON.stringify(payload)
-    });
-    setEditing(({ [model.id]: _removed, ...rest }) => rest);
-    await reload();
+    try {
+      await api(`/api/admin/models/${model.id}`, { method:"PATCH", body:JSON.stringify(payload) });
+      setEditing(({ [model.id]: _removed, ...rest }) => rest);
+      setChecks(({ [model.id]: _old, ...rest }) => rest);
+      await reload();
+      setNotice("已保存模型设置");
+    } catch (e) { setNotice(e instanceof Error ? e.message : "保存失败，请检查配置。"); }
   }
 
   async function deleteModel(model: Model) {
@@ -4214,7 +4242,19 @@ function ModelsTab({ models, reload }: { models: Model[]; reload: () => Promise<
       <form className="admin-form" onSubmit={createModel}>
         <h3>接入模型</h3>
         {notice ? <p role="status" className="notice">{notice}</p> : null}
-        <input placeholder="展示名称，如 通义千问" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
+        {channels.length > 0 && <label>接入方式
+          <select value={channelId} onChange={e => {
+            setChannelId(e.target.value);
+            setForm({...empty, name:form.name, model:form.model});
+            setNotice("");
+          }}>
+            <option value="">填写新通道</option>
+            {channels.map(m => <option key={m.id} value={m.id}>沿用 {m.name} 的通道 · {m.model}</option>)}
+          </select>
+        </label>}
+        {source && <p className="hint">沿用已保存的接口、协议和密钥。新模型单独定价，不改变默认模型和联网搜索。密钥后续需要分别更新。</p>}
+        <input required aria-label="新模型展示名称" placeholder="展示名称" value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
+        {!channelId && <>
         <select value={form.kind} onChange={(event) => setForm({ ...form, kind: event.target.value as "chat" | "image", protocol: event.target.value === "image" ? "openai" : form.protocol })}>
           <option value="chat">聊天模型</option>
           <option value="image">图片模型</option>
@@ -4225,13 +4265,14 @@ function ModelsTab({ models, reload }: { models: Model[]; reload: () => Promise<
             <option value="anthropic">Claude / Anthropic 协议</option>
           </select>
         ) : null}
-        <input placeholder="Base URL，如 https://dashscope.aliyuncs.com/compatible-mode/v1" value={form.baseUrl} onChange={(event) => setForm({ ...form, baseUrl: event.target.value })} />
-        <input type="password" autoComplete="new-password" placeholder="API Key" value={form.apiKey} onChange={(event) => setForm({ ...form, apiKey: event.target.value })} />
-        <input placeholder="模型 ID，如 qwen-plus / gpt-image-2" value={form.model} onChange={(event) => setForm({ ...form, model: event.target.value })} />
+        <input required placeholder="接口地址（Base URL）" value={form.baseUrl} onChange={(event) => setForm({ ...form, baseUrl: event.target.value })} />
+        <input required type="password" autoComplete="new-password" placeholder="API Key" value={form.apiKey} onChange={(event) => setForm({ ...form, apiKey: event.target.value })} />
+        </>}
+        <input required aria-label="新模型 ID" placeholder="模型 ID" value={form.model} onChange={(event) => setForm({ ...form, model: event.target.value })} />
         <p className="hint">保存后，在「电力与收费 → 模型与定价」配置价格，再启用。</p>
-        <textarea placeholder="模型默认 System Prompt，可留空" value={form.systemPrompt} rows={4} onChange={(event) => setForm({ ...form, systemPrompt: event.target.value })} />
+        {!channelId && <textarea placeholder="模型默认 System Prompt，可留空" value={form.systemPrompt} rows={4} onChange={(event) => setForm({ ...form, systemPrompt: event.target.value })} />}
 
-        <button className="primary"><Plus size={16} />保存模型</button>
+        <button className="primary" disabled={!!busy}><Plus size={16} />{busy === "create" ? "保存中…" : "保存模型"}</button>
       </form>
       <div className="table">
         <input type="search" aria-label="搜索接入模型" placeholder="搜索模型" value={query} onChange={e => { setQuery(e.target.value); setPage(1); }} />
@@ -4261,12 +4302,22 @@ function ModelsTab({ models, reload }: { models: Model[]; reload: () => Promise<
               </>
             ) : (
               <>
-                <span>{model.name}<small>{model.kind === "image" ? "图片" : model.protocol === "anthropic" ? "聊天 · Anthropic" : "聊天 · OpenAI"} · {model.model}{model.isDefault ? " · 新聊天默认" : ""}</small></span>
-                <span>{model.hasApiKey ? "已配置 Key" : "缺少 Key"}<small>{model.kind === "image" ? `售价 ${model.imagePowerPerCall || "未配置"} 电力 / 次` : `售价 ${model.inputPowerPerMillion} / ${model.outputPowerPerMillion} 电力 / 百万 Token`}</small></span>
-                {model.kind === "chat" && !model.pricing ? <small>请前往「模型与定价」发布价格</small> : null}
-                <button className="secondary" onClick={() => setEditing({ ...editing, [model.id]: { name: model.name, kind: model.kind, protocol: model.protocol, baseUrl: model.baseUrl, model: model.model, apiKey: "", systemPrompt: model.systemPrompt || "", inputPowerPerMillion: model.inputPowerPerMillion, outputPowerPerMillion: model.outputPowerPerMillion, costInputPowerPerMillion: model.costInputPowerPerMillion, costOutputPowerPerMillion: model.costOutputPowerPerMillion, imagePowerPerCall: model.imagePowerPerCall ?? 0, costImagePowerPerCall: model.costImagePowerPerCall ?? 0, enabled: model.enabled, isDefault: model.isDefault } })}><Edit3 size={15} />编辑</button>
-                <button className="secondary" onClick={() => toggle(model)}>{model.enabled ? "停用" : "启用"}</button>
-                <button className="danger" onClick={() => deleteModel(model)}><Trash2 size={15} />删除</button>
+                <div className="model-channel-summary">
+                  <strong>{model.name}{model.isDefault ? " · 新聊天默认" : ""}</strong>
+                  <small>{model.kind === "image" ? "图片" : model.protocol === "anthropic" ? "聊天 · Anthropic" : "聊天 · OpenAI"} · {model.model}</small>
+                  <small>{model.hasApiKey ? "已配置 Key" : "缺少 Key"} · {model.enabled ? "已启用" : "未启用"} · {model.kind === "image"
+                    ? `售价 ${model.imagePowerPerCall || "未配置"} 电力 / 次`
+                    : !model.pricing && !model.inputPowerPerMillion && !model.outputPowerPerMillion ? "请前往「模型与定价」发布价格"
+                    : `售价 ${model.inputPowerPerMillion} / ${model.outputPowerPerMillion} 电力 / 百万 Token`}</small>
+                  {checks[model.id] && <small role="status">{checks[model.id]}</small>}
+                </div>
+                <div className="model-channel-actions">
+                {model.canUseChannel && !model.enabled && <button type="button" className="secondary" disabled={!!busy}
+                  onClick={() => void check(model)}>{busy === model.id ? "测试中…" : "测试连接"}</button>}
+                <button disabled={!!busy} className="secondary" onClick={() => setEditing({ ...editing, [model.id]: { name: model.name, kind: model.kind, protocol: model.protocol, baseUrl: model.baseUrl, model: model.model, apiKey: "", systemPrompt: model.systemPrompt || "", inputPowerPerMillion: model.inputPowerPerMillion, outputPowerPerMillion: model.outputPowerPerMillion, costInputPowerPerMillion: model.costInputPowerPerMillion, costOutputPowerPerMillion: model.costOutputPowerPerMillion, imagePowerPerCall: model.imagePowerPerCall ?? 0, costImagePowerPerCall: model.costImagePowerPerCall ?? 0, enabled: model.enabled, isDefault: model.isDefault } })}><Edit3 size={15} />编辑</button>
+                <button disabled={!!busy} className="secondary" onClick={() => toggle(model)}>{model.enabled ? "停用" : "启用"}</button>
+                <button disabled={!!busy} className="danger" onClick={() => deleteModel(model)}><Trash2 size={15} />删除</button>
+                </div>
               </>
             )}
           </div>

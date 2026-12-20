@@ -82,7 +82,13 @@ export function useFluidContentFlow(canvas:RefObject<HTMLDivElement|null>,enable
           plan(block,'--fluid-flow-height',`${height.toFixed(1)}px`);
           plan(block,'--fluid-flow-shape',`polygon(${points.join(',')})`);
         }else{
-          const right=fluidReadingRight(column,availableRight(layout,phases,top,bottom)),width=Math.max(0,right-blockLeft);
+          const edge=availableRight(layout,phases,top,bottom),right=fluidReadingRight(column,edge),width=Math.max(0,right-blockLeft);
+          if(block.matches('.studio-suggestions')){
+            // A centered flex item would move right as its width shrinks.
+            // Preserve the idle position only while the local contour permits.
+            const idleOffset=(assistantRect.right-origin.left-column.right)/2;
+            plan(block,'--fluid-suggestion-offset',`${Math.max(0,Math.min(idleOffset,edge-column.right)).toFixed(1)}px`);
+          }
           plan(block,'--fluid-block-width',`${width.toFixed(1)}px`);
           if(block.matches('.coordinator-message.user')){
             plan(block,'--fluid-user-inset',`${Math.max(0,logRight-right).toFixed(1)}px`);

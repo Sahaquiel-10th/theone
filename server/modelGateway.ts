@@ -140,7 +140,7 @@ export async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(url, { ...init, signal: controller.signal });
+    const response = await fetch(url, { ...init, redirect: "error", signal: controller.signal });
     // These gateway paths are non-streaming. Keep the deadline active until the
     // body finishes too; otherwise a stalled body can hold a user's funds forever.
     const maxBytes = 64 * 1024 * 1024;

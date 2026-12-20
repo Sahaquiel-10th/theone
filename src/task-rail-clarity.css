@@ -55,3 +55,44 @@ main.one-fluid-workspace.one-shell.one-studio .fluid-activity-panel .task-workfl
 .one-studio .task-available-results>.task-available-label {margin:0 0 10px;color:var(--studio-muted);font-size:11px;line-height:1.5;}
 .one-studio .task-available-results .task-available-title {margin:0 0 12px;color:var(--studio-ink);font-size:14px;font-weight:600;line-height:1.5;}
 .one-studio .task-available-results .markdown-body {min-width:0;max-width:100%;}
+
+/* One reversible action on either side of the workspace. Read status and
+   task execution are separate from the pending reminders being tucked away. */
+.one-studio .task-reminder-actions {display:grid;gap:4px;flex:none;min-width:0}
+.one-studio .task-reminder-actions > div {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.one-studio .task-reminder-actions > small {font-size:11px;line-height:1.5;color:var(--fluid-muted,var(--studio-muted))}
+.one-studio .task-reminder-actions button.task-shelve-all {
+  display:inline-flex;align-items:center;justify-content:center;flex:none;min-height:32px;padding:5px 9px;width:auto;
+  font:inherit;font-size:12px;line-height:1.45;border-radius:9px;border:1px solid var(--fluid-line,var(--studio-line));
+  background:var(--fluid-input,transparent);color:var(--fluid-ink,var(--studio-ink));cursor:pointer;
+}
+main.one-fluid-workspace.one-shell.one-studio .fluid-activity-panel .task-reminder-actions .task-read-all-button {
+  padding:4px 6px;gap:4px;min-height:32px;font-size:11px;color:var(--fluid-muted);border-color:transparent;background:transparent;
+}
+main.one-fluid-workspace.one-shell.one-studio .fluid-activity-panel .task-reminder-actions .task-read-all-count {display:none}
+main.one-fluid-workspace.one-shell.one-studio .fluid-activity-panel .task-reminder-actions button:hover {background:var(--fluid-selection)}
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=false] .fluid-activity-panel .task-reminder-actions button {min-height:42px}
+main.one-fluid-workspace.one-shell.one-studio .fluid-rail-reminder-tools {
+  display:flex;flex:none;flex-wrap:wrap;align-items:center;justify-content:space-between;padding-inline-start:8px;
+}
+main.one-fluid-workspace.one-shell.one-studio .fluid-rail-reminder-tools small {margin:0}
+main.one-fluid-workspace.one-shell.one-studio .fluid-rail-reminder-tools button.task-shelve-all {
+  min-height:30px;width:auto;padding:4px 6px;font-size:11px;line-height:1.5;border-radius:8px;
+}
+main.one-fluid-workspace.one-shell.one-studio .fluid-rail-tasks > .fluid-rail-reminder {
+  flex:0 1 54px;min-width:0;min-height:44px;display:grid;align-items:center;grid-template-columns:minmax(0,1fr) 32px;
+  border-radius:16px;border:1px solid color-mix(in srgb,var(--fluid-frame-muted) 16%,transparent);
+  background:color-mix(in srgb,var(--fluid-frame-ink) 4%,transparent);
+}
+main.one-fluid-workspace.one-shell.one-studio .fluid-rail-reminder > button:first-child {
+  min-width:0;min-height:0;height:100%;display:grid;grid-template-columns:8px minmax(0,1fr);gap:2px 7px;
+  padding:4px 0 4px 10px;align-content:center;
+}
+main.one-fluid-workspace.one-shell.one-studio .fluid-rail-reminder > button:first-child span {grid-row:1/3;color:var(--fluid-accent);align-self:start}
+main.one-fluid-workspace.one-shell.one-studio .fluid-rail-reminder > button:first-child strong {font-weight:550;font-size:11px;line-height:1.5}
+main.one-fluid-workspace.one-shell.one-studio .fluid-rail-reminder > button:first-child small {margin:0;line-height:1.4}
+main.one-fluid-workspace.one-shell.one-studio .fluid-rail-reminder > button:last-child {
+  min-height:32px;padding:0;display:grid;place-items:center;color:var(--fluid-frame-muted);
+}
+main.one-fluid-workspace.one-shell.one-studio .fluid-rail-reminder > button:last-child svg {width:14px;height:14px}
+.one-studio button.task-shelve-all:disabled,.one-studio .fluid-rail-reminder button:disabled {opacity:.6;cursor:wait}

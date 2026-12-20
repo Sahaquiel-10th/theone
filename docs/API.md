@@ -138,6 +138,7 @@ Launcher 声明设备与 installationId 后完成签名认证。每次受保护�
 - `POST /api/knowledge/connections/notion/oauth/start`：原只读流程保持不变；请求 `{enableWriting:true, confirmed:true}` 才创建写入升级授权。OAuth 完成后验证官方创建和更新工具可用，授予绑定到连接、发起用户和新授权编号的写入许可。不静默沿用旧许可；升级失败或取消保留原连接。
 - `GET /api/knowledge/connections/notion/writing`：返回本人是否可写、保存页面与参考文章编号，不返回令牌。未授权者只能看到连接状态。
 - `PUT /api/knowledge/connections/notion/writing`：仅所有者可设置 `{parent:普通页面链接, references:参考文章链接数组}`。重新核对页面访问权限；最多五篇参考文章。第一版不支持数据库作为创建位置。
+- `POST /api/coordinator/follow-ups/shelve` 收起当前用户在本空间指定轮次的待处理提醒。传入 `items` 数组，每项仅含 `taskId` 和 `receiptId`，每批最多 100 项。返回确认收起的配对和跳过数。轮次变化或已经结束跟进的条目不会被修改。收起同时标为已读，保留原任务及成果，可在任务记录放回。
 - `POST /api/coordinator/messages` 和 `POST /api/coordinator/tasks/:id/messages`：支持 `outputDestination: notion`，由服务端选择实际授权目录；不接受客户端任意 MCP 工具或目标页编号。
 - `POST /api/coordinator/tasks/:id/notion/verify` 对原任务的精确成果进行只读核对，记录内容覆盖结果。原稿、回执、目标与检查点证据完整时，可结算已证明的保存步骤并重新派生工作流状态。已确认交付保持完成，后台差异另行提示。取消、停止、跨账号和未知目标继续按原权限边界处理。
 
@@ -260,13 +261,15 @@ Launcher 声明设备与 installationId 后完成签名认证。每次受保护�
 
 ## 模型与电力（当前）
 
-- `GET /api/models`：只返回已开放模型的 ID、展示名、类型和默认标记，不返回供应商配置、Key、系统提示词或采购成本；
+- `GET /api/models` 返回已开放模型的 ID、展示名、类型和默认标记。另含草稿回退模型 `defaultModelId`、主对话与通用任务的平台默认模型 `oneChatModelId`、`oneTaskModelId` 以及账号选择状态 `selection`（`one` 跟随默认、`chosen` 已指定、`unavailable` 原选择不可用）。不可用的默认模型以空字符串表示，不返回供应商配置、Key、系统提示词或采购成本。
 - `GET /api/me/model-quality` 返回本用户在当前空间的指南制作偏好 `enabled`、实际可用性 `active`、原因 `reason` 和可选的 `revision`。不返回网关、密钥或型号。仅限有效 Key 会话及空间成员。
 - `PATCH /api/me/model-quality` 只接受布尔值 `enabled` 和版本 `revision`。开启时必须与当前可用配置匹配，关闭时不依赖候选可用性。只改变当前用户在当前空间的偏好。丢失回执后用 GET 核对。网页功能只有已发布版本明确声明 `allowGuideModelChoice` 且满足[实测条件](ONE-GOAL-QUALITY-20261217.md)时才可使用。
-- `PATCH /api/me/model`：用户在设置深层选择自己的默认模型；
+- `PATCH /api/me/model` 在验证当前用户和空间成员资格后按账号保存。传 `{"modelId":"已开放的对话模型 ID"}` 指定主对话和新建通用任务的模型，传 `{"modelId":null}` 恢复跟随 ONE 默认。返回 `modelId`、`user` 和同一事务中的 `catalogue`，回执丢失时仅重新读取目录核对。已接收的任务、分身与专用功能保留各自模型。
 - `GET /api/me/billing`：只返回当前 Workspace 用户的余额、账单、充值订单和用量；
 - `POST /api/me/recharge-orders`：创建充值订单。支付通道未接入前订单保持待处理；
 - `/api/admin/models*`：超管维护接口地址、API Key、模型 ID、售价和进价；
+- `POST /api/admin/models/:id/sibling` 需要有效的超管 Key。校验原聊天模型与协议，只为同一已审核的通道创建停用的独立配置。密钥在服务端重新加密，原模型的定价、提示词、默认项及自动联网选择保持不变。轮换密钥时需分别更新。
+- `POST /api/admin/models/:id/check` 需要有效的超管 Key 和明确确认。仅测试保存后尚未启用的聊天模型，每个模型每分钟最多一次。仅发送固定短句，使用通道额度，不从用户账户扣电力，操作日志只保留必要的状态与用量。
 - `/api/admin/operations`：超管读取经营总览、计量账单和非内容审计日志；
 - `GET /api/admin/users/:id/usage?period=7d&offset=0&limit=20`：按用户读取分页模型用量（period 支持 all/7d/30d，每页上限 100），以及最近 100 条非内容活动；只允许在场超管 Key；不返回对话标题、正文、附件名称或知识原文；
 - `POST /api/admin/users/:id/usage/:usageId/resolve`：超管按上游实际 Token 核对（action=provider_usage），或明确免扣释放预占（action=waive）；绑定精确用户与 Workspace，重复结算不会再次扣款；

@@ -25,6 +25,10 @@ main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="true"] .fluid-
   margin-left: var(--fluid-reading-offset, max(0px, calc((100% - 800px) / 4)));
   margin-right: 0;
 }
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="true"][data-fluid-dialogue="empty"] .fluid-canvas > .studio-assistant > .studio-suggestions {
+  align-self: flex-start;
+  margin-left: calc(var(--fluid-reading-offset, 0px) + var(--fluid-suggestion-offset, 0px));
+}
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="true"] .coordinator-messages > :not(.coordinator-message) {
   --fluid-row-measure: min(100%, var(--fluid-block-width, var(--fluid-reading-measure, calc((100% + 800px) / 2))));
   box-sizing: border-box;

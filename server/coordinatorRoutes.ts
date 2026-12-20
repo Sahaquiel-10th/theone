@@ -210,6 +210,9 @@ export function installCoordinatorRoutes(
       res.json({ ok: true });
     }),
   );
+  router.post('/follow-ups/shelve',asyncRoute(async(req,res)=>
+    res.json(await service.shelveFollowUps(scope(req),req.body,()=>verifyKey(req))),
+  ));
   router.post('/tasks/:id/follow-up', asyncRoute(async(req,res)=>
     res.json(await service.followUp(scope(req),String(req.params.id),req.body,()=>verifyKey(req))),
   ));

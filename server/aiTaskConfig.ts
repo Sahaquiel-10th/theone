@@ -77,14 +77,18 @@ export function updateTaskConfig(settings: SystemSettings, models: ModelConfig[]
   return next;
 }
 
-export function resolveAiTask(settings: SystemSettings, models: ModelConfig[], id: AiTaskKind, fallback: ModelConfig) {
+export function resolveAiTask(settings: SystemSettings, models: ModelConfig[], id: AiTaskKind, fallback: ModelConfig, choice?: "selected-chat") {
   const definition = findAiTaskDefinition(id)!;
   if (definition.implementation !== "existing") throw new Error("任务执行器尚未启用");
   const config = settings.aiTasks?.[id]?.published;
-  const selected = config?.modelId ? models.find(model => model.id === config.modelId) : fallback;
+  // A personal selection only changes the model for ordinary conversation
+  // and general work. The published prompt, tools and limits stay in force.
+  const useSelection = choice === "selected-chat" && ["coordinator", "task_worker", "chat", "orchestrator"].includes(id);
+  const selected = !useSelection && config?.modelId ? models.find(model => model.id === config.modelId) : fallback;
   if (!selected?.enabled || selected.kind !== definition.modelKind) throw new Error(`${definition.name}配置的模型不可用，请联系管理员`);
   const model = structuredClone(selected);
   const values = structuredClone(config ?? defaultTaskValues(id));
+  if (useSelection) values.modelId = model.id;
   // The template displayed as the default in administration must be the one
   // actually used. Published overrides (including an intentionally empty
   // prompt) are never silently replaced with a new preset.

@@ -363,6 +363,34 @@ export function visibleTaskResultReceipts(db:Database,scope:TaskResultScope,limi
   return taskInboxSnapshot(db,scope,limits).notices;
 }
 
+/** Resolve the exact rows the user saw in one transaction. Never enumerate
+ * "whatever is pending now": new attempts and closed reminders must survive. */
+export function shelveTaskFollowUps(db:Database,scope:TaskResultScope,input:unknown) {
+  authorize(db,scope);
+  const {items}=(input??{}) as {items?:unknown};
+  if(!Array.isArray(items)||!items.length||items.length>100||Object.keys(input as object).join()!=='items')
+    throw new TaskResultInboxError('请选择要收起的待处理提醒。',400);
+  const selected=new Map<string,string>();
+  for(const row of items){
+    const {taskId,receiptId}=row??{};
+    if(typeof taskId!=='string'||!taskId.trim()||typeof receiptId!=='string'||!receiptId.trim()||
+        Object.keys(row).sort().join()!=='receiptId,taskId'||selected.has(taskId))
+      throw new TaskResultInboxError('待处理提醒有变化，请刷新后再试。',400);
+    selected.set(taskId,receiptId);
+  }
+  const matches=taskInboxSnapshot(db,scope,{summaryChars:100}).followUps
+    .filter(item=>selected.get(item.taskId)===item.id);
+  // A repeat after a lost response can confirm a prior success without
+  // updating its read timestamp or touching the task's actual outcome.
+  const fresh=matches.filter(item=>item.disposition==='active');
+  if(fresh.length){
+    acknowledgeTaskResults(db,scope,fresh.map(item=>item.id));
+    for(const item of fresh)
+      ownedTask(db,scope,item.taskId)!.taskFollowUp={receiptId:item.id,disposition:'shelved'};
+  }
+  return {ok:true,shelved:matches.map(({taskId,id})=>({taskId,receiptId:id})),skipped:items.length-matches.length};
+}
+
 /** Inside a store mutation only. Never end work, approve a write, or resolve an
  * ambiguous external outcome by changing a notification preference. */
 export function setTaskFollowUp(db:Database,scope:TaskResultScope,taskId:string,input:unknown){

@@ -19,18 +19,36 @@
   font:inherit;cursor:pointer;min-height:36px;border:0;background:none;
   color:inherit;padding:2px 0;text-decoration:underline;text-underline-offset:4px;
 }
-.account-advanced-settings{scroll-margin-block:16px}
-main.one-fluid-workspace .fluid-formal-work-layer .account-panel.account-advanced-settings[open] summary{margin-bottom:0}
-.account-panel.account-advanced-settings summary{
-  display:grid;grid-template-columns:auto minmax(0,1fr) 15px;align-items:center;gap:8px;cursor:pointer;min-height:32px;
+.one-model-heading{display:flex;align-items:center;justify-content:space-between;gap:8px 20px;flex-wrap:wrap}
+.one-model-heading h3{white-space:nowrap}
+.one-model-heading fieldset{max-width:100%;min-width:0}
+.one-model-heading .settings-picker{min-width:0;max-width:100%}
+.account-panel .one-model-heading .settings-picker button.settings-picker-trigger{
+  width:100%;min-width:min(185px,100%);max-width:420px;justify-content:space-between;gap:14px;
 }
-.account-advanced-settings summary::-webkit-details-marker{display:none}
-.account-advanced-settings summary .model-current{min-width:0;flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:right;font-weight:400}
-.account-advanced-settings[open] summary .model-current{visibility:hidden}
-.account-advanced-settings[open] summary svg{transform:rotate(180deg)}
-.account-panel .one-model-preference .settings-picker button.settings-picker-trigger{
-  width:100%;min-width:0;max-width:420px;justify-content:space-between;
+.one-model-preference .one-model-active strong{font-weight:600;color:var(--fluid-ink,var(--studio-ink,#1c332f))}
+.one-model-preference .one-settings-dialog .settings-choice-list{
+  display:grid;grid-template-columns:minmax(0,1fr);gap:6px;
 }
+.one-model-preference .one-settings-dialog .settings-choice-list>button{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  width:100%;min-height:44px;padding:10px 14px;text-align:left;overflow-wrap:anywhere;
+}
+.one-model-preference .settings-choice-list>button>span{display:grid;gap:4px;white-space:normal}
+.one-model-preference .settings-choice-list svg{flex:none}
+.one-studio .account-panel .one-model-preference details.one-model-more{
+  display:block;width:100%;margin:0;padding:0;background:transparent;border:0;
+  border-radius:0;box-shadow:none;backdrop-filter:none;font-size:13px;
+}
+.one-studio .account-panel .one-model-preference details.one-model-more>summary{
+  display:flex;flex-flow:row nowrap;align-items:center;justify-content:flex-start;
+  gap:5px;cursor:pointer;list-style:none;min-height:30px;width:fit-content;
+  white-space:nowrap;padding:0;margin:0;
+}
+.one-model-more summary::-webkit-details-marker{display:none}
+.one-model-more[open] summary svg{transform:rotate(180deg)}
+.one-model-more[open] .one-guide-quality{margin-top:8px}
+@media(max-width:520px){.one-model-heading fieldset{width:100%}}
 .one-guide-quality{display:grid;gap:6px;padding-block-start:12px;border-block-start:1px solid color-mix(in srgb,currentColor 12%,transparent)}
 .one-guide-quality>div{display:flex;align-items:center;justify-content:space-between;gap:4px 12px;flex-wrap:wrap;font-size:14px}
 .one-guide-quality button{border:1px solid color-mix(in srgb,currentColor 25%,transparent);font:inherit;font-size:13px;color:inherit;background:transparent;cursor:pointer;padding:8px 12px;min-height:40px;border-radius:12px;justify-self:start}

@@ -238,6 +238,7 @@ export function resolveExecutor(
   db: Database,
   id: string,
   fallback: ModelConfig,
+  choice?: "selected-chat",
 ) {
   if (id === "general") {
     const config = resolveAiTask(
@@ -245,6 +246,7 @@ export function resolveExecutor(
       db.models,
       "task_worker",
       fallback,
+      choice,
     );
     return {
       values: {

@@ -103,3 +103,77 @@ test('a stopped owner cannot receive a late search result; actual completed usag
   assert.equal(f.db().modelUsageRecords[0].workspaceId,'wa');assert.equal(f.db().modelUsageRecords[0].status,'success');
   assert.equal(f.db().powerAccounts[1].balanceMicros,1000000);
 });
+
+function expandedCatalogue(){
+  const f=fixture();
+  const original=f.db().models[0];
+  original.isDefault=false;
+  const otherDefault:ModelConfig={...original,id:'other-default',model:'other-default-chat',protocol:'anthropic',isDefault:true};
+  const added:ModelConfig={...original,id:'new-chat',model:'new-chat-model',nativeSearchMode:'explicit',inputPowerPerMillion:3};
+  f.db().models.unshift(added,otherDefault);
+  const calls:string[]=[];
+  const service=(env:NodeJS.ProcessEnv={})=>createWorkspaceSearch(f.store,{env,fetch:async(_url,init)=>{
+    calls.push(JSON.parse(init!.body as string).model);
+    return streaming();
+  }});
+  return {...f,original,added,otherDefault,calls,service};
+}
+
+test('a new chat option on the same gateway preserves the sole native search model and its billing',async()=>{
+  const f=expandedCatalogue(),search=f.service();
+  assert.equal(search.enabled(f.db()),true);
+  for(const modelId of [undefined,f.otherDefault.id,f.added.id]){
+    await search.search('公开资料',{...f.context,modelId});
+  }
+  assert.deepEqual(f.calls,Array(3).fill(f.original.model));
+  assert.deepEqual(f.db().modelUsageRecords.map(r=>[r.modelId,r.chargedMicros]),Array(3).fill([f.original.id,110]));
+  assert.equal(f.db().powerAccounts[1].balanceMicros,1000000);
+});
+
+test('an explicit search binding can select the new chat model but cannot bypass availability or endpoint checks',async()=>{
+  const f=expandedCatalogue(),search=f.service({WEB_SEARCH_MODEL_ID:f.added.id});
+  assert.equal(search.enabled(f.db()),true);
+  await search.search('公开资料',{...f.context,modelId:f.original.id});
+  assert.deepEqual(f.calls,[f.added.model]);
+  assert.equal(f.db().modelUsageRecords[0].modelId,f.added.id);
+  assert.equal(f.db().modelUsageRecords[0].chargedMicros,310);
+  for(const change of [{enabled:false},{apiKey:''},{baseUrl:'https://example.org/v1'},{protocol:'anthropic' as const}]){
+    f.db().models[0]={...f.added,...change};
+    assert.equal(search.enabled(f.db()),false);
+    assert.deepEqual(await search.search('公开资料',{...f.context,modelId:f.original.id}),{status:'unavailable'});
+  }
+  assert.equal(f.calls.length,1);
+  assert.equal(f.db().modelUsageRecords.length,1);
+});
+
+test('explicit-only models never take over disabled or ambiguous automatic search, even as chat default',async()=>{
+  const f=expandedCatalogue(),search=f.service();
+  f.original.enabled=false;
+  f.otherDefault.isDefault=false;
+  f.added.isDefault=true;
+  assert.equal(search.enabled(f.db()),false);
+  assert.deepEqual(await search.search('公开资料',{...f.context,modelId:f.added.id}),{status:'unavailable'});
+  f.original.enabled=true;
+  const second={...f.original,id:'second',model:'second-automatic'};
+  f.db().models.push(second);
+  assert.equal(search.enabled(f.db()),false);
+  assert.deepEqual(await search.search('公开资料',{...f.context,modelId:f.added.id}),{status:'unavailable'});
+  assert.equal(f.db().modelUsageRecords.length,0);
+  f.added.isDefault=false;
+  second.isDefault=true;
+  assert.equal(search.enabled(f.db()),true);
+  await search.search('公开资料',{...f.context,modelId:f.added.id});
+  await search.search('公开资料',{...f.context,modelId:f.original.id});
+  assert.deepEqual(f.calls,[second.model,f.original.model]);
+});
+
+test('a changed native route is rechecked before reserving power and never falls through to another model',async()=>{
+  const f=expandedCatalogue(),search=f.service();
+  let checks=0;
+  await assert.rejects(search.search('公开资料',{...f.context,verify:async()=>{
+    if(++checks===2)f.original.nativeSearchMode='explicit';
+  }}),/搜索配置刚有变化/);
+  assert.equal(f.calls.length,0);
+  assert.equal(f.db().modelUsageRecords.length,0);
+  assert.equal(f.db().powerAccounts[0].balanceMicros,1000000);
+});

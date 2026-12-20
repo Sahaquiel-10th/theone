@@ -1,3 +1,4 @@
+import {selectedChatModel} from './chatModelPreference.js';
 import {guideChoice,qualityStage,qualityStatus,verifyGuideChoice} from './modelQuality.js';
 import {checkGoalPlan,goalGuidance} from './goalDispatch.js';
 import {artifactIntent} from './artifactIntent.js';
@@ -9,7 +10,7 @@ import { executionReceipts, executionDeliveryPending, executionTerminal } from "
 import {executionNeedsReview} from '../src/executionReview.js';
 import {executionAnswerMissing,missingExecutionAnswerMessage} from './executionResultState.js';
 import { localExecutionCapabilityGuidance } from './localDocumentPolicy.js';
-import { pendingTaskResults, unreviewedTaskResults, appendTaskResultReport, acknowledgeTaskResults, acknowledgeAllTaskResults, markTaskResultsReported, taskResultIdsReportedInMessage, taskResultConversationContext, captureTaskResults, capturedTaskResultsForReport, taskResultReportContent, taskReportReplyPending, taskResultIsLatestAttempt, taskInboxSnapshot, setTaskFollowUp, initializeTaskResultReporting, type TaskResultCapture } from './taskResultInbox.js';
+import { pendingTaskResults, unreviewedTaskResults, appendTaskResultReport, acknowledgeTaskResults, acknowledgeAllTaskResults, markTaskResultsReported, taskResultIdsReportedInMessage, taskResultConversationContext, captureTaskResults, capturedTaskResultsForReport, taskResultReportContent, taskReportReplyPending, taskResultIsLatestAttempt, taskInboxSnapshot, setTaskFollowUp, shelveTaskFollowUps, initializeTaskResultReporting, type TaskResultCapture } from './taskResultInbox.js';
 import { taskRecovery,type TaskRecovery } from '../src/taskRecovery.js';
 import {latestTaskResults, localAttemptAt, pendingConversationTaskResults} from './taskResultInbox.js';
 import {ChatImageGatewayError} from './responsesImageGateway.js';
@@ -782,6 +783,13 @@ export class CoordinatorService {
     });
     return { ok: true, deferred: result.deferred, messageId: result.messageId };
   }
+  async shelveFollowUps(s:WorkScope,body:unknown,verifyKey:()=>Promise<void>){
+    await verifyKey();
+    return this.store.mutate(db=>{
+      featureMember(db,s);
+      return shelveTaskFollowUps(db,s,body);
+    });
+  }
   async followUp(s: WorkScope, taskId:string, body:unknown, verifyKey:()=>Promise<void>){
     await verifyKey();
     return this.store.mutate(db=>{
@@ -979,11 +987,15 @@ export class CoordinatorService {
     featureMember(db, s);
     assertCurrentTopic(db, s, input.topicId);
     const topicContext = (snapshot: Database) => coordinatorTopicContext(snapshot, s, input.boundTaskId);
+    // Capture once, before routing. A preference edit while a turn is running
+    // must not switch models between its routing call and the delegated job.
+    const selectedChat = selectedChatModel(db, s.userId, input.modelId);
     const config = resolveAiTask(
       db.settings,
       db.models,
       "coordinator",
-      modelOf(db, input.modelId),
+      selectedChat ?? modelOf(db, input.modelId),
+      selectedChat ? "selected-chat" : undefined,
     );
     if (config.values.enabled !== true)
       throw new CoordinatorError("持续对话执行尚未启用", 503);
@@ -1272,7 +1284,7 @@ export class CoordinatorService {
         if (localForThisCall) localRequested = true;
         const childOperation = `${input.operationId}_work${dispatchedTasks.length ? '_' + dispatchedTasks.length : ''}`;
         dispatched = await this.enqueue(s, { operationId: childOperation, text: content, instruction: v.instruction,
-          title: v.title, taskId: v.taskId ?? undefined, executorId, modelId: input.modelId,
+          title: v.title, taskId: v.taskId ?? undefined, executorId, modelId: input.modelId, selectedChatId: selectedChat?.id,
           features:selectedFeatures,requiredFeatureIds:v.featureIds??[], sources:selectedSources,knowledge:v.knowledgeSourceIds?.length?'all':v.knowledge,requiredTools:v.requiredTools,budget: workerBudget, webSearch: webPermission,
           confirmedExternal: Boolean(v.featureIds?.length)||input.confirmedExternal === true, featureApprovals: input.featureApprovals,
           originConversationId: cid, originMessageId: mid, attachmentIds: attachments,
@@ -1528,7 +1540,7 @@ export class CoordinatorService {
           if(isLocal)localRequested=true;
           const executorId=t.executorId==='direct'?'general':t.executorId==='local_special'||t.executorId==='image_generation'?resolveRoutingExecutorId(current,'logic'):t.executorId;
           const selectedSources=selectedTaskSources(t,fresh),selectedKnowledge=t.knowledgeSourceIds?.length?'all':t.knowledge;
-          const taskId=await this.enqueue(s,{operationId,parentOperationId:input.operationId,text:content,instruction:t.instruction,title:t.title,taskId:t.taskId??undefined,executorId,modelId:input.modelId,features:t.featureIds.length||adaptive&&plan.tasks.length>1?t.featureIds:features,requiredFeatureIds:t.featureIds,sources:selectedSources,budget:workerBudget,webSearch:webPermission,confirmedExternal:true,featureApprovals:input.featureApprovals,originConversationId:cid,originMessageId:mid,attachmentIds:attachments,localExecution:isLocal,localExecutionBinding:isLocal&&localDevice?{...localDevice,targetName:localReadiness?.folder.targetName}:undefined,outputDestination:documentDestination,dependsOnOperationIds:dependencies,expectedOutput:t.outputKind,knowledge:selectedKnowledge,requiredTools:t.requiredTools,directVisual:t.direct,budgetIncludesRouting:budgetIncludesRouting?true:undefined,includeCurrentMaterial:plan.tasks.length===1,materialScope:t.materialScope,workflow:isLocal?undefined:t.workflow,notionArticleRead:t.taskId?undefined:inspectedInlineArticleRead,notionArticleConversationId:t.taskId?undefined:inspectedInlineArticle?.conversationId,notionArticleMessageId:t.taskId?undefined:inspectedInlineArticle?.messageId,notionArticleMessageDigest:t.taskId?undefined:inspectedInlineArticle?.messageDigest},verifyKey);
+          const taskId=await this.enqueue(s,{operationId,parentOperationId:input.operationId,text:content,instruction:t.instruction,title:t.title,taskId:t.taskId??undefined,executorId,modelId:input.modelId,selectedChatId:selectedChat?.id,features:t.featureIds.length||adaptive&&plan.tasks.length>1?t.featureIds:features,requiredFeatureIds:t.featureIds,sources:selectedSources,budget:workerBudget,webSearch:webPermission,confirmedExternal:true,featureApprovals:input.featureApprovals,originConversationId:cid,originMessageId:mid,attachmentIds:attachments,localExecution:isLocal,localExecutionBinding:isLocal&&localDevice?{...localDevice,targetName:localReadiness?.folder.targetName}:undefined,outputDestination:documentDestination,dependsOnOperationIds:dependencies,expectedOutput:t.outputKind,knowledge:selectedKnowledge,requiredTools:t.requiredTools,directVisual:t.direct,budgetIncludesRouting:budgetIncludesRouting?true:undefined,includeCurrentMaterial:plan.tasks.length===1,materialScope:t.materialScope,workflow:isLocal?undefined:t.workflow,notionArticleRead:t.taskId?undefined:inspectedInlineArticleRead,notionArticleConversationId:t.taskId?undefined:inspectedInlineArticle?.conversationId,notionArticleMessageId:t.taskId?undefined:inspectedInlineArticle?.messageId,notionArticleMessageDigest:t.taskId?undefined:inspectedInlineArticle?.messageDigest},verifyKey);
           await recordDelegatedPublicSearch(taskId,operationId);
           const childKnowledge=knowledgePolicy(current,s,t.instruction,selectedSources,selectedKnowledge);
           if(!isLocal&&childKnowledge.required&&!childKnowledge.missing.length&&!mainKnowledge.missing.length&&mainKnowledge.sourceIds.every(id=>childKnowledge.sourceIds.includes(id)))delegatedKnowledge=true;
@@ -2004,7 +2016,7 @@ export class CoordinatorService {
       const resultIds = [...new Set(allReturned.filter(result => selectedTasks.has(result.taskId)).map(result => result.id))];
       const resultLinks = taskResultReportContent(returned);
       if(taskId&&d.chatOperations?.some(o=>own(o,s)&&o.workRun?.parentOperationId===operationId&&o.workRun.guideModelPaused))
-        content+='\n\n自动选模型已暂停，这份指南按网页功能原有设置制作。你可以在「设置 → 高级设置 · 默认模型」重新核对。';
+        content+='\n\n自动选模型已暂停，这份指南按网页功能原有设置制作。你可以在「设置 → 外观与偏好 → 对话模型」重新核对。';
       saveMessage(d, s, c, {
         id: mid,
         role: "assistant",
@@ -2441,6 +2453,8 @@ export class CoordinatorService {
       taskId?: string;
       executorId: string;
       modelId?: string;
+      /** Server-owned snapshot from dispatch, never taken from a tool or request field. */
+      selectedChatId?: string;
       features: string[];
       sources?: string[];
       budget: number;
@@ -2537,10 +2551,15 @@ export class CoordinatorService {
     const executorId = existing?.executorProfileId ?? input.executorId;
     if (existing && input.executorId !== executorId)
       throw new CoordinatorError("不能在补充时悄悄更换执行器");
+    const plain = executorId === 'general' && !agent && !notionTarget && !input.retrySourceJobId && !input.onboardingPractice
+      && !input.localExecution && !input.directVisual && input.expectedOutput !== 'image'
+      && !input.features.length && !previous?.skills.length;
+    const selectedChatId = plain ? (existing ? previous?.modelId : input.selectedChatId) : undefined;
     const config = resolveExecutor(
       db,
       executorId,
-      modelOf(db, input.modelId ?? existing?.modelId),
+      modelOf(db, selectedChatId ?? existing?.modelId ?? input.modelId),
+      selectedChatId ? 'selected-chat' : undefined,
     );
     if (notionTarget) {
       const writer = resolveAiTask(db.settings, db.models, 'notion_writer', config.model);
@@ -2682,7 +2701,7 @@ export class CoordinatorService {
     }catch(error){if(error instanceof WorkflowPlanningError)throw new OrchestrationInputError(error.message);throw error;}
     const workflowModels:NonNullable<WorkRun['workflowModels']>={};
     for(const step of workflowSpec?.steps??[])if(step.kind==='model'){
-      const chosen=step.executorId?resolveExecutor(db,step.executorId,config.model):config;
+      const chosen=step.executorId?resolveExecutor(db,step.executorId,config.model,selectedChatId?'selected-chat':undefined):config;
       if(chosen.values.featureIds.some(id=>!skills.some(skill=>skill.id===id)))throw new CoordinatorError('步骤执行器需要未选择的功能，请先补齐能力安排。');
       workflowModels[step.id]={modelId:chosen.model.id,systemPrompt:chosen.model.systemPrompt,executorId:step.executorId??executorId,executorVersion:chosen.version};
     }
@@ -2763,7 +2782,7 @@ export class CoordinatorService {
         verifyPractice(d);
         if(!input.retrySourceJobId&&input.parentOperationId&&!d.chatOperations?.some(o=>own(o,s)&&o.operationId===input.parentOperationId&&o.status==='pending'))throw new CoordinatorError('调度已停止，未创建新任务',409);
         if(guideModelChoice&&choose(d)?.revision!==guideModelChoice.revision)
-          throw new CoordinatorError('制作偏好或可用模型已变化，这次尚未开始。请到账号的默认模型设置核对。',409);
+          throw new CoordinatorError('制作偏好或可用模型已变化，这次尚未开始。请到「设置 → 外观与偏好 → 对话模型」核对。',409);
         resolveExecutor(d, executorId, modelOf(d, config.model.id));
         assertSources(d, s, sources);
         verifyCredentialBindings(d, s, credentials);

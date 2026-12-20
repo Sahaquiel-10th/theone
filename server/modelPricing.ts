@@ -1,3 +1,4 @@
+import { modelDisplayName } from './modelDisplay.js';
 import type { CachePrices, Database, ModelConfig } from "./types.js";
 import { uid } from "./security.js";
 export function effectiveModel(model: ModelConfig, at = Date.now()): ModelConfig {
@@ -84,7 +85,7 @@ export function cancelScheduledPricing(db: Database, modelId: string, actorUserI
 export function publicPrices(models: ModelConfig[], at = Date.now()) {
   return models.filter(m => m.enabled && m.apiKey).map(raw => {
     const m = effectiveModel(raw, at);
-    return { id: m.id, name: m.name, pricing: m.pricing, input: m.inputPowerPerMillion, output: m.outputPowerPerMillion, cachePrices: m.cachePrices, image: m.imagePowerPerCall,
+    return { id: m.id, name: modelDisplayName(m), pricing: m.pricing, input: m.inputPowerPerMillion, output: m.outputPowerPerMillion, cachePrices: m.cachePrices, image: m.imagePowerPerCall,
       notices: (raw.pricingHistory || []).filter(r => r.pricing.version > 0).map(r => {
 
         return { ...r.pricing, cancelledAt: r.cancelledAt, status: r.cancelledAt ? "cancelled" : Date.parse(r.pricing.effectiveAt || r.pricing.publishedAt) > at ? "scheduled" : r.pricing.version === m.pricing?.version ? "active" : "past" };

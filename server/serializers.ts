@@ -1,3 +1,4 @@
+import { modelDisplayName } from './modelDisplay.js';
 import { AdminModel, AuditLog, ModelConfig, ModelUsageRecord, PublicModel, PublicUser, User } from "./types.js";
 import { effectiveModel } from "./modelPricing.js";
 import {publicAccountProfile} from './betaProfile.js';
@@ -8,13 +9,18 @@ export function publicUser(user: User): PublicUser {
 }
 
 export function publicModel(model: ModelConfig): PublicModel {
-  const { id, name, kind, isDefault } = model;
-  return { id, name, kind, isDefault };
+  const { id, kind, isDefault } = model;
+  return { id, name: modelDisplayName(model), kind, isDefault };
+}
+
+export function canUseChannel(model: ModelConfig) {
+  return model.kind === 'chat' && !!model.apiKey?.trim() && /^https:\/\/app\.yylx\.io\/v1\/?$/.test(model.baseUrl)
+    && (model.protocol === 'anthropic' || model.protocol === 'openai');
 }
 
 export function adminModel(model: ModelConfig): AdminModel {
   const { apiKey, encryptedApiKey, ...safe } = effectiveModel(model);
-  return { ...safe, hasApiKey: Boolean(apiKey || encryptedApiKey) };
+  return { ...safe, ...(canUseChannel(model) ? {canUseChannel:true} : {}), hasApiKey: Boolean(apiKey || encryptedApiKey) };
 }
 
 /** User billing exposes their charged amount, never our supplier procurement rates. */

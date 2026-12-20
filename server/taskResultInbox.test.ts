@@ -991,3 +991,97 @@ test('local receipt round and history origin govern follow-ups, independent of t
   assert.equal(result.followUps.length,51);
   assert.ok(result.followUps.every(item=>item.id.startsWith('follow-')));
 });
+
+test('bulk shelving matches the visible task and exact round, survives reload and leaves new, live and completed work alone',async()=>{
+  const db=fixture(),svc=service(db);
+  const first=cloud(db,'review-a',a,{state:'failed',outcome:'needs_input',text:'需要补充'});
+  const stale=cloud(db,'review-b',a,{state:'failed',outcome:'partial',text:'首轮'});
+  const running=cloud(db,'review-c',a,{state:'failed'});
+  const closed=cloud(db,'review-d',a,{state:'interrupted'});
+  const localItem=local(db,'review-local');localItem.status='failed';
+  const rows=(await svc.state(a)).followUps.map(({taskId,id})=>({taskId,receiptId:id}));
+  assert.equal(rows.length,5);
+  await svc.followUp(a,closed.task.id,{receiptId:closed.operation.id,disposition:'closed'},async()=>{});
+  const later=cloud(db,'review-later',a,{state:'failed'});
+  const completed=cloud(db,'review-complete',a,{state:'completed',text:'正常结果'});
+  rows.push({taskId:completed.task.id,receiptId:completed.operation.id});
+  stale.operation.workRun!.reportRevision=2;
+  db.chatOperations!.push({...running.operation,id:'review-new',status:'pending',createdAt:'2026-10-14T03:00:01.000Z',
+    workRun:{...running.operation.workRun!,state:'running'}});
+  const before=structuredClone(first.task.messages),ops=db.chatOperations!.length;
+  const shelve=()=>svc.shelveFollowUps(a,{items:rows},async()=>{});
+  const receipt=await shelve();
+  assert.deepEqual(receipt.shelved.map(x=>x.taskId).sort(),[first.task.id,localItem.conversationId].sort());
+  assert.equal(receipt.skipped,4);
+  const reviewedAt=first.operation.workRun!.reviewedAt;
+  assert.ok(reviewedAt);
+  assert.deepEqual(await shelve(),receipt);
+  assert.equal(first.operation.workRun!.reviewedAt,reviewedAt);
+  assert.equal(localItem.noticeReadRound,0);
+  assert.equal(first.operation.workRun!.state,'failed');
+  assert.equal(first.operation.workRun!.resultOutcome,'needs_input');
+  assert.equal(localItem.status,'failed');
+  assert.deepEqual(first.task.messages,before);
+  assert.equal(db.chatOperations!.length,ops);
+  assert.equal(db.chatOperations!.at(-1)!.workRun!.state,'running');
+  assert.equal(closed.task.taskFollowUp?.disposition,'closed');
+  for(const item of [stale,running,later,completed]){
+    assert.equal(item.task.taskFollowUp,undefined);assert.equal(item.operation.workRun!.unread,true);
+  }
+  const reload=await service(structuredClone(db)).state(a);
+  assert.deepEqual(reload.followUps.filter(x=>x.disposition==='active').map(x=>x.id).sort(),['review-b_r2','review-later']);
+  assert.equal(reload.followUps.filter(x=>x.disposition==='shelved').length,2);
+  localItem.reportRound=1;
+  assert.equal((await svc.state(a)).followUps.find(x=>x.taskId===localItem.conversationId)?.disposition,'active');
+  assert.equal((await shelve()).skipped,5);
+  assert.equal(localItem.noticeReadRound,0);
+});
+
+test('bulk shelving accepts only owned exact pairs and a valid key, with no cross-workspace or other member updates',async()=>{
+  const db=fixture(),mine=cloud(db,'own-alert',a,{state:'failed'}),foreign=cloud(db,'foreign-alert',b,{state:'failed'});
+  const svc=service(db),ownRow={taskId:mine.task.id,receiptId:mine.operation.id};
+  const otherMember={userId:'b',workspaceId:'wa'},otherWorkspace={userId:'a',workspaceId:'wb'};
+  db.workspaceMembers.push({...db.workspaceMembers[0],...otherMember},{...db.workspaceMembers[0],...otherWorkspace});
+  const body={items:[ownRow]};
+  for(const scope of [b,otherMember,otherWorkspace]){
+    assert.deepEqual(await svc.shelveFollowUps(scope,body,async()=>{}),{ok:true,shelved:[],skipped:1});
+  }
+  for(const malformed of [{...body,workspaceId:'wa'},{items:[]},{items:[ownRow,ownRow]},{items:[ownRow,null]},
+      {items:[{...ownRow,disposition:'closed'}]},{items:Array.from({length:101},(_,i)=>({taskId:'t'+i,receiptId:'r'+i}))}]){
+    await assert.rejects(svc.shelveFollowUps(a,malformed,async()=>{}));
+  }
+  await assert.rejects(svc.shelveFollowUps(a,body,async()=>{throw Error('key removed')}),/key removed/);
+  assert.equal(mine.task.taskFollowUp,undefined);
+  const result=await svc.shelveFollowUps(a,{items:[ownRow,{taskId:foreign.task.id,receiptId:foreign.operation.id}]},async()=>{});
+  assert.deepEqual(result,{ok:true,shelved:[ownRow],skipped:1});
+  assert.equal(foreign.task.taskFollowUp,undefined);
+  assert.equal(foreign.operation.workRun!.unread,true);
+});
+
+test('the HTTP bulk action verifies the Key, enforces session scope and returns only matching receipts',async t=>{
+  const {default:express}=await import('express');
+  const {installCoordinatorRoutes}=await import('./coordinatorRoutes.js');
+  const app=express(),db=fixture();
+  app.use(express.json());
+  const mine=cloud(db,'route-one',a,{state:'failed'}),other=cloud(db,'route-two',b,{state:'failed'});
+  const rows=[mine,other].map(({task,operation})=>({taskId:task.id,receiptId:operation.id}));
+  let checks=0;
+  installCoordinatorRoutes(app,[(req,res,next)=>{
+    if(!req.headers['x-test-key']){res.sendStatus(428);return;}
+    req.user=db.users[0];req.workspaceId=a.workspaceId;next();
+  }],[(req,res)=>{res.sendStatus(403)}],{read:async()=>db,mutate:async fn=>fn(db)},async()=>{checks++;},
+    {recallWithDiagnostics:async()=>({chunks:[],failures:[],status:'no_match'})});
+  const server=app.listen(0,'127.0.0.1');await new Promise<void>(resolve=>server.once('listening',resolve));
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const url=`http://127.0.0.1:${(server.address() as {port:number}).port}/api/coordinator/follow-ups/shelve`;
+  assert.equal((await fetch(url,{method:'POST'})).status,428);
+  assert.equal(mine.task.taskFollowUp,undefined);
+  const headers={'Content-Type':'application/json','x-test-key':'present'};
+  assert.equal((await fetch(url,{method:'POST',headers,body:JSON.stringify({items:rows,workspaceId:b.workspaceId})})).status,400);
+  const response=await fetch(url,{method:'POST',headers,body:JSON.stringify({items:rows})});
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  assert.deepEqual(await response.json(),{ok:true,shelved:[rows[0]],skipped:1});
+  assert.equal(checks,2);
+  assert.equal(other.task.taskFollowUp,undefined);
+});

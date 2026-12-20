@@ -4,6 +4,7 @@ import {transferStateLabel} from './noviceUx';
 import {reportedCardTransitions,departingCardTransitions} from './taskTransferLifecycle';
 import {flyTaskNote,type NoteRect} from './taskTransferMotion';
 import {TaskReadAllButton} from './TaskReadAllButton';
+import {ShelveAllReminders} from './TaskReminderControls';
 import {TaskWorkflowActivity} from './TaskWorkflowActivity';
 import {taskWorkflowActivityView,type TaskWorkflowView} from './taskWorkflowView';
 import {recoveryGuidance} from './recoveryGuidance';
@@ -67,11 +68,11 @@ function TransferStateIcon({task}:{task:Transfer}) {
   if(['queued','waiting'].includes(task.state))return <Clock3 size={14} aria-hidden="true"/>;
   return <Loader2 size={14} className="task-transfer-spinner" aria-hidden="true"/>;
 }
-type RailProps={tasks:Transfer[];busy:boolean;onOpen:(id:string)=>void;onOpenAll?:()=>void;onStop?:(task:Transfer,source:HTMLElement)=>Promise<void>;onReport?:(ids:string[])=>Promise<boolean|void>;onReadAll?:()=>Promise<void>;onDismiss?:(task:Transfer)=>Promise<void>;recentReportedReceiptIds?:string[];departureAnchor?:()=>HTMLElement|null;returnAnchor?:()=>HTMLElement|null;animateNotes?:boolean};
+type RailProps={tasks:Transfer[];busy:boolean;onOpen:(id:string)=>void;onOpenAll?:()=>void;onStop?:(task:Transfer,source:HTMLElement)=>Promise<void>;onReport?:(ids:string[])=>Promise<boolean|void>;onReadAll?:()=>Promise<void>;onDismiss?:(task:Transfer)=>Promise<void>;onShelveAll?:()=>void;shelving?:boolean;recentReportedReceiptIds?:string[];departureAnchor?:()=>HTMLElement|null;returnAnchor?:()=>HTMLElement|null;animateNotes?:boolean};
 type CardGeometry={node:HTMLElement;rect:NoteRect};
 
 /** Notes return only after the outcome reached the main dialogue. Motion never executes work or marks it read. */
-export function TaskTransferRail({tasks,busy,onOpen,onOpenAll,onStop,onReadAll,onDismiss,recentReportedReceiptIds=[],departureAnchor,returnAnchor,animateNotes=true}:RailProps) {
+export function TaskTransferRail({tasks,busy,onOpen,onOpenAll,onStop,onReadAll,onDismiss,onShelveAll,shelving=false,recentReportedReceiptIds=[],departureAnchor,returnAnchor,animateNotes=true}:RailProps) {
   const [returning,setReturning]=useState<Transfer[]>([]),[departing,setDeparting]=useState<string[]>([]),[expanded,setExpanded]=useState(true);
   const [stopping,setStopping]=useState<string[]>([]),[stopError,setStopError]=useState(''),[readError,setReadError]=useState('');
   const previous=useRef<Map<string,Transfer>|null>(null),returned=useRef(new Set<string>()),rail=useRef<HTMLElement>(null);
@@ -112,13 +113,18 @@ export function TaskTransferRail({tasks,busy,onOpen,onOpenAll,onStop,onReadAll,o
     returns.forEach((task,index)=>start(task,'return',index));
   },[tasks,recentReportedReceiptIds,animateNotes]);
   if(!visible.length)return null;
-  const feedbackCount=new Set(visible.filter(task=>transferSettled(task.state)).map(task=>task.taskId)).size;
+  const waitingCount=visible.filter(task=>task.followUp).length;
   const unreadCount=visible.filter(task=>transferSettled(task.state)&&task.read!==true).length;
   return <aside ref={rail} className="task-transfer-rail task-rail-clarity" aria-label="任务动态">
     <button type="button" className="task-transfer-bubble task-transfer-heading" aria-expanded={expanded} onClick={()=>setExpanded(value=>!value)}>
-      <strong>{visible.some(task=>task.followUp)?`待处理 ${visible.filter(task=>task.followUp).length} 件${visible.some(task=>!task.followUp)?' · 共 '+visible.length+' 件':''}`:`${visible.length} 项任务`}</strong><ChevronDown size={14} aria-hidden="true"/>
+      <strong>{waitingCount?`待处理 ${waitingCount} 件${visible.some(task=>!task.followUp)?' · 共 '+visible.length+' 件':''}`:`${visible.length} 项任务`}</strong><ChevronDown size={14} aria-hidden="true"/>
     </button>
-    {onReadAll&&feedbackCount&&unreadCount?<TaskReadAllButton count={unreadCount} onReadAll={onReadAll}/> : null}
+    {waitingCount&&onShelveAll?<div className="task-reminder-actions">
+      <div><ShelveAllReminders count={waitingCount} busy={shelving} onShelve={onShelveAll}/>
+        {onReadAll&&unreadCount?<TaskReadAllButton count={unreadCount} onReadAll={onReadAll}/>:null}
+      </div>
+      <small>已读仍显示。收起后可从任务记录里放回。</small>
+    </div>:onReadAll&&unreadCount?<TaskReadAllButton count={unreadCount} onReadAll={onReadAll}/> : null}
     {expanded?notes.map(task=><div className="task-transfer-row" data-task-transfer-id={task.taskId} data-task-receipt-id={task.id} key={task.id}>
       <button ref={node=>rememberNode(task.id,node)} type="button" className={`task-transfer-bubble ${returningCards.some(item=>item.id===task.id)?'is-returning':''} ${departing.includes(task.id)?'is-departing':''} ${transferSettled(task.state)?'is-settled':''}`} onClick={()=>onOpen(task.taskId)}>
         <TransferStateIcon task={task}/>
@@ -127,7 +133,7 @@ export function TaskTransferRail({tasks,busy,onOpen,onOpenAll,onStop,onReadAll,o
       <TaskWorkflowActivity taskId={task.taskId} workflow={task.workflow} onOpen={()=>onOpen(task.taskId)}/>
       {(transferNeedsRecovery(task)||transferSettled(task.state)&&onDismiss||task.state==='paused'||task.state==='prepared_local'||!transferSettled(task.state)&&onStop)?<div className="task-transfer-actions">
         {transferNeedsRecovery(task)?<button type="button" className="task-transfer-more task-retry-action" title={transferRecoveryAction(task).title} onClick={()=>onOpen(task.taskId)}>{transferRecoveryAction(task).label}</button>:null}
-        {transferSettled(task.state)&&onDismiss?<button type="button" className="task-transfer-more task-dismiss-action" aria-label={`收起${task.title}的提醒`} title={task.followUp?'收起后可在任务记录里继续处理':'只收起提醒，不删除任务或文件'} onClick={()=>{setReadError('');void onDismiss(task).catch(()=>setReadError('暂时没能收起提醒，请再试一次'));}}>{transferNeedsRecovery(task)?'收起提醒':<X size={12} aria-hidden="true"/>}</button>:null}
+        {transferSettled(task.state)&&onDismiss?<button type="button" className="task-transfer-more task-dismiss-action" disabled={task.followUp&&shelving} aria-label={`收起${task.title}的提醒`} title={task.followUp?'收起后可在任务记录里继续处理':'只收起提醒，不删除任务或文件'} onClick={()=>{setReadError('');void onDismiss(task).catch(()=>setReadError('暂时没能收起提醒，请再试一次'));}}>{transferNeedsRecovery(task)?'收起提醒':<X size={12} aria-hidden="true"/>}</button>:null}
         {task.state==='paused'||task.state==='prepared_local'?<button type="button" className="task-transfer-more task-retry-action" onClick={()=>onOpen(task.taskId)}>{task.state==='prepared_local'?'查看并确认':'查看并处理'}</button>:null}
         {!transferSettled(task.state)&&onStop?<button type="button" className="task-transfer-more task-stop-action" aria-label={`停止任务：${task.title}`} disabled={stopping.includes(task.id)} onClick={event=>{const source=event.currentTarget;setStopError('');setStopping(old=>[...old,task.id]);void onStop(task,source).catch(()=>setStopError('尚未确认任务已停止，请打开任务查看状态，或重试停止')).finally(()=>setStopping(old=>old.filter(id=>id!==task.id)));}}>{stopping.includes(task.id)?'正在停止':'停止任务'}</button>:null}
       </div>:null}

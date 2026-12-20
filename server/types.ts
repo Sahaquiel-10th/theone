@@ -6,6 +6,7 @@ export type WorkspaceMember = { id: string; workspaceId: string; userId: string;
 export type ConversationFolder = { id: string; workspaceId: string; userId: string; name: string; createdAt: string };
 
 export type ModelConfig = {
+  nativeSearchMode?: 'explicit';
   cachePrices?: CachePrices;
   cacheCostPrices?: CachePrices;
   longContextCostPrices?: { input: number; output: number; cache?: CachePrices };
@@ -263,4 +264,4 @@ export type Database = {
 
 export type PublicUser = Omit<User, "methodLibrary" | "qualityPreferences" | "passwordHash" | "featureCredentials" | "visitorAuthVersion" | "featureBudgetPolicies" | "contextPreferences" | "attentionStates" | "teaching" | "industry">;
 export type PublicModel = Pick<ModelConfig, "id" | "name" | "kind" | "isDefault">;
-export type AdminModel = Omit<ModelConfig, "apiKey" | "encryptedApiKey"> & { hasApiKey: boolean };
+export type AdminModel = Omit<ModelConfig, "apiKey" | "encryptedApiKey"> & { hasApiKey: boolean; canUseChannel?: boolean };

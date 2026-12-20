@@ -84,11 +84,19 @@ main.one-fluid-workspace.one-shell.one-studio .coordinator-conversation .coordin
 @media(max-width:560px){
   .studio-compose-tools>.one-topic-control .one-topic-trigger{min-height:36px;padding-inline:4px;font-size:12px}
 }
-.studio-composer .one-shelved-receipt{
+/* Coordinator mode hides the legacy receipt slot. Keep direct acknowledgements
+   separate, including while the regular chat composer is hidden. */
+.one-studio .studio-assistant .attention-receipt-slot.one-reminder-slot {display:block}
+.attention-receipt-slot .one-shelved-receipt{
   display:flex;flex-wrap:wrap;align-items:center;gap:4px;margin-bottom:6px;
   color:var(--fluid-ink,var(--studio-ink));font-size:13px;line-height:1.6;
 }
-.studio-composer .one-shelved-receipt button{
+.attention-receipt-slot .one-shelved-receipt button{
   background:none;border:none;min-height:36px;cursor:pointer;padding:3px 6px;
   font:inherit;color:inherit;text-decoration:underline;text-underline-offset:3px;
 }
+
+.one-record-shelved {margin-top:8px}
+.one-record-shelved summary {display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:550;font-size:14px;line-height:1.5;padding:10px 8px;color:var(--record-ink)}
+.one-record-shelved summary:hover {background:color-mix(in srgb,var(--record-ink) 6%,transparent);border-radius:10px}
+.one-record-shelved:not([open]) summary svg {transform:rotate(-90deg)}

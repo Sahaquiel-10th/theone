@@ -6063,3 +6063,36 @@ test('topic clears old local confirmations and preserves legacy embedded history
   const records=(await f.store.read()).messages.filter(m=>m.conversationId==='old-main');
   assert.deepEqual(records.slice(0,2).map(m=>m.id),['original','clarification']);
 });
+
+test('the chosen model runs the main turn and its general task, even when the setting changes before work begins',async()=>{
+  const f=fixture();
+  await f.store.mutate(db=>{db.users.find(u=>u.id===a.userId)!.preferredModelId='special';});
+  f.setWorker(async messages=>{
+    if(messages.at(-1)?.role==='tool')return answer('已开始处理。');
+    return {...answer(''),toolCalls:[{id:'choice',type:'function',function:{name:'delegate_task',
+      arguments:JSON.stringify({taskId:null,title:'UI 设计',instruction:'整理界面设计',executorId:'general'})}}]};
+  });
+  const first=await f.service.dispatch(a,{...input('preference_task_001','UI 合成任务'),modelId:'special'},key);
+  assert.ok(first.taskId);
+  assert.ok(f.calls.length && f.calls.every(c=>c.modelId==='special'));
+  await f.store.mutate(db=>{delete db.users.find(u=>u.id===a.userId)!.preferredModelId;});
+  f.setWorker(async()=>answer('整理好了。'));
+  const before=f.calls.length;
+  await f.service.resume(a,key);
+  await waitFor(async()=> (await f.service.task(a,first.taskId!)).jobs[0].state==='completed');
+  assert.ok(f.calls.length>before);
+  assert.ok(f.calls.slice(before).every(c=>c.modelId==='special'));
+  const db=await f.store.read();
+  assert.ok(db.modelUsageRecords.some(row=>row.activity==='task_worker'&&row.modelId==='special'));
+  assert.ok(db.modelUsageRecords.some(row=>row.activity==='coordinator'&&row.modelId==='special'));
+  await f.service.dispatch(a,input('preference_reset_002','你好'),key);
+  assert.equal(f.calls.at(-1)?.modelId,'router');
+});
+test('the server resolves an omitted chat preference from the owner and ignores another account’s selected model',async()=>{
+  const f=fixture();
+  await f.store.mutate(db=>{db.users.find(u=>u.id===a.userId)!.preferredModelId='special';});
+  await f.service.dispatch(a,input('preference_account_001','你好'),key);
+  assert.equal(f.calls.at(-1)?.modelId,'special');
+  await f.service.dispatch(b,{...input('preference_account_002','你好'),modelId:'special'},key);
+  assert.equal(f.calls.at(-1)?.modelId,'router');
+});

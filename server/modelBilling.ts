@@ -1,3 +1,4 @@
+import { modelDisplayName } from './modelDisplay.js';
 import type { Store } from "./db.js";
 import type { CacheUsage, Database, ModelConfig, ModelUsageRecord } from "./types.js";
 import { outputTokenLimit } from "./modelGateway.js";
@@ -144,7 +145,7 @@ export async function runBilledModel<T extends { usage?: ModelUsage; finishReaso
     featurePriceSnapshot: params.featurePrice ? structuredClone(params.featurePrice) : undefined,
     aiTaskVersion: params.input && typeof params.input === "object" && "taskVersion" in params.input && Number.isSafeInteger(params.input.taskVersion) ? Number(params.input.taskVersion) : undefined,
     id: uid("use"), workspaceId: params.workspaceId, userId: params.userId, conversationId: params.conversationId ?? "",
-    pricingSnapshot: structuredClone(model.pricing), longContextCostPricesSnapshot: structuredClone(model.longContextCostPrices), modelNameSnapshot: model.name, cachePricesSnapshot: structuredClone(model.cachePrices), cacheCostPricesSnapshot: structuredClone(model.cacheCostPrices),
+    pricingSnapshot: structuredClone(model.pricing), longContextCostPricesSnapshot: structuredClone(model.longContextCostPrices), modelNameSnapshot: modelDisplayName(model), cachePricesSnapshot: structuredClone(model.cachePrices), cacheCostPricesSnapshot: structuredClone(model.cacheCostPrices),
     modelId: model.id, inputTokens: 0, outputTokens: 0, totalTokens: 0, source: "unknown", status: "pending",
     chargedMicros: 0, reservedMicros: amountMicros, activity: params.activity, requestId: params.requestId, createdAt: timestamp,
     inputPowerPerMillionSnapshot: model.inputPowerPerMillion, outputPowerPerMillionSnapshot: model.outputPowerPerMillion,

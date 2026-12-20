@@ -52,7 +52,7 @@ type Notice = {
   outcome?: string;
   notionReceipt?:import('./taskRecovery').NotionReceiptView;
 };
-import type {TaskFollowUp, FollowUpChoice} from './taskFollowUp';
+import {applyShelvedReminders,reminderFeedback,shelveCapturedReminders,type ReminderReceipt,type ReminderTarget,type TaskFollowUp,type FollowUpChoice} from './taskFollowUp';
 type Snapshot = {
   topicId?:string;
   followUps?:TaskFollowUp[];
@@ -130,6 +130,14 @@ export function useCoordinator(
     [failureReply,setFailureReply]=useCoordinatorScopedState<{scope:string;operationId:string;text:string;createdAt?:string}|null>(scope,null),
     [settlement, setSettlement] = useCoordinatorScopedState<{operationId:string;status:string;taskId?:string;taskIds?:string[]} | null>(scope,null),
     [page, setPage] = useCoordinatorScopedState(scope,1);
+  const reminderRequest=useMemo(()=>({locked:false}),[scope]);
+  const [shelving,setShelving]=useCoordinatorScopedState(scope,false);
+  const [reminderReceipt,setReminderReceipt]=useCoordinatorScopedState<ReminderReceipt|null>(scope,null);
+  useEffect(()=>{
+    if(!reminderReceipt||reminderReceipt.problem)return;
+    const timer=window.setTimeout(()=>setReminderReceipt(null),8000);
+    return ()=>window.clearTimeout(timer);
+  },[reminderReceipt,setReminderReceipt]);
   const snapshot=storedSnapshot?.clientScope===userId?storedSnapshot:null;
   // Drop the old target synchronously when another tab changes topic. A late
   // async restore cannot bind an old task to the newly rendered composer.
@@ -608,9 +616,35 @@ export function useCoordinator(
       }:old);
     }finally{if(isCurrent())void refresh().catch(()=>{});}
   }
+  async function shelveReminders(targets:ReminderTarget[]){
+    if(!targets.length||!isCurrent()||reminderRequest.locked)return;
+    reminderRequest.locked=true;
+    setShelving(true);setReminderReceipt(null);
+    try{
+      const result=await shelveCapturedReminders(targets,items=>{
+        if(!isCurrent())throw Error('工作空间已切换');
+        return boundedApi('/api/coordinator/follow-ups/shelve',{method:'POST',body:JSON.stringify({items})});
+      });
+      if(!isCurrent())return;
+      if(result.shelved.length){
+        const ids=result.shelved.map(item=>item.receiptId);
+        setSnapshot(old=>old?{...old,
+          followUps:old.followUps&&applyShelvedReminders(old.followUps,result.shelved),
+          notices:applyReviewedReceipts(old.notices,ids),
+        }:old);
+      }
+      setReminderReceipt(reminderFeedback(result));
+    }finally{
+      reminderRequest.locked=false;
+      if(isCurrent()){setShelving(false);void refresh().catch(()=>{});}
+    }
+  }
   async function readAll() {
-    const result=await api<{ids:string[];count:number}>("/api/coordinator/notices/read-all",{method:"POST",body:"{}"});
+    const result=await boundedApi<{ids:string[];count:number}>("/api/coordinator/notices/read-all",{method:"POST",body:"{}"});
     if(!isCurrent())return;
+    if(!Array.isArray(result?.ids)||result.count!==result.ids.length)throw Error('还没确认已读状态，请刷新后核对。');
+    if(snapshotRef.current?.followUps?.some(item=>item.disposition==='active'&&result.ids.includes(item.id)))
+      setReminderReceipt({message:'未读标记已清除。点「全部收起」可隐藏待处理提醒。'});
     setSnapshot(old=>old?{...old,notices:applyReviewedReceipts(old.notices,result.ids),
       followUps:old.followUps?.map(item=>result.ids.includes(item.id)?{...item,read:true}:item)}:old);
     await refresh();
@@ -719,7 +753,7 @@ export function useCoordinator(
     refresh,
     acknowledge,
     readAll,
-    changingTopic,changeTopic,setFollowUp,
+    changingTopic,changeTopic,setFollowUp,shelveReminders,shelving,reminderReceipt,setReminderReceipt,
     report: async (ids: string[]) => { const result=await api<{deferred?:boolean}>("/api/coordinator/reports", { method: "POST", body: JSON.stringify({ ids }) }); await refresh(); return !result.deferred; },
     resumeTask,
     retryTask,

@@ -16,8 +16,12 @@ export function createWorkspaceSearch(store: Store, deps: {fetch?: typeof fetch;
   const mode = () => (env.SEARCH_PROVIDER || 'native').toLowerCase();
   const select = (db: Database, preferred?: string) => {
     const models = db.models.filter(nativeSearchModel);
-    return env.WEB_SEARCH_MODEL_ID ? models.find(model => model.id === env.WEB_SEARCH_MODEL_ID)
-      : models.find(model => model.id === preferred) || models.find(model => model.isDefault) || (models.length === 1 ? models[0] : undefined);
+    if (env.WEB_SEARCH_MODEL_ID) return models.find(model => model.id === env.WEB_SEARCH_MODEL_ID);
+    // A chat preference or shared endpoint does not authorize a new search model.
+    // Exclude explicit-only entries before checking the sole-candidate fallback.
+    const automatic = models.filter(model => model.nativeSearchMode !== 'explicit');
+    return automatic.find(model => model.id === preferred) || automatic.find(model => model.isDefault)
+      || (automatic.length === 1 ? automatic[0] : undefined);
   };
   const enabled = (db: Database) => mode() === 'native' ? !!select(db) : mode() === 'tavily' && !!env.TAVILY_API_KEY?.trim();
   const tavily = createPublicSearch({apiKey: () => env.TAVILY_API_KEY, enabled: () => mode() === 'tavily' && !!env.TAVILY_API_KEY?.trim(), fetch: deps.fetch, sleep: deps.sleep,
@@ -46,8 +50,8 @@ export function createWorkspaceSearch(store: Store, deps: {fetch?: typeof fetch;
           input: {query, searchContextAllowance: ' '.repeat(32768)},
           beforeReserve: (fresh, amount) => {
             authorize(fresh, context);
-            const current = fresh.models.find(candidate => candidate.id === model.id);
-            if (!current || !nativeSearchModel(current) || current.model !== model.model || current.baseUrl !== model.baseUrl || current.apiKey !== model.apiKey) throw new Error('搜索配置刚有变化，请稍后再试。');
+            const current = mode() === 'native' ? select(fresh, context.modelId) : undefined;
+            if (!current || current.id !== model.id || current.model !== model.model || current.baseUrl !== model.baseUrl || current.apiKey !== model.apiKey) throw new Error('搜索配置刚有变化，请稍后再试。');
             context.beforeReserve?.(fresh, amount);
           }}, selected => callNativeSearch(selected, query, {fetch: deps.fetch, maxResults: Number(env.WEB_SEARCH_MAX_RESULTS) || 5, timeoutMs: Number(env.NATIVE_SEARCH_TIMEOUT_MS) || 90000}));
         await context.verify(); authorize(await store.read(), context);
