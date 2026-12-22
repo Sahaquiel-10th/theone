@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      use_intel_mac:
+        description: Use an Intel Mac for the same macOS checks when ARM runners are unavailable
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -36,7 +42,7 @@ jobs:
         run: go test -race ./...
 
   verify-macos-runtime:
-    runs-on: macos-15
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.use_intel_mac && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
