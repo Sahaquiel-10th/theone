@@ -209,6 +209,10 @@ import './task-rail-clarity.css';
 import './workspace-status-clarity.css';
 import './workspace-startup.css';
 import './IndustryWorkspaces.css';
+import './account-keys.css';
+import { AccountKeys } from "./AccountKeys";
+import { OneKeysTab } from "./AdminKeys";
+import { accountScope, formatOneNumber, keyInventory, matchesAccount, type AdminKey } from "./oneNumber";
 import { Pagination, SearchPicker, SettingsDialog } from "./SettingsControls";
 import { BetaUserInsights } from "./BetaUserInsights";
 import { mergeTaskSnapshots, recoverTaskDraft } from "./oneStudioState";
@@ -234,6 +238,7 @@ const PrivateApiContext = createContext<typeof api>(api);
 
 type User = {
   access?: ReturnType<typeof identityAccess>;
+  oneNumber?: string;
   id: string;
   defaultWorkspaceId: string;
   username: string;
@@ -413,10 +418,8 @@ type UserUsageSummary = {
 type UsageActivity = { id: string; action: string; targetType: string; requestId?: string; createdAt: string };
 type UserUsageDetail = { diagnostics?:ReturnType<typeof import('../server/billingDiagnostics').billingDiagnostics>; user: { id: string; username: string; enabled: boolean }; usage: UsageRecord[]; activity: UsageActivity[]; pagination: { offset: number; limit: number; total: number; hasMore: boolean }; activityTotal: number; period: string };
 type AuditItem = { id: string; actorName?: string; action: string; targetType: string; requestId?: string; createdAt: string };
-type OneKeyDevice = { id: string; serialNumber: string; workspaceId: string; userId: string; username: string; status: "active" | "revoked"; createdAt: string; lastUsedAt?: string; revokedAt?: string };
 type ContextTraceSummary = { id: string; workspaceId: string; userId: string; username: string; conversationId: string; conversationTitle: string; modelName: string; requestId?: string; query: string; responsePreview: string; executionStepCount?: number; createdAt: string };
 type ContextTraceDetail = ContextTraceSummary & { assistantMessageId: string; modelId: string; sections: { key: string; title: string; content: string }[]; executionSteps?: { step: number; tool: string; status: string; query?: string; resultPreview: string; durationMs: number }[] };
-type OneKeyCredential = { version: 1; deviceId: string; privateKeyRaw: string; publicKeyRaw: string; serverBaseUrl?: string };
 
 function dateTime(value: string) {
   return new Intl.DateTimeFormat("zh-CN", {
@@ -3707,6 +3710,7 @@ function AccountPage({ user, onLogout, profile, onSaveProfile, onOpenGuide, intr
         {introductionActive&&section!=='profile'?<div className="curious-settings-return"><span>设置好资料后，可以回到刚才的聊天。</span><button type="button" onClick={()=>void onOpenGuide('continue').catch(e=>setNotice(e.message))}>返回这段聊天 <ArrowUpRight size={15}/></button></div>:null}
         {section === "device" ? <LocalDeviceSettings key={user.id} api={api}/> : section === "knowledge" ? <>{knowledge}<FeatureBudgetSettings key={user.id} api={api}/></> : section === "power" ? user.access?.kind === "company" ? <div className="settings-empty"><p>费用由公司按协议对公打款承担，无需个人充值。</p><p>公司可用电力：{((billing?.availableMicros??0)/1e6).toFixed(3)}；个人额度由公司管理员配置。</p></div> : billing ? <PaymentPanel userId={user.id} api={api} rate={billing.rechargeCnyPerPower} balance={billing.balanceMicros} reserved={billing.reservedMicros} onPaid={loadBilling} /> : <p className="settings-empty">正在加载会员与额度…</p> : <>
         <div className="account-profile-grid">
+        <AccountKeys user={user} request={api} />
         {modelPreference}
         <section className="account-panel account-span-full story-settings-entry"><OnboardingEntry profile={profile} request={api} onOpen={onOpenGuide}/></section>
         <AppearanceSettings profile={profile} onSave={onSaveProfile}/>
@@ -3737,7 +3741,9 @@ function AdminPanel({ actorId, refreshModels, onOpenSidebar }: { actorId: string
   const [tab, setTab] = useState<"overview" | "users" | "keys" | "models" | "billing" | "usage" | "contexts" | "logs" | "ai-tasks" | "official-features" | "companies">("overview");
   const [users, setUsers] = useState<User[]>([]);
   const [models, setModels] = useState<Model[]>([]);
-  const [devices, setDevices] = useState<OneKeyDevice[]>([]);
+  const [devices, setDevices] = useState<AdminKey[]>([]);
+  const [keyScope, setKeyScope] = useState("");
+  const inventory = useMemo(() => keyInventory(users, devices), [users, devices]);
   const [contextTraces, setContextTraces] = useState<ContextTraceSummary[]>([]);
   const [operations, setOperations] = useState<{ health?: OperationsHealth; pendingOrders: RechargeOrder[]; usage: UsageRecord[]; userUsage: UserUsageSummary[]; ledger: PowerLedgerEntry[]; logs: AuditItem[]; settings: { rechargeCnyPerPower: number }; summary: { reviewCalls?: number; unknownCostCalls?: number; users: number; balanceMicros: number; chargedMicros: number; costMicros: number } } | null>(null);
   const [notice, setNotice] = useState("");
@@ -3746,7 +3752,7 @@ function AdminPanel({ actorId, refreshModels, onOpenSidebar }: { actorId: string
     const [userResult, modelResult, deviceResult, operationResult, contextResult] = await Promise.all([
       api<{ users: User[] }>("/api/admin/users"),
       api<{ models: Model[] }>("/api/admin/models"),
-      api<{ devices: OneKeyDevice[] }>("/api/admin/one-keys"),
+      api<{ devices: AdminKey[] }>("/api/admin/one-keys"),
       api<typeof operations>("/api/admin/operations"),
       api<{ traces: ContextTraceSummary[] }>("/api/admin/context-traces")
     ]);
@@ -3774,7 +3780,7 @@ function AdminPanel({ actorId, refreshModels, onOpenSidebar }: { actorId: string
             <button className={tab==='overview'?'active':''} aria-pressed={tab==='overview'} onClick={()=>setTab('overview')}><ShieldCheck size={16}/>总览</button>
             <button className={tab==='users'?'active':''} aria-pressed={tab==='users'} onClick={()=>setTab('users')}><Users size={16}/>账号</button>
             <button className={tab==='companies'?'active':''} aria-pressed={tab==='companies'} onClick={()=>setTab('companies')}><Users size={16}/>企业</button>
-            <button className={tab==='keys'?'active':''} aria-pressed={tab==='keys'} onClick={()=>setTab('keys')}><Usb size={16}/>ONE Key</button>
+            <button className={tab==='keys'?'active':''} aria-pressed={tab==='keys'} onClick={()=>{setKeyScope('');setTab('keys')}}><Usb size={16}/>ONE Key</button>
           </div></div>
           <div className="admin-navigation-group"><span>模型与功能</span><div>
             <button className={tab==='models'?'active':''} aria-pressed={tab==='models'} onClick={()=>setTab('models')}><Bot size={16}/>模型</button>
@@ -3792,8 +3798,8 @@ function AdminPanel({ actorId, refreshModels, onOpenSidebar }: { actorId: string
         <div className="admin-body">
           {tab === "overview" ? <><ProductMetricsPanel api={api} accounts={users}/><details className="quiet-details"><summary>系统与账务状态</summary><AdminOverview operations={operations}/></details></> : null}
           {tab === "companies" ? <CompanyPanel api={api} platform/> : null}
-          {tab === "users" ? <UsersTab users={users} reload={load} /> : null}
-          {tab === "keys" ? <OneKeysTab users={users} devices={devices} reload={load} /> : null}
+          {tab === "users" ? <UsersTab users={users} reload={load} counts={inventory.counts} onKeys={scope => { setKeyScope(scope); setTab("keys"); }} /> : null}
+          {tab === "keys" ? <OneKeysTab key={keyScope} initialScope={keyScope} inventory={inventory} request={api} reload={load} /> : null}
           {tab === "models" ? <ModelsTab models={models} reload={async () => { await load(); await refreshModels(); }} /> : null}
           {tab === "ai-tasks" ? <UnifiedCapabilityPanel api={api} models={models} /> : null}
           {tab === "official-features" ? <OfficialFeaturePanel api={api} /> : null}
@@ -4035,45 +4041,7 @@ function AdminContexts({ traces }: { traces: ContextTraceSummary[] }) {
 }
 function AdminLogs({ logs }: { logs: AuditItem[] }) { return <div className="ops-table"><div className="ops-table-head"><span>操作人</span><span>事件</span><span>对象</span><span>时间 / 请求</span></div>{logs.map((item) => <div className="ops-table-row" key={item.id}><span>{item.actorName}</span><span>{item.action}</span><span>{item.targetType}</span><span>{dateTime(item.createdAt)}<small>{item.requestId || "-"}</small></span></div>)}</div>; }
 
-function OneKeysTab({ users, devices, reload }: { users: User[]; devices: OneKeyDevice[]; reload: () => Promise<void> }) {
-  const api = useContext(PrivateApiContext);
-  const [userId, setUserId] = useState(users.find((user) => user.role === "user")?.id || users[0]?.id || "");
-  const [serialNumber, setSerialNumber] = useState(`ONE-${new Date().toISOString().slice(0, 10).replaceAll("-", "")}-001`);
-  const [notice, setNotice] = useState("");
-  const [search, setSearch] = useState("");
-  const [status, setStatus] = useState("active");
-  const [limit, setLimit] = useState(20);
-  const matching = devices.filter((device) => (status === "all" || device.status === status) && `${device.username} ${device.serialNumber}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
-  useEffect(() => setLimit(20), [search, status]);
-
-  useEffect(() => { if (!userId && users[0]) setUserId(users[0].id); }, [users]);
-
-  function downloadCredential(credential: OneKeyCredential, serial: string) {
-    const value = { ...credential, serverBaseUrl: window.location.origin };
-    const blob = new Blob([JSON.stringify(value, null, 2)], { type: "application/json" });
-    const link = document.createElement("a"); link.href = URL.createObjectURL(blob); link.download = `${serial}.one-key.json`; link.click(); URL.revokeObjectURL(link.href);
-  }
-
-  async function provision(event: FormEvent) {
-    event.preventDefault(); setNotice("");
-    const user = users.find((item) => item.id === userId); if (!user) return;
-    try {
-      const result = await api<{ device: OneKeyDevice; deviceConfig: OneKeyCredential }>("/api/admin/one-keys", { method: "POST", body: JSON.stringify({ workspaceId: user.defaultWorkspaceId, userId: user.id, serialNumber }) });
-      downloadCredential(result.deviceConfig, serialNumber);
-      setNotice("凭证已下载，仅此一次。请放入 U 盘 .one 文件夹。");
-      await reload();
-    } catch (error) { setNotice(error instanceof Error ? error.message : "初始化失败"); }
-  }
-
-  async function revoke(device: OneKeyDevice) { if (!confirm(`确认挂失 ${device.serialNumber}？`)) return; await api(`/api/admin/one-keys/${device.id}/revoke`, { method: "POST" }); await reload(); }
-
-  return <div className="admin-grid">
-    <form className="admin-form" onSubmit={provision}><h3><Usb size={17} />初始化 ONE Key</h3><label>绑定用户<SearchPicker label="绑定用户" value={userId} onChange={setUserId} options={users.map(user => ({ value: user.id, label: user.profile?.displayName || user.username, hint: user.username }))} /></label><label>设备序列号<input value={serialNumber} onChange={(event) => setSerialNumber(event.target.value)} /></label><p className="hint">私钥仅下载一次；服务端仅存公钥。普通 U 盘可复制，不等同安全芯片。</p><button className="primary" disabled={!userId || !serialNumber.trim()}>生成并下载凭证</button>{notice ? <div className="notice">{notice}</div> : null}</form>
-    <div className="table"><div className="ops-list-toolbar"><label>搜索用户或序列号<input type="search" value={search} onChange={(event) => setSearch(event.target.value)} /></label><label>Key 状态<select value={status} onChange={(event) => setStatus(event.target.value)}><option value="active">正常使用</option><option value="revoked">已挂失 / 归档</option><option value="all">全部</option></select></label></div>{matching.slice(limit - 20, limit).map((device) => <div className="table-row" key={device.id}><span><strong>{device.serialNumber}</strong><small>{device.username} · {device.lastUsedAt ? `最近使用 ${dateTime(device.lastUsedAt)}` : "尚未使用"}</small></span><span>{device.status === "active" ? "正常" : "已挂失 / 归档"}</span>{device.status === "active" ? <button className="danger" onClick={() => revoke(device)}>挂失</button> : <span />}</div>)}<Pagination page={limit / 20} size={20} total={matching.length} onChange={page => setLimit(page * 20)} />{!matching.length ? <p className="hint">没有符合条件的 Key</p> : null}</div>
-  </div>;
-}
-
-function UsersTab({ users, reload }: { users: User[]; reload: () => Promise<void> }) {
+function UsersTab({ users, reload, counts, onKeys }: { users: User[]; reload: () => Promise<void>; counts: Map<string, number>; onKeys: (scope: string) => void }) {
   const api = useContext(PrivateApiContext);
   const [username, setUsername] = useState("");
   const [editing, setEditing] = useState<Record<string, { username: string; enabled: boolean }>>({});
@@ -4082,7 +4050,7 @@ function UsersTab({ users, reload }: { users: User[]; reload: () => Promise<void
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const pageSize = 10;
-  const filteredUsers = users.filter(user => `${user.username} ${user.profile?.displayName || ""}`.toLowerCase().includes(search.trim().toLowerCase()));
+  const filteredUsers = users.filter(user => matchesAccount(user, search));
 
   async function createUser(event: FormEvent) {
     event.preventDefault();
@@ -4132,8 +4100,8 @@ function UsersTab({ users, reload }: { users: User[]; reload: () => Promise<void
           </button>
         </form>
       </div>
-      <div className="table">
-        <div className="ops-list-toolbar"><label>搜索账号<input type="search" placeholder="用户名或称呼" value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} /></label><span>{filteredUsers.length} 个账号</span></div>
+      <div className="table one-user-admin">
+        <div className="ops-list-toolbar"><label>搜索账号<input type="search" placeholder="ONE 号、用户名或称呼" value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} /></label><span>{filteredUsers.length} 个账号</span></div>
         {filteredUsers.slice((page - 1) * pageSize, page * pageSize).map((user) => (
           <div className="table-row editable-row" key={user.id}>
             {editing[user.id] ? (
@@ -4144,8 +4112,9 @@ function UsersTab({ users, reload }: { users: User[]; reload: () => Promise<void
               </>
             ) : (
               <>
-                <span>{user.username}<small>{user.enabled ? "启用" : "停用"}</small></span>
-                <span>{user.role === "admin" ? "管理员" : "普通用户"}</span>
+                <span>{user.username}<small>{formatOneNumber(user.oneNumber)}</small></span>
+                <span>{user.role === "admin" ? "管理员" : "普通用户"} · {user.enabled ? "启用" : "停用"}</span>
+                <button className="secondary" onClick={() => onKeys(accountScope(user))}>ONE Key · {counts.get(accountScope(user)) ?? 0}</button>
                 <button className="secondary" onClick={() => setEditing({ ...editing, [user.id]: { username: user.username, enabled: user.enabled } })}><Edit3 size={15} />编辑</button>
                 <button className="secondary" onClick={() => toggle(user)}>{user.enabled ? "停用" : "启用"}</button>
               </>

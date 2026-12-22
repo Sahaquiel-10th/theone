@@ -2,10 +2,20 @@ import { modelDisplayName } from './modelDisplay.js';
 import { AdminModel, AuditLog, ModelConfig, ModelUsageRecord, PublicModel, PublicUser, User } from "./types.js";
 import { effectiveModel } from "./modelPricing.js";
 import {publicAccountProfile} from './betaProfile.js';
+import { isOneNumber } from "./oneNumbers.js";
 
 export function publicUser(user: User): PublicUser {
-  const { passwordHash, methodLibrary, qualityPreferences, featureCredentials, visitorAuthVersion, featureBudgetPolicies, contextPreferences, attentionStates, teaching, industry, ...safe } = user;
-  return {...safe,...(safe.profile?{profile:publicAccountProfile(safe.profile)}:{})};
+  // Authenticated account and platform-admin projections only. New identity
+  // fields must not automatically become visible to the browser.
+  const { id, username, role, defaultWorkspaceId, enabled, createdAt, oneNumber, profile } = user;
+  return {
+    id, username, role, defaultWorkspaceId, enabled, createdAt,
+    ...(isOneNumber(oneNumber) ? { oneNumber } : {}),
+    ...(profile ? { profile: publicAccountProfile(profile) } : {}),
+    ...(user.preferredModelId !== undefined ? { preferredModelId: user.preferredModelId } : {}),
+    ...(user.registrationOrigin !== undefined ? { registrationOrigin: user.registrationOrigin } : {}),
+    ...(user.analyticsExcluded !== undefined ? { analyticsExcluded: user.analyticsExcluded } : {})
+  };
 }
 
 export function publicModel(model: ModelConfig): PublicModel {

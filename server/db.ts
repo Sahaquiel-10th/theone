@@ -9,6 +9,7 @@ import { relationalRecordMetadata, restoreRelationalRecordOrder } from "./dbRela
 import type { CollectionName, StoredRecord } from "./dbRelationalMetadata.js";
 import { reconcileInterruptedBilling } from "./modelBilling.js";
 import { reconcileInterruptedChatOperations } from "./chatOperations.js";
+import { prepareOneNumberChanges, prepareOneNumbers } from "./oneNumbers.js";
 import { restoreConversationMessages } from "./conversationAttachments.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -57,13 +58,19 @@ class JsonStore implements Store {
     fs.mkdirSync(dataDir, { recursive: true });
     if (!fs.existsSync(dbPath)) this.db = seed();
     else { const raw = JSON.parse(fs.readFileSync(dbPath, "utf8")); this.db = migrateDatabase({ ...raw, publications: raw.publications ?? [], publicSessions: raw.publicSessions ?? [], publicRuns: raw.publicRuns ?? [] }); }
+    prepareOneNumbers(this.db)?.();
     this.save();
   }
   async read() { return this.db; }
   async health() { await fs.promises.access(dbPath, fs.constants.R_OK | fs.constants.W_OK); }
   async mutate<T>(fn: (db: Database) => T) {
     const before = structuredClone(this.db);
-    try { const result = fn(this.db); this.save(); return result; }
+    try {
+      const result = fn(this.db);
+      prepareOneNumberChanges(before, this.db)?.();
+      this.save();
+      return result;
+    }
     catch (error) { this.db = before; throw error; }
   }
   private save() {
@@ -83,7 +90,7 @@ class MySqlStore implements Store {
     if (loaded) {
       const before = structuredClone(loaded);
       this.state = migrateDatabase(loaded as unknown as Record<string, unknown>);
-      await persistRelationalState(this.pool, before, this.state);
+      await persistRelationalState(this.pool, before, this.state, prepareOneNumbers(this.state));
     }
     else {
       const legacy = await loadLegacyState(this.pool);
@@ -93,7 +100,7 @@ class MySqlStore implements Store {
         (raw as Record<string, unknown>)[key] = sharingSchema.length ? ((raw as Record<string, unknown>)[key] ?? []) : undefined;
       }
       this.state = migrateDatabase(raw as Record<string, unknown>);
-      await persistRelationalState(this.pool, emptyDatabase(), this.state);
+      await persistRelationalState(this.pool, emptyDatabase(), this.state, prepareOneNumbers(this.state));
     }
   }
   async read() { if (!this.state) throw new Error("数据库尚未初始化"); return this.state; }
@@ -105,8 +112,13 @@ class MySqlStore implements Store {
       if (!this.state) throw new Error("数据库尚未初始化");
       const before = structuredClone(this.state);
       try {
-        result = fn(this.state);
-        await persistRelationalState(this.pool, before, this.state);
+        const after = this.state;
+        result = fn(after);
+        const assign = prepareOneNumberChanges(before, after);
+        // Never expose a newly allocated number from the cache before commit.
+        if (assign) this.state = before;
+        await persistRelationalState(this.pool, before, after, assign);
+        this.state = after;
       } catch (error) {
         this.state = before;
         failure = error;
@@ -199,10 +211,19 @@ function parseJsonColumn(value: unknown): unknown {
   return typeof value === "string" ? JSON.parse(value) : value;
 }
 
-async function persistRelationalState(pool: mysql.Pool, before: Database, after: Database) {
+async function persistRelationalState(pool: mysql.Pool, before: Database, after: Database, assign: ReturnType<typeof prepareOneNumbers>) {
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    if (assign) {
+      // Only number issuance serializes against other issuers. Read the live
+      // reservations after taking this lock, before the first snapshot read.
+      await connection.execute("SELECT id FROM system_settings WHERE id = 'main' FOR UPDATE");
+      const [rows] = await connection.query<mysql.RowDataPacket[]>(
+        "SELECT id, JSON_UNQUOTE(JSON_EXTRACT(record_json, '$.oneNumber')) AS oneNumber FROM users WHERE JSON_EXTRACT(record_json, '$.oneNumber') IS NOT NULL"
+      );
+      assign(rows.map(row => ({ id: row.id, oneNumber: row.oneNumber })));
+    }
     for (const [collection, table] of Object.entries(relationalTables) as [CollectionName, string][]) {
       if (sharingCollections.has(collection) && after[collection] === undefined) continue;
       const previous = (before[collection] ?? []) as unknown as StoredRecord[];
@@ -215,10 +236,25 @@ async function persistRelationalState(pool: mysql.Pool, before: Database, after:
       for (const item of current) {
         if (previousById.get(item.id) === stableJson(item)) continue;
         const metadata = relationalRecordMetadata(collection, item, after);
+        const fields = [metadata.workspaceId, metadata.userId, metadata.parentId, metadata.lookupKey, stableJson(item), stringOrNull(item.createdAt), stringOrNull(item.updatedAt)];
+        // Username is also unique. A users upsert can silently replace a
+        // different account on a username collision. Match the primary key
+        // and old number explicitly, including accounts not yet numbered.
+        if (collection === "users" && previousIds.has(item.id)) {
+          const oldNumber = JSON.parse(previousById.get(item.id)!).oneNumber ?? null;
+          const [updated] = await connection.execute<mysql.ResultSetHeader>(
+            `UPDATE users SET workspace_id = ?, user_id = ?, parent_id = ?, lookup_key = ?, record_json = ?, created_at = ?, updated_at = ?
+             WHERE id = ? AND JSON_UNQUOTE(JSON_EXTRACT(record_json, '$.oneNumber')) <=> ?`,
+            [...fields, item.id, oldNumber]
+          );
+          if (updated.affectedRows !== 1) throw new Error("账号编号已更新，请重新加载账号数据");
+          continue;
+        }
+        const onDuplicate = collection === "users" ? "" :
+          " ON DUPLICATE KEY UPDATE workspace_id = VALUES(workspace_id), user_id = VALUES(user_id), parent_id = VALUES(parent_id), lookup_key = VALUES(lookup_key), record_json = VALUES(record_json), created_at = VALUES(created_at), updated_at = VALUES(updated_at)";
         await connection.execute(
-          `INSERT INTO ${table} (id, workspace_id, user_id, parent_id, lookup_key, record_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE workspace_id = VALUES(workspace_id), user_id = VALUES(user_id), parent_id = VALUES(parent_id), lookup_key = VALUES(lookup_key), record_json = VALUES(record_json), created_at = VALUES(created_at), updated_at = VALUES(updated_at)`,
-          [item.id, metadata.workspaceId, metadata.userId, metadata.parentId, metadata.lookupKey, stableJson(item), stringOrNull(item.createdAt), stringOrNull(item.updatedAt)]
+          `INSERT INTO ${table} (id, workspace_id, user_id, parent_id, lookup_key, record_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)${onDuplicate}`,
+          [item.id, ...fields]
         );
       }
     }

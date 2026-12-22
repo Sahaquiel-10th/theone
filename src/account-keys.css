@@ -1,0 +1,59 @@
+.one-identity-strip, .personal-key-list li > div, .key-owner-filter,
+:is(.one-key-admin, .one-user-admin) .ops-list-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.one-identity-strip > div { margin-right: auto; }
+.one-identity-strip strong { font-size: 18px; font-variant-numeric: tabular-nums; user-select: all; }
+.personal-key-list { margin: 0; padding: 0; list-style: none; font-size: 14px; }
+.personal-key-list li { padding: 14px 0; }
+.personal-key-list li + li { border-top: 1px solid var(--studio-line, #e3e7de); }
+.personal-key-list li > div, .key-owner-filter { justify-content: space-between; }
+.personal-key-list span { font-size: 12px; color: #48623b; }
+.personal-key-list small { display: block; margin-top: 5px; color: #666c60; line-height: 1.6; }
+:is(.one-key-admin, .one-user-admin) .ops-list-toolbar, .key-owner-filter {
+  align-items: end;
+  margin-bottom: 12px;
+  font-size: 12px;
+}
+:is(.one-key-admin, .one-user-admin) .ops-list-toolbar label { display: grid; gap: 6px; min-width: 0; }
+:is(.one-key-admin, .one-user-admin) .ops-list-toolbar label:first-child { flex: 1 1 200px; }
+:is(.one-key-admin, .one-user-admin) .ops-list-toolbar :is(input, select) { width: 100%; min-width: 0; }
+:is(.one-key-admin, .one-user-admin) .ops-list-toolbar > span { padding-block: 9px; }
+.one-key-admin .admin-form > div { font-size: 13px; overflow-wrap: anywhere; min-width: 0; }
+.one-key-admin .settings-picker { margin-top: 7px; }
+
+.admin-page :is(.one-key-admin, .one-user-admin) .table-row > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.admin-page :is(.one-key-admin, .one-user-admin) .table-row > span > small {
+  display: block;
+  margin-top: 3px;
+  line-height: 1.45;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.admin-page .one-key-admin .table-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 60px;
+  align-items: center;
+}
+.admin-page .one-key-admin .table-row button { justify-self: end; }
+@media (max-width: 1040px) {
+  .admin-page .one-user-admin .table-row.editable-row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+  .admin-page .one-user-admin .table-row.editable-row > span:first-child { flex: 1 1 150px; }
+}
+@media (max-width: 600px) {
+  .admin-page .one-key-admin .table-row { grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+  .admin-page .one-key-admin .table-row > span:nth-child(2) { grid-column: 1; font-size: 12px; }
+  .admin-page .one-key-admin .table-row button { grid-column: 2; grid-row: 1 / span 2; }
+}

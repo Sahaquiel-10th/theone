@@ -40,9 +40,12 @@ export function publicSharingAllowed(db: Database, workspaceId: string) {
   const company = companyWorkspace(db, workspaceId);
   return !company || company.company?.allowPublicSharing === true;
 }
-export function identityAccess(db: Database, scope: EnterpriseScope) {
+export function identityAccess(db: Database, scope: EnterpriseScope, sessionDeviceId?: string) {
   const member = activeMember(db, scope), user = db.users.find(u => u.id === scope.userId && u.enabled);
   const workspace = db.workspaces.find(w => w.id === scope.workspaceId && w.status === "active");
   if (!member || !user || !workspace) throw new Error("账号或空间授权已失效");
-  return { workspaceId: workspace.id, workspaceName: workspace.name, kind: workspace.kind ?? "personal", role: user.role === "admin" ? "platform_admin" : workspace.kind === "company" && member.role === "owner" ? "company_admin" : workspace.kind === "company" ? "employee" : "personal" } as const;
+  const personalKeySession = workspace.kind !== "company" && member.role === "owner" &&
+    !!sessionDeviceId && db.oneKeyDevices.some(d => d.id === sessionDeviceId && d.status === "active" &&
+      d.workspaceId === workspace.id && d.userId === user.id);
+  return { personalKeySession, workspaceId: workspace.id, workspaceName: workspace.name, kind: workspace.kind ?? "personal", role: user.role === "admin" ? "platform_admin" : workspace.kind === "company" && member.role === "owner" ? "company_admin" : workspace.kind === "company" ? "employee" : "personal" } as const;
 }

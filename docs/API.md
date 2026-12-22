@@ -367,3 +367,9 @@ skill 元信息仅提取简单顶层 name/description/license 字符串和折叠
 | `DELETE /api/industry/files/:id` | 删除未被记录引用的本人附件 |
 
 业务流程使用 `/api/commerce/*` 与 `/api/review-replies/*`，保留源工具路径以复用业务界面。所有付费动作携带 `usageSessionId` 和稳定 `requestKey`；服务端冻结材料、规则和任务，固定每个模型步骤的账单编号。原请求重放读取原记录，未知结果不得自动重发。客户端预览、ZIP、规则导出均使用带当前身份的私有 blob 请求。详见 `INDUSTRY-WORKSPACES-20261104.md`。
+
+### ONE 账号展示号与本人设备
+
+已认证的本人资料和超管账号列表可返回 `user.oneNumber`。它是九位数字字符串，显示为 `ONE 203 718 001`。只作为查找与显示信息，所有授权仍核验原用户、成员关系、工作空间及设备。个人设置只在 `access.personalKeySession` 为真时显示设备入口。登录和后续读取均以服务端会话为准，显示开关不授予权限。
+
+`GET /api/me/one-keys` 需要当前个人空间所有者的有效 Key 和在场验证。按会话中的本人 ID 和工作空间同时筛选。返回 `devices`，每项仅含 `id`、`serialNumber`、`status`、`current`、`createdAt` 和可选的 `lastUsedAt`、`revokedAt`。当前设备排首位，挂失的设备保留历史状态。禁止缓存，禁止通过请求参数指定查阅对象。此入口只读，挂失操作仍限现有管理入口。

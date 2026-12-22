@@ -21,11 +21,11 @@ export function SettingsDialog({ title, children, onClose, className='', headerA
     <header>{eyebrow?<div className="settings-dialog-heading"><p className="settings-dialog-eyebrow">{eyebrow}</p><h2 id={titleId}>{title}</h2></div>:<h2 id={titleId}>{title}</h2>}{headerActions?<div className="settings-dialog-header-actions">{headerActions}{closeButton}</div>:closeButton}</header><div className="settings-dialog-body">{children}</div>
   </dialog>;
 }
-export function SearchPicker({ label, value, options, onChange, compact = false }: { compact?: boolean; label: string; value: string; options: { value: string; label: string; hint?: string }[]; onChange: (value: string) => void }) {
+export function SearchPicker({ label, value, options, onChange, compact = false }: { compact?: boolean; label: string; value: string; options: { value: string; label: string; hint?: string; matches?: (query: string) => boolean }[]; onChange: (value: string) => void }) {
   const [open, setOpen] = useState(false), [query, setQuery] = useState(""), [page, setPage] = useState(1);
   const selected = options.find(o => o.value === value);
   const simple = compact && options.length <= 8;
-  const filtered = simple ? options : options.filter(o => `${o.label} ${o.hint || ""}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const filtered = simple ? options : options.filter(o => o.matches ? o.matches(query) : `${o.label} ${o.hint || ""}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const pages = Math.max(1, Math.ceil(filtered.length / 8)), current = Math.min(page, pages);
   return <div className="settings-picker"><button type="button" className="settings-picker-trigger" aria-label={`${label}：${selected?.label || "请选择"}`} onClick={() => { setQuery(""); setPage(1); setOpen(true); }}><span>{selected?.label || `选择${label}`}</span><ChevronRight size={16} /></button>
     {open ? <SettingsDialog title={`选择${label}`} onClose={() => setOpen(false)}>

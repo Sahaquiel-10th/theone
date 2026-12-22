@@ -85,6 +85,7 @@ import {initializeCompanion,companionPrompt} from './oneCompanion.js';
 import { ownBetaFeedback, saveBetaFeedback, adminBetaFeedback } from "./betaFeedback.js";
 import { betaEngagementSummary } from "./betaEngagement.js";
 import { OneKeyService } from "./oneKeyService.js";
+import { installPersonalKeyRoutes } from "./personalKeyRoutes.js";
 import { availablePowerMicros, creditPower, MICROS_PER_POWER, powerAccount } from "./powerBilling.js";
 import {installAdminPowerControls} from './adminPowerControls.js';
 import { runBilledModel, resolveBillingReview } from "./modelBilling.js";
@@ -337,13 +338,13 @@ app.post("/api/auth/one-key/redeem", asyncRoute(async (req, res) => {
   await store.mutate((mutable) => mutable.auditLogs.push({ id: uid("aud"), workspaceId: binding.workspaceId, actorUserId: user.id, action: "auth.key.login", targetType: "one_key", targetId: binding.deviceId, requestId: res.locals.requestId, createdAt: now() }));
   const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
   res.setHeader("Set-Cookie", `one_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${oneKeySessionSeconds}${secure}`);
-  res.json({ user: publicUser(user), workspaceId: binding.workspaceId, access: identityAccess(db, binding) });
+  res.json({ user: publicUser(user), workspaceId: binding.workspaceId, access: identityAccess(db, binding, binding.deviceId) });
 }));
 
 app.get("/api/me", auth(jwtSecret), asyncRoute(async (req, res) => {
   const db = await store.read();
   const workspace = db.workspaces.find((item) => item.id === req.workspaceId)!;
-  res.json({ user: publicUser(req.user!), workspace, access: identityAccess(db, {workspaceId:req.workspaceId!,userId:req.user!.id}) });
+  res.json({ user: publicUser(req.user!), workspace, access: identityAccess(db, {workspaceId:req.workspaceId!,userId:req.user!.id}, req.oneKeyDeviceId) });
 }));
 app.get("/api/runtime/update", auth(jwtSecret, undefined, { runtimeStatusOnly: true }), requireOneKeySession, asyncRoute(async (req, res) => {
   // Use the metadata snapshot checked in auth. A second read can race the hand-off.
@@ -1354,6 +1355,7 @@ app.post("/api/admin/models/:id/pricing", ...admin, asyncRoute(async (req, res) 
   const pricing = await store.mutate(db => publishPricing(db, String(req.params.id), req.user!.id, req.body)); res.json({ pricing });
 }));
 installMembershipRoutes(app, keyAuth, admin, store);
+installPersonalKeyRoutes(app, keyAuth, store);
 app.get("/api/pricing", ...keyAuth, asyncRoute(async (_req, res) => {
   res.json({ prices: publicPrices((await store.read()).models) });
 }));
