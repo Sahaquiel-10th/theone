@@ -27,6 +27,22 @@ const owner: TerminalOwner = { workspaceId: 'ws_transport', userId: 'usr_transpo
   deviceId: 'dev_transport', installationId: 'a'.repeat(32) };
 const now = '2026-10-22T10:00:00.000Z';
 
+// Keep the store's existing accounts and their permanent numbers. All
+// transport scenarios reuse one independent, numbered synthetic owner.
+await store.mutate(db => {
+  const { workspaceId, userId, deviceId } = owner;
+  db.users.push({ id: userId, username: 'transport', role: 'user', passwordHash: '',
+    defaultWorkspaceId: workspaceId, enabled: true, createdAt: now });
+  db.workspaces.push({ id: workspaceId, name: 'Transport', slug: 'transport',
+    status: 'active', createdAt: now, updatedAt: now });
+  db.workspaceMembers.push({ id: 'member_transport', userId, workspaceId,
+    role: 'owner', status: 'active', createdAt: now });
+  db.oneKeyDevices.push({ id: deviceId, userId, workspaceId, serialNumber: 'TEST-TRANSPORT',
+    publicKey: 'synthetic-only', status: 'active', createdAt: now });
+});
+const number = (await store.read()).users.find(u => u.id === owner.userId)?.oneNumber;
+assert.ok(number);
+
 async function native(root: string, mode: string, url?: string) {
   const { stdout } = await run(binary, [root, mode, ...(url ? [url] : [])], { timeout: 8000 });
   return JSON.parse(stdout.trim());
@@ -34,10 +50,7 @@ async function native(root: string, mode: string, url?: string) {
 async function fixture(name: string, cancelled = false) {
   const root = path.join(evidence, name); await mkdir(root);
   await store.mutate(db => {
-    db.users = [{ id: owner.userId, enabled: true }] as any;
-    db.workspaces = [{ id: owner.workspaceId, status: 'active' }] as any;
-    db.workspaceMembers = [{ ...owner, status: 'active' }] as any;
-    db.oneKeyDevices = [{ id: owner.deviceId, ...owner, status: 'active' }] as any;
+    assert.equal(db.users.find(u => u.id === owner.userId)?.oneNumber, number);
     db.executionTasks = [{ id: 'task_transport', ...owner, provider: 'codex',
       conversationId: 'conversation_transport', sourceMessageId: 'message_transport', instruction: 'synthetic only',
       status: cancelled ? 'cancelled' : 'running', reportRound: 0, createdAt: now, updatedAt: now }] as any;
