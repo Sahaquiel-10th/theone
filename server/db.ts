@@ -250,7 +250,27 @@ async function persistRelationalState(pool: mysql.Pool, before: Database, after:
           if (updated.affectedRows !== 1) throw new Error("账号编号已更新，请重新加载账号数据");
           continue;
         }
-        const onDuplicate = collection === "users" ? "" :
+        if (collection === "oneKeyDevices" && previousIds.has(item.id)) {
+          // Old serial upserts may have retained a previous SQL primary key.
+          // Match the unique serial AND the loaded device and owner. Never
+          // change ownership, revive a revoked Key or overwrite another row.
+          const old = JSON.parse(previousById.get(item.id)!);
+          if (old.serialNumber !== item.serialNumber || old.userId !== item.userId ||
+              old.workspaceId !== item.workspaceId || old.publicKey !== item.publicKey ||
+              (old.status === "revoked" && item.status !== "revoked")) {
+            throw new Error("不可修改已签发设备的身份或恢复已挂失的设备");
+          }
+          const [updated] = await connection.execute<mysql.ResultSetHeader>(
+            `UPDATE one_key_devices SET record_json = ?, updated_at = ?
+             WHERE lookup_key = ? AND user_id = ? AND workspace_id = ?
+               AND JSON_UNQUOTE(JSON_EXTRACT(record_json, '$.id')) = ?
+               AND JSON_UNQUOTE(JSON_EXTRACT(record_json, '$.status')) = ?`,
+            [stableJson(item), stringOrNull(item.updatedAt), metadata.lookupKey, metadata.userId, metadata.workspaceId, item.id, old.status]
+          );
+          if (updated.affectedRows !== 1) throw new Error("设备状态已更新，请重新加载设备数据");
+          continue;
+        }
+        const onDuplicate = collection === "users" || collection === "oneKeyDevices" ? "" :
           " ON DUPLICATE KEY UPDATE workspace_id = VALUES(workspace_id), user_id = VALUES(user_id), parent_id = VALUES(parent_id), lookup_key = VALUES(lookup_key), record_json = VALUES(record_json), created_at = VALUES(created_at), updated_at = VALUES(updated_at)";
         await connection.execute(
           `INSERT INTO ${table} (id, workspace_id, user_id, parent_id, lookup_key, record_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)${onDuplicate}`,

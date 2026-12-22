@@ -8,6 +8,7 @@ import { requireInstallationId } from "./oneKeyInstallation.js";
 const challengeTtlMs = 2 * 60 * 1000;
 const loginCodeTtlMs = 60 * 1000;
 const maxChallengeAttempts = 5;
+const serialKey = (value: string) => value.trim().normalize("NFKC").toLowerCase();
 
 function now() { return new Date().toISOString(); }
 function tokenHash(value: string) { return crypto.createHash("sha256").update(value).digest("base64url"); }
@@ -16,6 +17,8 @@ export class OneKeyService {
   constructor(private store: Store) {}
 
   async provision(params: { workspaceId: string; userId: string; serialNumber: string }, authorize?: (db: Database)=>void) {
+    const serialNumber = params.serialNumber.trim();
+    if (!serialNumber || serialNumber.length > 80) throw new Error("ONE Key 序列号须为 1 至 80 个字符");
     const pair = crypto.generateKeyPairSync("ed25519");
     const publicKey = pair.publicKey.export({ type: "spki", format: "pem" }).toString();
     const privateJwk = pair.privateKey.export({ format: "jwk" });
@@ -25,8 +28,11 @@ export class OneKeyService {
       if (!db.workspaces.some((item) => item.id === params.workspaceId && item.status === "active")) throw new Error("Workspace 不存在或已停用");
       if (!db.users.some((item) => item.id === params.userId && item.enabled)) throw new Error("用户不存在或已停用");
       if (!db.workspaceMembers.some((item) => item.status !== "disabled" && item.workspaceId === params.workspaceId && item.userId === params.userId)) throw new Error("用户不属于目标 Workspace");
-      if (db.oneKeyDevices.some((item) => item.serialNumber === params.serialNumber && item.status === "active")) throw new Error("ONE Key 序列号已存在");
-      const created = { id: uid("dev"), serialNumber: params.serialNumber, workspaceId: params.workspaceId, userId: params.userId, status: "active" as const, publicKey, createdAt: now() };
+      // A revoked serial still belongs to its historical Key.
+      if (db.oneKeyDevices.some((item) => serialKey(item.serialNumber) === serialKey(serialNumber))) {
+        throw new Error("ONE Key 序列号已存在，请使用新序列号");
+      }
+      const created = { id: uid("dev"), serialNumber, workspaceId: params.workspaceId, userId: params.userId, status: "active" as const, publicKey, createdAt: now() };
       db.oneKeyDevices.push(created);
       return created;
     });

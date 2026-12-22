@@ -48,3 +48,27 @@ test("does not provision a key across workspace membership boundaries", async ()
   const service = new OneKeyService(testStore());
   await assert.rejects(() => service.provision({ workspaceId: "workspace-a", userId: "user-b", serialNumber: "ONE-0003" }), /用户不存在或已停用/);
 });
+
+test("a serial belongs to one Key across accounts, case changes and revocation", async () => {
+  const store = testStore();
+  const db = await store.read();
+  db.users.push({ ...db.users[0], id: "user-b", username: "b", defaultWorkspaceId: "workspace-b" });
+  db.workspaces.push({ ...db.workspaces[0], id: "workspace-b", slug: "b" });
+  db.workspaceMembers.push({ ...db.workspaceMembers[0], id: "member-b", userId: "user-b", workspaceId: "workspace-b" });
+  const service = new OneKeyService(store);
+  const a = { workspaceId: "workspace-a", userId: "user-a", serialNumber: "ONE-0099" };
+  const b = { workspaceId: "workspace-b", userId: "user-b", serialNumber: " one-0099 " };
+  const first = await service.provision(a);
+  await assert.rejects(service.provision(b), /序列号已存在/);
+  await service.revoke(first.device.id);
+  await assert.rejects(service.provision(b), /序列号已存在/);
+  await assert.rejects(service.provision(a), /序列号已存在/);
+  await assert.rejects(service.provision({ ...b, serialNumber: "ＯＮＥ-0099" }), /序列号已存在/);
+  await assert.rejects(service.provision({ ...b, serialNumber: "K".repeat(81) }), /80/);
+  await assert.rejects(service.provision({ ...b, serialNumber: "  " }), /序列号/);
+  const replacement = await service.provision({ ...b, serialNumber: " ONE-0100 " });
+  assert.equal(replacement.device.serialNumber, "ONE-0100");
+  assert.deepEqual(db.oneKeyDevices.map(d => [d.id, d.userId, d.status]), [
+    [first.device.id, a.userId, "revoked"], [replacement.device.id, b.userId, "active"]
+  ]);
+});

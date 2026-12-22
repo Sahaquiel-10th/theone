@@ -29,6 +29,13 @@ try {
     });
     const [versions] = await connection.execute({ sql: "SELECT version FROM schema_migrations WHERE version = 2 LIMIT 1", timeout: 5000 });
     if (!versions.length) throw new Error("ONE_SCHEMA_V2_REQUIRED");
+    // Legacy username upserts could leave a stale SQL primary key. Stop
+    // before switching the running service, without printing any account data.
+    const [inconsistentUsers] = await connection.execute({
+      sql: "SELECT 1 FROM users WHERE NOT (CAST(id AS BINARY) <=> CAST(JSON_UNQUOTE(JSON_EXTRACT(record_json, '$.id')) AS BINARY)) LIMIT 1",
+      timeout: 5000
+    });
+    if (inconsistentUsers.length) throw new Error("ONE_ACCOUNT_ID_REVIEW_REQUIRED");
     // LIMIT 0 validates the exact application-readable column shape without reading users' data.
     await connection.execute({ sql: "SELECT id, workspace_id, user_id, parent_id, lookup_key, record_json, created_at, updated_at FROM chat_operations LIMIT 0", timeout: 5000 });
     const [operations] = await connection.execute({ sql: "SELECT JSON_UNQUOTE(JSON_EXTRACT(record_json, '$.workRun.state')) AS state, COUNT(*) AS total FROM chat_operations WHERE JSON_UNQUOTE(JSON_EXTRACT(record_json, '$.status')) = 'pending' GROUP BY state", timeout: 5000 });

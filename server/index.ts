@@ -1375,7 +1375,7 @@ app.post("/api/admin/one-keys", ...admin, asyncRoute(async (req, res) => {
   const provisioned = await oneKeyService.provision({
     workspaceId: requiredString(req.body.workspaceId, "Workspace ID"),
     userId: requiredString(req.body.userId, "用户 ID"),
-    serialNumber: requiredString(req.body.serialNumber, "ONE Key 序列号").slice(0, 80)
+    serialNumber: requiredString(req.body.serialNumber, "ONE Key 序列号")
   });
   await store.mutate((db) => db.auditLogs.push({ id: uid("aud"), workspaceId: provisioned.device.workspaceId, actorUserId: req.user!.id, action: "admin.one_key.provisioned", targetType: "one_key_device", targetId: provisioned.device.id, details: { serialNumber: provisioned.device.serialNumber, userId: provisioned.device.userId }, requestId: res.locals.requestId, createdAt: now() }));
   res.json(provisioned);

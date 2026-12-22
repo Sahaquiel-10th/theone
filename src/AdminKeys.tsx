@@ -75,7 +75,7 @@ export function OneKeysTab({ inventory, initialScope, request, reload }: Props) 
         try {
           downloadCredential(deviceConfig, serial);
           setNotice("凭证已生成，请确认下载后放入 U 盘 .one 文件夹。");
-        } catch { setNotice("凭证已生成，但下载失败。请先挂失这把 Key 再重新生成。"); }
+        } catch { setNotice("凭证已生成，但下载失败。请先挂失这把 Key，再用新序列号生成凭证。"); }
       }
       setPage(1);
       setStatus("all");
@@ -107,7 +107,7 @@ export function OneKeysTab({ inventory, initialScope, request, reload }: Props) 
         }))} />
       </div>
       {selected && <p className="hint">{ownerLabel(selected)}{!selected.enabled && " · 已停用，无法绑定新设备"}</p>}
-      <label>设备序列号<input maxLength={80} placeholder="输入待绑定设备的序列号" disabled={busy || !selected?.enabled} value={serialNumber} onChange={event => setSerialNumber(event.target.value)} /></label>
+      <label>设备序列号<input maxLength={80} placeholder="输入未使用过的序列号" disabled={busy || !selected?.enabled} value={serialNumber} onChange={event => setSerialNumber(event.target.value)} /></label>
       <p className="hint">私钥只下载一次，服务端仅存公钥。普通 U 盘可复制，不等同于安全芯片。</p>
       <button className="primary" disabled={busy || !selected?.enabled || !serialNumber.trim()}>生成并下载凭证</button>
       {notice && <div role="status" className="notice">{notice}</div>}
