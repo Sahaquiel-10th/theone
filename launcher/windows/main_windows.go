@@ -458,10 +458,64 @@ func launchResidentCopy(deviceID, credentialPath string) error {
 }
 
 func findCredential() (string, error) {
-	if path := findCredentialForDevice(""); path != "" {
+	// A portable double-click belongs to this drive. Other drives may only be
+	// searched later by an installed resident with a known device ID.
+	missing := errors.New("没有找到 ONE Key，请确认 U 盘已插入，并且 Windows 版 ONE 位于 U 盘根目录")
+	executable, err := os.Executable()
+	if err != nil {
+		return "", missing
+	}
+	directory := filepath.Dir(executable)
+	path := filepath.Join(directory, ".one", "credential.json")
+	if !activationAbsent(path) {
 		return path, nil
 	}
-	return "", errors.New("没有找到 ONE Key，请确认 U 盘已插入，并且 Windows 版 ONE 位于 U 盘根目录")
+	if filepath.Dir(directory) != directory || len(filepath.VolumeName(directory)) != 2 ||
+		hasArgument("--one-update-resume") || hasArgument("--device-id") || hasArgument("--credential-path") {
+		return "", missing
+	}
+	activation := keyActivation{
+		credential: path, moveExclusive: moveActivationFile, post: activationPost, pause: time.Sleep,
+		open: func(page string) error {
+			return exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", page).Start()
+		},
+	}
+	if !activation.required() {
+		return "", missing
+	}
+	lock, acquired, err := acquireNamedResidentLock(residentMutexName("activation:" + strings.ToUpper(path)))
+	if err != nil {
+		return "", err
+	}
+	if !acquired {
+		return "", errors.New("ONE 正在激活，请在已打开的浏览器中完成微信确认。")
+	}
+	defer lock.close()
+	installation, err := installationID()
+	if err != nil {
+		return "", err
+	}
+	device, err := activation.run(installation)
+	if err != nil {
+		return "", err
+	}
+	if _, err = loadCredential(path, device); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+func moveActivationFile(source, target string) error {
+	from, err := syscall.UTF16PtrFromString(source)
+	if err != nil {
+		return err
+	}
+	to, err := syscall.UTF16PtrFromString(target)
+	if err != nil {
+		return err
+	}
+	// Unlike the runtime updater, this write must never replace a file.
+	return syscall.MoveFile(from, to)
 }
 
 func findCredentialForDevice(expectedDeviceID string) string {

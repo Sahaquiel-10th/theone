@@ -84,6 +84,8 @@ import { completeOnboardingOnChat, BetaInputError } from "./betaProfile.js";
 import {initializeCompanion,companionPrompt} from './oneCompanion.js';
 import { ownBetaFeedback, saveBetaFeedback, adminBetaFeedback } from "./betaFeedback.js";
 import { betaEngagementSummary } from "./betaEngagement.js";
+import { OneActivation } from "./oneActivation.js";
+import { installActivationRoutes } from "./oneActivationRoutes.js";
 import { OneKeyService } from "./oneKeyService.js";
 import { installPersonalKeyRoutes } from "./personalKeyRoutes.js";
 import { availablePowerMicros, creditPower, MICROS_PER_POWER, powerAccount } from "./powerBilling.js";
@@ -262,6 +264,11 @@ async function persistGeneratedImage(params: { imageUrl?: string; workspaceId: s
 }
 
 const keyAuth = [auth(jwtSecret), requireOneKeySession] as const;
+installActivationRoutes(app, keyAuth, new OneActivation(store));
+app.get("/activate", (_req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.sendFile(path.join(root, process.env.NODE_ENV === "production" ? "dist" : "public", "one-activation.html"));
+});
 const localDeviceReadiness=createLocalDeviceReadiness({
   metadata:scope=>oneKeyPresence.readinessMetadata(scope.deviceId,scope.installationId),
   authorize:async scope=>{const access=assertLocalDeviceReadinessScope(await store.read(),scope);return{busy:access.busy||oneKeyPresence.readinessBusy(scope.deviceId,scope.installationId)};},

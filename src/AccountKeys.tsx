@@ -5,6 +5,7 @@ import { accountScope, formatOneNumber, type KeySummary, type OneAccount } from 
 import { SettingsDialog } from "./SettingsControls";
 
 type Account = OneAccount & {
+  role?: string;
   access?: { kind: string; workspaceId: string; personalKeySession?: boolean };
 };
 type PersonalKey = KeySummary & { current: boolean };
@@ -14,10 +15,10 @@ export function AccountKeys({ user, request }: { user: Account; request: typeof 
   if (!number || (user.access && user.access.kind !== "personal")) return null;
   const workspaceId = user.access?.workspaceId ?? user.defaultWorkspaceId;
   const canViewKeys = Boolean(user.id && workspaceId) && user.access?.personalKeySession === true;
-  return <IdentityPanel key={accountScope(user, workspaceId)} number={number} request={canViewKeys ? request : undefined} />;
+  return <IdentityPanel key={accountScope(user, workspaceId)} number={number} allowLink={user.role === "user"} request={canViewKeys ? request : undefined} />;
 }
 
-function IdentityPanel({ number, request }: { number: string; request?: typeof api }) {
+function IdentityPanel({ number, request, allowLink }: { number: string; request?: typeof api; allowLink: boolean }) {
   const [open, setOpen] = useState(false);
   const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
   useEffect(() => {
@@ -45,6 +46,7 @@ function IdentityPanel({ number, request }: { number: string; request?: typeof a
     </section>
     {open && request && <SettingsDialog title="我的 ONE Key" eyebrow={number} onClose={() => setOpen(false)}>
       <PersonalKeys request={request} />
+      {allowLink && <LinkWechat request={request} />}
     </SettingsDialog>}
   </>;
 }
@@ -73,4 +75,24 @@ export function PersonalKeyList({ devices }: { devices: PersonalKey[] }) {
     <div><strong>{device.serialNumber}</strong><span>{device.status === "revoked" ? "已挂失" : device.current ? "当前设备" : "正常"}</span></div>
     <small>绑定于 {day(device.createdAt)} · {device.revokedAt ? `挂失于 ${day(device.revokedAt)}` : device.lastUsedAt ? `最近使用 ${day(device.lastUsedAt)}` : "尚未使用"}</small>
   </li>)}</ul>;
+}
+
+function LinkWechat({request}:{request:typeof api}) {
+  const [busy,setBusy]=useState(false);
+  const [message,setMessage]=useState("");
+  async function begin(){
+    if(busy)return;
+    setBusy(true);
+    try {
+      const next=await request<{status:string;scene?:string;displayCode?:string}>(
+        "/api/one-key/activation/link/start",{method:"POST",body:"{}"});
+      if(next.status==="active")setMessage("此账号已绑定微信，可用同一微信激活新设备。");
+      else if(next.scene && next.displayCode)window.location.assign("/activate#"+next.scene+"."+next.displayCode);
+    }catch{setMessage("无法开始绑定，请确认当前 ONE Key 已连接后重试。");}
+    finally{setBusy(false);}
+  }
+  return <section className="account-panel account-span-full">
+    <p className="hint" role="status">{message||"已有 ONE 账号？先在这里绑定自己的微信，再激活新设备，就能沿用当前账号。"}</p>
+    <div className="one-identity-strip"><button type="button" onClick={begin} disabled={busy}>{busy?"正在核对设备…":"绑定微信"}</button></div>
+  </section>;
 }

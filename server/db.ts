@@ -215,6 +215,20 @@ async function persistRelationalState(pool: mysql.Pool, before: Database, after:
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
+    // Serialise the first association of a WeChat identity with a personal space.
+    // A stale process must not create another owner or undo a binding at restart.
+    const priorSubjects = new Map(before.users.map(u => [u.id, u.wechatBinding?.subjectHash]));
+    const linked = after.users.filter(u => u.wechatBinding && !priorSubjects.get(u.id));
+    if (linked.length) {
+      await connection.execute("SELECT id FROM system_settings WHERE id = 'main' FOR UPDATE");
+      const [known] = await connection.query<mysql.RowDataPacket[]>(
+        "SELECT id, JSON_UNQUOTE(JSON_EXTRACT(record_json, '$.wechatBinding.subjectHash')) AS subjectHash FROM users WHERE JSON_EXTRACT(record_json, '$.wechatBinding.subjectHash') IS NOT NULL"
+      );
+      for (const user of linked) {
+        if (known.some(row => row.id === user.id || row.subjectHash === user.wechatBinding!.subjectHash))
+          throw new Error("微信身份已更新，请重新加载后再试");
+      }
+    }
     if (assign) {
       // Only number issuance serializes against other issuers. Read the live
       // reservations after taking this lock, before the first snapshot read.
@@ -241,11 +255,16 @@ async function persistRelationalState(pool: mysql.Pool, before: Database, after:
         // different account on a username collision. Match the primary key
         // and old number explicitly, including accounts not yet numbered.
         if (collection === "users" && previousIds.has(item.id)) {
-          const oldNumber = JSON.parse(previousById.get(item.id)!).oneNumber ?? null;
+          const oldUser = JSON.parse(previousById.get(item.id)!);
+          const oldNumber = oldUser.oneNumber ?? null;
+          const oldSubject = oldUser.wechatBinding?.subjectHash ?? null;
+          if (oldSubject && oldSubject !== (item.wechatBinding as User["wechatBinding"])?.subjectHash)
+            throw new Error("不可更换已关联的微信身份");
           const [updated] = await connection.execute<mysql.ResultSetHeader>(
             `UPDATE users SET workspace_id = ?, user_id = ?, parent_id = ?, lookup_key = ?, record_json = ?, created_at = ?, updated_at = ?
-             WHERE id = ? AND JSON_UNQUOTE(JSON_EXTRACT(record_json, '$.oneNumber')) <=> ?`,
-            [...fields, item.id, oldNumber]
+             WHERE id = ? AND JSON_UNQUOTE(JSON_EXTRACT(record_json, '$.oneNumber')) <=> ?
+               AND JSON_UNQUOTE(JSON_EXTRACT(record_json, '$.wechatBinding.subjectHash')) <=> ?`,
+            [...fields, item.id, oldNumber, oldSubject]
           );
           if (updated.affectedRows !== 1) throw new Error("账号编号已更新，请重新加载账号数据");
           continue;

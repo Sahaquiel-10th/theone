@@ -1836,6 +1836,8 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
     private var loginRequested = false
     private var residentLock: ResidentLock?
     private var machineLease: MachineResidentLease?
+    private var activatingTicket: Data?
+    private var activationPage: URL?
     private let networkMonitor = NWPathMonitor()
     private var receivedInitialPath = false
     private var reopenAcknowledged = false
@@ -1853,8 +1855,17 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
               let request = notification.object as? String, UUID(uuidString: request) != nil,
               notification.userInfo?["version"] as? String == launcherVersion,
               let path = notification.userInfo?["credentialPath"] as? String,
-              let initialCredentialUrl, URL(fileURLWithPath: path).standardizedFileURL == initialCredentialUrl.standardizedFileURL,
-              let expectedDeviceId, let mounted = try? loadCredential(initialCredentialUrl) else { return }
+              let initialCredentialUrl, URL(fileURLWithPath: path).standardizedFileURL == initialCredentialUrl.standardizedFileURL else { return }
+        // A second, unactivated Key can acquire the previous Key's mount path.
+        // Let the portable opener replace this resident only for a real ticket.
+        if let fingerprint = KeyActivation(credential: initialCredentialUrl).ticketFingerprint {
+            let sameTicket = activatingTicket == fingerprint
+            DistributedNotificationCenter.default().postNotificationName(Notification.Name("one.machine.reopen.reply.\(request)"),
+                object: launcherVersion, userInfo: ["pid": Int(getpid()), "status": sameTicket ? "accepted" : "different_key"], deliverImmediately: true)
+            if sameTicket, let activationPage { NSWorkspace.shared.open(activationPage) }
+            return
+        }
+        guard let expectedDeviceId, let mounted = try? loadCredential(initialCredentialUrl) else { return }
         let sameKey = mounted.deviceId == expectedDeviceId
         DistributedNotificationCenter.default().postNotificationName(Notification.Name("one.machine.reopen.reply.\(request)"),
             object: launcherVersion, userInfo: ["pid": Int(getpid()), "status": sameKey ? "accepted" : "different_key"], deliverImmediately: true)
@@ -1939,29 +1950,55 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
                     throw LauncherError.message("这台电脑已有 ONE 在运行。请从要使用的 Key 双击 ONE，完成切换。")
                 }
                 machineLease = lease
-                let resolvedDeviceId: String
-                if let expectedDeviceId {
-                    resolvedDeviceId = expectedDeviceId
-                } else {
-                    guard let foundUrl = findCredentialUrl(preferred: initialCredentialUrl) else { throw LauncherError.message(credentialAccessBlocked ? credentialAccessMessage : "没有找到 ONE Key，请插入后重试") }
-                    let foundCredential = try loadCredential(foundUrl)
-                    credentialUrl = foundUrl
-                    credential = foundCredential
-                    resolvedDeviceId = foundCredential.deviceId
-                    self.expectedDeviceId = resolvedDeviceId
-                }
-                guard let lock = try acquireResidentLock(deviceId: resolvedDeviceId) else {
-                    sessionTask = Task { await openLoginThroughExistingResident(deviceId: resolvedDeviceId, preferred: initialCredentialUrl) }
-                    return
-                }
-                residentLock = lock
                 DistributedNotificationCenter.default().addObserver(self, selector: #selector(machineReopenRequested(_:)), name: Notification.Name("one.machine.reopen.\(getpid())"), object: nil)
-                DistributedNotificationCenter.default().addObserver(self, selector: #selector(reopenRequested(_:)), name: reopenNotification(resolvedDeviceId), object: nil)
-            } catch {
-                showFailure(error)
-                return
-            }
+                if expectedDeviceId == nil, !CommandLine.arguments.contains("--one-update-resume"),
+                   let path = initialCredentialUrl?.standardizedFileURL,
+                   path.pathComponents.count == 5, path.path.hasPrefix("/Volumes/"),
+                   path.lastPathComponent == "credential.json", path.deletingLastPathComponent().lastPathComponent == ".one" {
+                    let activation = KeyActivation(credential: path)
+                    if activation.required {
+                        activatingTicket = activation.ticketFingerprint
+                        sessionTask = Task {
+                            do {
+                                let device = try await activation.run(installation: installationId(), open: { url in
+                                    self.activationPage = url
+                                    return NSWorkspace.shared.open(url)
+                                })
+                                activationPage = nil
+                                activatingTicket = nil
+                                guard !stopping else { return }
+                                credential = try loadCredential(path, expectedDeviceId: device)
+                                credentialUrl = path
+                                expectedDeviceId = device
+                                try startRegisteredResident()
+                            } catch { if !stopping { showFailure(error) } }
+                        }
+                        return
+                    }
+                }
+                try startRegisteredResident()
+            } catch { showFailure(error) }
         }
+    }
+
+    private func startRegisteredResident() throws {
+        let resolvedDeviceId: String
+        if let expectedDeviceId {
+            resolvedDeviceId = expectedDeviceId
+        } else {
+            guard let foundUrl = findCredentialUrl(preferred: initialCredentialUrl) else { throw LauncherError.message(credentialAccessBlocked ? credentialAccessMessage : "没有找到 ONE Key，请插入后重试") }
+            let foundCredential = try loadCredential(foundUrl)
+            credentialUrl = foundUrl
+            credential = foundCredential
+            resolvedDeviceId = foundCredential.deviceId
+            self.expectedDeviceId = resolvedDeviceId
+        }
+        guard let lock = try acquireResidentLock(deviceId: resolvedDeviceId) else {
+            sessionTask = Task { await openLoginThroughExistingResident(deviceId: resolvedDeviceId, preferred: initialCredentialUrl) }
+            return
+        }
+        residentLock = lock
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(reopenRequested(_:)), name: reopenNotification(resolvedDeviceId), object: nil)
         startResidentMonitoring()
     }
 
