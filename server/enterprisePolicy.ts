@@ -1,5 +1,6 @@
 import type { Database, WorkspaceMember } from "./types.js";
 import type { OfficialFeatureRecord } from "./officialFeatures.js";
+import { activeSessionKey, keySessionRole } from "./oneKeyAccess.js";
 
 export type EnterpriseScope = { workspaceId: string; userId: string };
 export function activeMember(db: Database, scope: EnterpriseScope): WorkspaceMember | undefined {
@@ -44,8 +45,12 @@ export function identityAccess(db: Database, scope: EnterpriseScope, sessionDevi
   const member = activeMember(db, scope), user = db.users.find(u => u.id === scope.userId && u.enabled);
   const workspace = db.workspaces.find(w => w.id === scope.workspaceId && w.status === "active");
   if (!member || !user || !workspace) throw new Error("账号或空间授权已失效");
-  const personalKeySession = workspace.kind !== "company" && member.role === "owner" &&
-    !!sessionDeviceId && db.oneKeyDevices.some(d => d.id === sessionDeviceId && d.status === "active" &&
-      d.workspaceId === workspace.id && d.userId === user.id);
-  return { personalKeySession, workspaceId: workspace.id, workspaceName: workspace.name, kind: workspace.kind ?? "personal", role: user.role === "admin" ? "platform_admin" : workspace.kind === "company" && member.role === "owner" ? "company_admin" : workspace.kind === "company" ? "employee" : "personal" } as const;
+  const device = sessionDeviceId ? activeSessionKey(db, user.id, workspace.id, sessionDeviceId) : undefined;
+  const personalKeySession = workspace.kind !== "company" && member.role === "owner" && !!device;
+  const role = sessionDeviceId ? keySessionRole(user, device) : user.role;
+  return {
+    personalKeySession, workspaceId: workspace.id, workspaceName: workspace.name, kind: workspace.kind ?? "personal",
+    ...(personalKeySession ? { wechatLinked: user.wechatBinding?.workspaceId === workspace.id } : {}),
+    role: role === "admin" ? "platform_admin" : workspace.kind === "company" && member.role === "owner" ? "company_admin" : workspace.kind === "company" ? "employee" : "personal"
+  } as const;
 }

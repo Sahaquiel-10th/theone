@@ -8,7 +8,7 @@ import { industryRetailPricing } from './industryModel.js';
 import { IndustryError, IndustryStore, INDUSTRY_CID, assertIndustryActor, createIndustryUsageSession, industryScope, industryUsage,
   privateIndustryState, readIndustryOperation, readIndustryReceipt, recoverIndustryOperations, industryAttachmentReferenced, industryFavorites, setIndustryFavorite, type IndustryActor } from './industryState.js';
 
-const actorOf = (req: Request): IndustryActor => ({ id: req.user!.id, workspaceId: req.workspaceId! });
+const actorOf = (req: Request): IndustryActor => ({ id: req.user!.id, workspaceId: req.workspaceId!, sessionRole: req.user!.role });
 export function installIndustryRoutes(app: Express, auth: readonly RequestHandler[], store: Store, files: AttachmentService, options: { verifyKey: (req: Request) => Promise<void>; storageAvailable: boolean }) {
   const industry = new IndustryStore(store), router = express.Router(), ready = recoverIndustryOperations(industry);
   router.use(...auth, (_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); void ready.then(() => next(), next); });

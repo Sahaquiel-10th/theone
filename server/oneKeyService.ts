@@ -4,6 +4,7 @@ import type { Store } from "./db.js";
 import type { Database } from "./types.js";
 import { uid } from "./security.js";
 import { requireInstallationId } from "./oneKeyInstallation.js";
+import { activeSessionKey, keySessionRole } from "./oneKeyAccess.js";
 
 const challengeTtlMs = 2 * 60 * 1000;
 const loginCodeTtlMs = 60 * 1000;
@@ -90,13 +91,13 @@ export class OneKeyService {
       const code = db.oneTimeLoginCodes.find((item) => item.tokenHash === tokenHash(loginCode));
       if (!code || code.usedAt || Date.parse(code.expiresAt) <= Date.now()) return { error: "一次性登录码已过期或已使用" } as const;
       const installationId = requireInstallationId(code.installationId);
-      const device = db.oneKeyDevices.find((item) => item.id === code.deviceId && item.status === "active");
+      const device = activeSessionKey(db, code.userId, code.workspaceId, code.deviceId);
       const user = db.users.find((item) => item.id === code.userId && item.enabled);
       const member = db.workspaceMembers.find((item) => item.workspaceId === code.workspaceId && item.userId === code.userId && item.status !== "disabled");
       if (!device || !user || !member || !db.workspaces.some(w=>w.id===code.workspaceId&&w.status==='active')) return { error: "ONE Key 绑定已失效" } as const;
       for(const order of (db.rechargeOrders??[]).filter(o=>o.workspaceId===code.workspaceId&&o.userId===code.userId&&o.status==='paid'&&o.product?.kind==='key'&&o.fulfilledDeviceId===device.id&&!o.membershipActivatedAt))activateKeyMembership(db,{workspaceId:code.workspaceId,userId:code.userId},order.id);
       code.usedAt = now();
-      return { userId: user.id, role: user.role, workspaceId: code.workspaceId, deviceId: device.id, installationId } as const;
+      return { userId: user.id, role: keySessionRole(user, device), workspaceId: code.workspaceId, deviceId: device.id, installationId } as const;
     });
     if ("error" in outcome) throw new Error(outcome.error);
     return outcome;

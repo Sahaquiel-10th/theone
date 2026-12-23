@@ -24,9 +24,10 @@ test('工作台 HTTP 隔离目录直链和提交。停用连接和掉线时不�
     verifySnapshot:()=>{},
   };
   const auth:express.RequestHandler=(req,res,next)=>{
-    const user=db.users.find(u=>u.id===req.get('x-test-user'));
+    const personal=req.get('x-test-user')==='admin-personal';
+    const user=db.users.find(u=>u.id===(personal?'admin':req.get('x-test-user')));
     if (!user) {res.sendStatus(401);return;}
-    req.user=user;req.workspaceId='space';req.oneKeyDeviceId='key';next();
+    req.user=personal?{...user,role:'user'}:user;req.workspaceId='space';req.oneKeyDeviceId='key';next();
   };
   installQianhuiRoutes(app,[auth],store,source,async()=>{if(!online)throw new OneKeyPresenceError('请重新连接 ONE Key');},()=>enabled);
   const listener=app.listen(0,'127.0.0.1');await once(listener,'listening');
@@ -35,8 +36,10 @@ test('工作台 HTTP 隔离目录直链和提交。停用连接和掉线时不�
     method,headers:{'content-type':'application/json','x-test-user':user},body:body===undefined?undefined:JSON.stringify(body)
   });
   for(const [method,path] of [['GET','/source'],['POST','/source/test'],['PUT','/source'],['GET','/works'],['GET','/requests/fixture-request-0001'],['PATCH','/works/other'],['DELETE','/works/other'],['POST','/generate']]){
-    const res=await call('outsider',method,path,method==='GET'?undefined:{query:'千汇',role:'admin',userId:'admin',username:'千汇'});
-    assert.equal(res.status,403);assert.doesNotMatch(await res.text(),/已检索真实正文/);
+    for(const user of ['outsider','admin-personal']){
+      const res=await call(user,method,path,method==='GET'?undefined:{query:'千汇',role:'admin',sessionRole:'admin',userId:'admin',username:'千汇'});
+      assert.equal(res.status,403);assert.doesNotMatch(await res.text(),/已检索真实正文/);
+    }
   }
   assert.equal(reads,0);
   const userStatus=await call('customer','GET','/source');

@@ -5,7 +5,7 @@ import {assertQianhuiAccess,type QianhuiSourceService} from './qianhuiSource.js'
 import {QianhuiWorks,publicQianhuiError} from './qianhuiWorks.js';
 import {QianhuiError,requestKey,textField} from './qianhuiContent.js';
 
-const actorOf=(req:Request)=>({id:req.user!.id,workspaceId:req.workspaceId!});
+const actorOf=(req:Request)=>({id:req.user!.id,workspaceId:req.workspaceId!,sessionRole:req.user!.role});
 export function installQianhuiRoutes(app:Express,auth:readonly RequestHandler[],store:Store,
   source:Pick<QianhuiSourceService,'status'|'bind'|'search'|'verifySnapshot'>,verifyKey:(req:Request)=>Promise<void>,enabled:()=>boolean) {
   const works=new QianhuiWorks(store,source);

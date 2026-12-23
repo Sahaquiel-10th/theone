@@ -239,6 +239,8 @@ export type ExecutionEvent = {
 
 export type OneKeyDevice = {
   id: string; serialNumber: string; workspaceId: string; userId: string; status: "active" | "revoked";
+  /** WeChat-issued Keys never inherit platform privileges, even if the owner is later promoted. */
+  accessScope?: "personal";
   publicKey: string; createdAt: string; lastUsedAt?: string; revokedAt?: string;
 };
 

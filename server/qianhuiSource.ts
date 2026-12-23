@@ -5,10 +5,9 @@ import { publicSharingAllowed } from './enterprisePolicy.js';
 import { resolveWorkspaceAccess } from './workspaceAccess.js';
 import { imaLibraryBinding, ImaError, type ImaLibraryScope, type ImaFileScope, type ImaService } from './knowledge/imaService.js';
 import { teachingSearchQueries } from './teachingSearchQueries.js';
-import { canUseQianhui } from '../src/qianhuiAccess.js';
+import { canUseQianhuiInSession, type IndustryActor as Actor } from './industryState.js';
 import { uid } from './security.js';
 
-type Actor = { id: string; workspaceId: string };
 type Library = { id: string; name: string };
 type Bound = { scope: ImaFileScope; name: string };
 const materialTitle = '千汇朋友圈人设素材库';
@@ -23,7 +22,7 @@ export class QianhuiSourceError extends Error {
 
 export function assertQianhuiAccess(db: Database, actor: Actor): User {
   const user = db.users.find(item => item.id === actor.id && item.enabled);
-  if (!user || !canUseQianhui(user) || !resolveWorkspaceAccess(db, user, actor.workspaceId)) {
+  if (!user || !canUseQianhuiInSession(user, actor) || !resolveWorkspaceAccess(db, user, actor.workspaceId)) {
     throw new QianhuiSourceError('QIANHUI_ACCESS_DENIED', '此账号没有千汇工作台使用权限。', 403);
   }
   return user;

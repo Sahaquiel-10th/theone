@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { AccountKeys, PersonalKeyList } from "./AccountKeys";
+import { AccountKeys, PersonalKeyList, WechatBinding } from "./AccountKeys";
 import { OneKeysTab } from "./AdminKeys";
 import { accountScope, formatOneNumber, keyInventory, matchesAccount, matchesIssuedKey, type AdminKey } from "./oneNumber";
 
@@ -88,4 +88,37 @@ test("personal device list shows only serials, dates and status, including archi
   assert.match(html, /OLD/);
   assert.match(html, /已挂失/);
   assert.doesNotMatch(html, /NEVER_RENDER|dev1|alice|<button/);
+});
+
+test("WeChat linking accepts the original admin or user Key only in the owner's personal workspace", () => {
+  const access = { kind: "personal", workspaceId: alice.defaultWorkspaceId, personalKeySession: true };
+  const render = (user: Parameters<typeof WechatBinding>[0]["user"]) =>
+    renderToStaticMarkup(createElement(WechatBinding, { user, request }));
+  for (const role of ["admin", "user"]) {
+    const user = { ...alice, role, access };
+    const html = render(user);
+    assert.match(html, /绑定微信<\/button>/);
+    assert.match(html, /当前 ONE 号/);
+    assert.equal(html.includes("原管理员 Key"), role === "admin");
+    const linked = render({ ...user, access: { ...access, wechatLinked: true } });
+    assert.match(linked, /微信已绑定/);
+    assert.doesNotMatch(linked, /<button/);
+    assert.equal(linked.includes("原管理员 Key"), role === "admin");
+    assert.equal(render({ ...user, access: undefined }), "");
+    assert.equal(render({ ...user, enabled: false }), "");
+    assert.equal(render({ ...user, access: { ...access, personalKeySession: false } }), "");
+    assert.equal(render({ ...user, access: { ...access, kind: "company" } }), "");
+    assert.equal(render({ ...user, access: { ...access, workspaceId: "other" } }), "");
+  }
+  assert.equal(render({ ...alice, access }), "");
+});
+
+test("only the admin view distinguishes personal-only Keys, without inferring scope from serial numbers", () => {
+  const original = { ...key, current: true };
+  const devices = [original, { ...original, id: "dev2", serialNumber: "SECOND", current: false, accessScope: "personal" as const }];
+  const render = (showScope: boolean) => renderToStaticMarkup(createElement(PersonalKeyList, { devices, showScope }));
+  assert.doesNotMatch(render(false), /仅限个人空间/);
+  const html = render(true);
+  assert.equal(html.match(/仅限个人空间/g)?.length, 1);
+  assert.ok(html.indexOf("仅限个人空间") > html.indexOf("SECOND"));
 });

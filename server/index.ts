@@ -87,6 +87,7 @@ import { betaEngagementSummary } from "./betaEngagement.js";
 import { OneActivation } from "./oneActivation.js";
 import { installActivationRoutes } from "./oneActivationRoutes.js";
 import { OneKeyService } from "./oneKeyService.js";
+import { activeSessionKey, keySessionRole } from "./oneKeyAccess.js";
 import { installPersonalKeyRoutes } from "./personalKeyRoutes.js";
 import { availablePowerMicros, creditPower, MICROS_PER_POWER, powerAccount } from "./powerBilling.js";
 import {installAdminPowerControls} from './adminPowerControls.js';
@@ -341,11 +342,14 @@ app.post("/api/auth/one-key/redeem", asyncRoute(async (req, res) => {
   const binding = await oneKeyService.redeem(requiredString(req.body.loginCode, "一次性登录码"));
   const db = await store.read(); const user = db.users.find((item) => item.id === binding.userId && item.enabled);
   if (!user) return res.status(401).json({ error: "账号不可用", code: "ACCOUNT_UNAVAILABLE" });
-  const token = signToken({ sub: user.id, role: user.role, workspaceId: binding.workspaceId, deviceId: binding.deviceId, installationId: binding.installationId }, jwtSecret, oneKeySessionSeconds * 1000);
+  const device = activeSessionKey(db, user.id, binding.workspaceId, binding.deviceId);
+  if (!device) return res.status(401).json({ error: "ONE Key 绑定已失效", code: "ONE_KEY_REQUIRED" });
+  const role = keySessionRole(user, device);
+  const token = signToken({ sub: user.id, role, workspaceId: binding.workspaceId, deviceId: binding.deviceId, installationId: binding.installationId }, jwtSecret, oneKeySessionSeconds * 1000);
   await store.mutate((mutable) => mutable.auditLogs.push({ id: uid("aud"), workspaceId: binding.workspaceId, actorUserId: user.id, action: "auth.key.login", targetType: "one_key", targetId: binding.deviceId, requestId: res.locals.requestId, createdAt: now() }));
   const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
   res.setHeader("Set-Cookie", `one_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${oneKeySessionSeconds}${secure}`);
-  res.json({ user: publicUser(user), workspaceId: binding.workspaceId, access: identityAccess(db, binding, binding.deviceId) });
+  res.json({ user: publicUser({ ...user, role }), workspaceId: binding.workspaceId, access: identityAccess(db, binding, binding.deviceId) });
 }));
 
 app.get("/api/me", auth(jwtSecret), asyncRoute(async (req, res) => {
@@ -416,7 +420,8 @@ app.patch("/api/me/model", ...keyAuth, asyncRoute(async (req, res) => {
     db.auditLogs.push({id: uid("aud"), workspaceId: scope.workspaceId, actorUserId: scope.userId,
       action: modelId === null ? "user.model.reset" : "user.model.selected", targetType: "model",
       targetId: typeof modelId === "string" ? modelId : undefined, requestId: res.locals.requestId, createdAt: now()});
-    return {catalogue, modelId, user: publicUser(db.users.find(user => user.id === scope.userId)!)};
+    const account = db.users.find(user => user.id === scope.userId)!;
+    return {catalogue, modelId, user: publicUser({ ...account, role: req.user!.role })};
   });
   res.set("Cache-Control", "no-store").json(result);
 }));

@@ -22,6 +22,7 @@ export function installPersonalKeyRoutes(app: Express, keyAuth: readonly Request
     }
     const devices = keys.map(d => ({
       id: d.id, serialNumber: d.serialNumber, status: d.status, current: d.id === req.oneKeyDeviceId,
+      accessScope: d.accessScope,
       createdAt: d.createdAt, lastUsedAt: d.lastUsedAt, revokedAt: d.revokedAt
     })).sort((a, b) => Number(b.current) - Number(a.current)
       || Number(a.status === "revoked") - Number(b.status === "revoked")

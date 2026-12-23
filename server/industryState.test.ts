@@ -75,7 +75,7 @@ test('favorites are idempotent private desired states, isolated by user/workspac
 
 test('brand favorites follow the current server-side entitlement and remain private to their owner and workspace', () => {
   const f = fixture(), db = f.db(), [brand, admin] = db.users;
-  const peer = { id: admin.id, workspaceId: f.actor.workspaceId };
+  const peer = { id: admin.id, workspaceId: f.actor.workspaceId, sessionRole: 'admin' as const };
   assert.throws(() => setIndustryFavorite(db, { ...f.actor, ...{ role: 'admin', username: '千汇' } }, 'qianhui', true), { status: 403 });
   assert.deepEqual(industryFavorites(db, f.actor).favoriteIds, []);
   brand.username = '千汇';
@@ -89,6 +89,9 @@ test('brand favorites follow the current server-side entitlement and remain priv
   setIndustryFavorite(db, f.actor, 'teaching', true);
   assert.deepEqual(industryFavorites(db, f.actor).favoriteIds, ['teaching']);
   assert.throws(() => setIndustryFavorite(db, f.actor, 'qianhui', false), { status: 403 });
+  const personal = { ...peer, sessionRole: 'user' as const };
+  assert.deepEqual(industryFavorites(db, personal).favoriteIds, []);
+  assert.throws(() => setIndustryFavorite(db, personal, 'qianhui', false), { status: 403 });
   assert.deepEqual(industryFavorites(db, peer).favoriteIds, ['qianhui']);
   assert.deepEqual(setIndustryFavorite(db, peer, 'qianhui', false).favoriteIds, []);
 });

@@ -275,7 +275,7 @@ async function persistRelationalState(pool: mysql.Pool, before: Database, after:
           // change ownership, revive a revoked Key or overwrite another row.
           const old = JSON.parse(previousById.get(item.id)!);
           if (old.serialNumber !== item.serialNumber || old.userId !== item.userId ||
-              old.workspaceId !== item.workspaceId || old.publicKey !== item.publicKey ||
+              old.workspaceId !== item.workspaceId || old.publicKey !== item.publicKey || old.accessScope !== item.accessScope ||
               (old.status === "revoked" && item.status !== "revoked")) {
             throw new Error("不可修改已签发设备的身份或恢复已挂失的设备");
           }
@@ -283,8 +283,9 @@ async function persistRelationalState(pool: mysql.Pool, before: Database, after:
             `UPDATE one_key_devices SET record_json = ?, updated_at = ?
              WHERE lookup_key = ? AND user_id = ? AND workspace_id = ?
                AND JSON_UNQUOTE(JSON_EXTRACT(record_json, '$.id')) = ?
-               AND JSON_UNQUOTE(JSON_EXTRACT(record_json, '$.status')) = ?`,
-            [stableJson(item), stringOrNull(item.updatedAt), metadata.lookupKey, metadata.userId, metadata.workspaceId, item.id, old.status]
+               AND JSON_UNQUOTE(JSON_EXTRACT(record_json, '$.status')) = ?
+               AND JSON_UNQUOTE(JSON_EXTRACT(record_json, '$.accessScope')) <=> ?`,
+            [stableJson(item), stringOrNull(item.updatedAt), metadata.lookupKey, metadata.userId, metadata.workspaceId, item.id, old.status, old.accessScope ?? null]
           );
           if (updated.affectedRows !== 1) throw new Error("设备状态已更新，请重新加载设备数据");
           continue;

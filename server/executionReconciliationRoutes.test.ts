@@ -15,7 +15,7 @@ const body = {expectedRound:0,expectedUpdatedAt:updatedAt,reason:'已检查原�
 async function setup(t: test.TestContext) {
   let database = {users:[{id:scope.userId,role:'admin',enabled:true,defaultWorkspaceId:scope.workspaceId}],
     workspaces:[{id:scope.workspaceId,status:'active'}],workspaceMembers:[{workspaceId:scope.workspaceId,userId:scope.userId,status:'active',role:'owner'}],
-    oneKeyDevices:[{id:scope.deviceId,...scope,status:'active'}],
+    oneKeyDevices:[{id:scope.deviceId,...scope,status:'active'}, { ...scope, id:'other-key', status:'active' }],
     executionTasks:[{id:'old-task',...scope,conversationId:'old-conversation',provider:'codex',status:'cancelled',reportRound:0,
       instruction:'private original task',updatedAt,createdAt:updatedAt,completedAt:updatedAt,
       deliveryAttempt:{id:'private-old-attempt',round:0,issuedAt:updatedAt},
@@ -71,7 +71,8 @@ test('stale rounds, timestamps, other computers and client identity or attempt f
     assert.equal((await f.post({...body,...patch})).status,400);
   assert.equal((await f.post(body,'foreign-task')).status,409);
   assert.equal((await f.post(body,'old-task',f.token({installationId:'b'.repeat(32)}))).status,409);
-  assert.equal((await f.post(body,'old-task',f.token({deviceId:'foreign-device'}))).status,409);
+  assert.equal((await f.post(body,'old-task',f.token({deviceId:'other-key'}))).status,409);
+  assert.equal((await f.post(body,'old-task',f.token({deviceId:'foreign-device'}))).status,428);
   assert.equal(JSON.stringify(f.db),before);
 });
 

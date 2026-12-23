@@ -1,0 +1,144 @@
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import { once } from "node:events";
+import test, { type TestContext } from "node:test";
+import express from "express";
+import { WebSocket } from "ws";
+import { identityAccess } from "./enterprisePolicy.js";
+import { auth, requireOneKeySession, requireRole } from "./middleware.js";
+import { OneKeyPresence } from "./oneKeyPresence.js";
+import { OneKeyService } from "./oneKeyService.js";
+import { signToken } from "./security.js";
+import type { Database, OneKeyDevice } from "./types.js";
+
+async function fixture(t: TestContext) {
+  const secret = crypto.randomUUID(), installationId = crypto.randomUUID();
+  const owner = { userId: "owner", workspaceId: "home" };
+  const pair = (id: string, accessScope?: "personal") => {
+    const keys = crypto.generateKeyPairSync("ed25519");
+    const device: OneKeyDevice = {
+      ...owner, id, serialNumber: id, status: "active", createdAt: new Date().toISOString(),
+      publicKey: keys.publicKey.export({ format: "pem", type: "spki" }).toString(),
+      ...(accessScope ? { accessScope } : {})
+    };
+    const sign = (nonce: string) => crypto.sign(null, Buffer.from(nonce, "base64url"), keys.privateKey).toString("base64url");
+    return { device, sign };
+  };
+  const legacy = pair("original"), personal = pair("via-wechat", "personal");
+  const db = {
+    users: ["owner", "other"].map(id => ({ id, enabled: true, role: "admin", defaultWorkspaceId: "home" })),
+    // Older admin workspaces predate the optional kind field.
+    workspaces: ["home", "second"].map(id => ({ id, status: "active" })),
+    workspaceMembers: [owner, { ...owner, workspaceId: "second" }, { ...owner, userId: "other" }]
+      .map(scope => ({ ...scope, role: "owner" })),
+    oneKeyDevices: [legacy.device, personal.device], deviceChallenges: [], oneTimeLoginCodes: []
+  } as unknown as Database;
+  const store = { read: async () => db, mutate: async <T>(fn: (state: Database) => T) => fn(db) };
+  const keys = new OneKeyService(store), oneKeyPresence = new OneKeyPresence(store);
+  const app = express(), session = auth(secret, { store, oneKeyPresence });
+  app.get("/api/me", session, (req, res) => {
+    const scope = { userId: req.user!.id, workspaceId: req.workspaceId! };
+    const access = identityAccess(db, scope, req.oneKeyDeviceId);
+    res.json({ ...scope, role: req.user!.role, access: access.role, personalKeySession: access.personalKeySession });
+  });
+  app.get("/api/admin/users", session, requireOneKeySession, requireRole("admin"), (_req, res) => res.sendStatus(204));
+  app.post("/api/me/password", session, requireRole("admin"), (_req, res) => res.sendStatus(204));
+  const server = app.listen(0, "127.0.0.1");
+  const sockets: WebSocket[] = [];
+  oneKeyPresence.attach(server);
+  t.after(async () => {
+    for (const socket of sockets) socket.terminate();
+    await oneKeyPresence.close();
+    server.closeAllConnections();
+    server.close();
+  });
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const host = "127.0.0.1:" + address.port;
+  async function connect({ device, sign }: typeof legacy) {
+    const socket = new WebSocket(`ws://${host}/api/one-key/launcher?deviceId=${device.id}&installationId=${installationId}`);
+    sockets.push(socket);
+    const [raw] = await once(socket, "message");
+    const challenge = JSON.parse(raw.toString());
+    socket.send(JSON.stringify({ type: "auth_response", challengeId: challenge.challengeId, signature: sign(challenge.nonce) }));
+    const [reply] = await once(socket, "message");
+    assert.equal(JSON.parse(reply.toString()).type, "ready");
+    socket.on("message", raw => {
+      const msg = JSON.parse(raw.toString());
+      if (msg.type === "request_challenge") socket.send(JSON.stringify({
+        type: "proof_response", challengeId: msg.challengeId, signature: sign(msg.nonce)
+      }));
+    });
+    return socket;
+  }
+  async function redeem({ device, sign }: typeof legacy) {
+    const challenge = await keys.challenge(device.id, installationId);
+    const { loginCode } = await keys.verify(challenge.challengeId, sign(challenge.nonce));
+    return keys.redeem(loginCode);
+  }
+  // Even an existing, correctly signed session claiming admin must respect the device in storage.
+  function sessionFor(key: typeof legacy, overrides = {}) {
+    const token = signToken({ sub: owner.userId, role: "admin", workspaceId: owner.workspaceId,
+      deviceId: key.device.id, installationId, ...overrides }, secret);
+    return (path = "/api/me") => fetch("http://" + host + path, {
+      method: path === "/api/me/password" ? "POST" : "GET",
+      headers: { cookie: "one_session=" + token, "x-workspace-id": "second" }
+    });
+  }
+  return { db, keys, owner, personal, legacy, connect, redeem, sessionFor };
+}
+
+test("a personal Key shares the admin's workspace but never the original Key's administrative authority", async t => {
+  const { db, owner, legacy, personal, redeem, connect, sessionFor } = await fixture(t);
+  await Promise.all([connect(legacy), connect(personal)]);
+  const oldKey = sessionFor(legacy), newKey = sessionFor(personal);
+  assert.equal((await redeem(legacy)).role, "admin");
+  assert.equal((await redeem(personal)).role, "user");
+  const [original, activated] = await Promise.all([oldKey(), newKey()]);
+  assert.deepEqual(await original.json(), { ...owner, role: "admin", access: "platform_admin", personalKeySession: true });
+  assert.deepEqual(await activated.json(), { ...owner, role: "user", access: "personal", personalKeySession: true });
+  for (const path of ["/api/admin/users", "/api/me/password"]) {
+    assert.equal((await newKey(path)).status, 403, path);
+    assert.equal((await oldKey(path)).status, 204, path);
+  }
+  assert.equal(db.users[0].role, "admin");
+});
+
+test("personal sessions stay pinned to the exact live Key, account, workspace and installation", async t => {
+  const { db, keys, legacy, personal, connect, sessionFor } = await fixture(t);
+  const oldKey = sessionFor(legacy), newKey = sessionFor(personal);
+  const original = await connect(legacy);
+  await connect(personal);
+  for (const mismatched of [{ workspaceId: "second" }, { sub: "other" }, { installationId: crypto.randomUUID() }]) {
+    assert.equal((await sessionFor(personal, mismatched)()).status, 428);
+  }
+  await keys.revoke(personal.device.id);
+  assert.equal((await newKey()).status, 428);
+  assert.equal((await oldKey("/api/admin/users")).status, 204);
+  const closed = once(original, "close");
+  original.close();
+  await closed;
+  assert.equal((await oldKey("/api/admin/users")).status, 428);
+  assert.equal(db.users[0].role, "admin");
+});
+
+test("promoting an account cannot upgrade a self-activated Key, even on a fresh login", async t => {
+  const { db, personal, redeem, connect, sessionFor } = await fixture(t);
+  db.users[0].role = "user";
+  await connect(personal);
+  const initial = await redeem(personal);
+  const existing = sessionFor(personal, { role: initial.role });
+  assert.equal((await existing()).status, 200);
+  db.users[0].role = "admin";
+  const renewed = await redeem(personal);
+  assert.equal(renewed.role, "user");
+  for (const session of [existing, sessionFor(personal, { role: renewed.role })]) {
+    const me = await (await session()).json();
+    assert.equal(me.role, "user");
+    assert.equal(me.access, "personal");
+    assert.equal((await session("/api/admin/users")).status, 403);
+    assert.equal((await session("/api/me/password")).status, 403);
+  }
+  assert.equal(db.users[0].role, "admin");
+});

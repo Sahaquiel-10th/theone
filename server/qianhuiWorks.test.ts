@@ -8,7 +8,7 @@ import { QianhuiSourceError } from './qianhuiSource.js';
 import { parseInput, extractDraft, draftFromUserFacts } from './qianhuiContent.js';
 import type { callModelWithTools } from './modelGateway.js';
 
-const a={id:'author',workspaceId:'one'},admin={id:'boss',workspaceId:'two'},other={id:'author',workspaceId:'two'};
+const a={id:'author',workspaceId:'one'},admin={id:'boss',workspaceId:'two',sessionRole:'admin' as const},other={id:'author',workspaceId:'two'};
 const base={kind:'moments',topic:'旧机器的最后一班岗',requestKey:'first-submission',style:'观点分享'};
 const noop=async()=>{};
 function fixture(call?:typeof callModelWithTools) {

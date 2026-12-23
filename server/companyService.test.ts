@@ -107,6 +107,8 @@ test('knowledge permission revoked during retrieval prevents returned snippets a
 });
 test('company HTTP routes require Key, reject platform escalation, bind grants and Key provisioning to exact company',async t=>{
   const f=companyFixture();let db=f.db;
+  db.oneKeyDevices.push({id:'synthetic',userId:'platform',workspaceId:'personal',status:'active',
+    serialNumber:'original-platform',publicKey:'synthetic',createdAt:new Date().toISOString()});
   const store={read:async()=>db,mutate:async<T>(fn:(db:Database)=>T)=>{const before=structuredClone(db);try{return fn(db);}catch(e){db=before;throw e;}}};
   const keyAuth=[auth('secret',{store,oneKeyPresence:{requireProof:async()=>{},runtimeStatus:async()=>({}) as any}}),requireOneKeySession];
   const app=express();app.use(express.json());installCompanyRoutes(app,keyAuth,[...keyAuth,requireRole('admin')],store,new OneKeyService(store));
@@ -123,4 +125,6 @@ test('company HTTP routes require Key, reject platform escalation, bind grants a
   assert.equal((await key.json()).device.workspaceId,f.a.company.id);
   const forged=await fetch(url+'/api/company',{headers:{...headers(f.a.owner.id,f.a.company.id),'X-ONE-Workspace':f.b.company.id}});assert.equal(forged.status,409);
   const bank=await request(`/api/admin/companies/${f.a.company.id}/payments`,'platform','personal',{confirmed:true,bankReference:'http-bank',amountFen:100,amountMicros:1000});assert.equal(bank.status,200);
+  db.oneKeyDevices[0].accessScope='personal';
+  assert.equal((await request('/api/admin/companies','platform','personal')).status,403);
 });

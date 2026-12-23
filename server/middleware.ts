@@ -5,6 +5,7 @@ import { resolveWorkspaceAccess } from "./workspaceAccess.js";
 import type { Store } from "./db.js";
 import type { OneKeyPresence } from "./oneKeyPresence.js";
 import { validInstallationId } from './oneKeyInstallation.js';
+import { activeSessionKey, keySessionRole } from "./oneKeyAccess.js";
 
 declare global {
   namespace Express {
@@ -79,6 +80,13 @@ export function auth(secret: string, injected?: AuthDependencies, options?: { ru
           req.oneRuntimeStatus = await dependencies.oneKeyPresence.runtimeStatus(binding);
         } else {
           await dependencies.oneKeyPresence.requireProof({ ...binding, method: req.method, path: req.originalUrl });
+        }
+        // The browser token and account role alone cannot authorize an admin
+        // operation. Cap each session using the Key that just proved presence.
+        if (user.role === "admin") {
+          const device = activeSessionKey(db, user.id, access.workspaceId, payload.deviceId);
+          if (!device) return res.status(428).json({ error: "当前 ONE Key 已失效", code: "ONE_KEY_REQUIRED" });
+          if (keySessionRole(user, device) !== "admin") req.user = { ...user, role: "user" };
         }
       } catch (error) {
         return res.status(428).json({ error: error instanceof Error ? error.message : "请插入 ONE Key", code: error && typeof error === "object" && "code" in error ? error.code : "ONE_KEY_REQUIRED", requestId: res.locals.requestId });

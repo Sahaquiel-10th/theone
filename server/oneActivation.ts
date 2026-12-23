@@ -4,6 +4,7 @@ import type { Database, User } from "./types.js";
 import { hashPassword, uid } from "./security.js";
 import { validInstallationId } from "./oneKeyInstallation.js";
 import { activationTrust } from "./oneActivationTrust.js";
+import { activeSessionKey, keySessionRole } from "./oneKeyAccess.js";
 
 type Trust = { appId: string; verificationKey: string; grants: readonly {serial: string; digest: string}[] };
 type Input = Record<string, unknown>;
@@ -11,7 +12,7 @@ type Owner = {userId: string; workspaceId: string; deviceId: string; installatio
 type Target = {kind:"device"; serial: string; publicKey: string; installationId: string} | ({kind:"link"} & Owner);
 type Session = {
   id: string; scene: string; displayCode: string; nonce: string; expires: number;
-  target: Target; subject?: string; active?: Owner; recovering?: boolean;
+  target: Target; subject?: string; active?: Owner; recovering?: boolean; awaitingLink?: boolean;
 };
 const hash = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
 const token = (size = 18) => crypto.randomBytes(size).toString("base64url");
@@ -27,16 +28,20 @@ function encoded(v: unknown, bytes: number): v is string {
     Buffer.from(v, "base64url").toString("base64url") === v;
 }
 function owner(db: Database, id: string, workspaceId: string) {
-  const user = db.users.find(u=>u.id === id && u.enabled && u.role === "user" && u.defaultWorkspaceId === workspaceId);
+  const user = db.users.find(u=>u.id === id && u.enabled && (u.role === "user" || u.role === "admin") && u.defaultWorkspaceId === workspaceId);
   guard(user && db.workspaces.some(w=>w.id === workspaceId && w.kind !== "company" && w.status === "active") &&
     db.workspaceMembers.some(m=>m.userId === id && m.workspaceId === workspaceId && m.role === "owner" && m.status !== "disabled"),
     "IDENTITY_CONFLICT", 409);
   return user;
 }
-function checkKey(db: Database, scope: Owner) {
-  guard(db.oneKeyDevices.some(d=>d.status === "active" && d.id === scope.deviceId && d.userId === scope.userId &&
-    d.workspaceId === scope.workspaceId), "UNAVAILABLE", 409);
-  return owner(db, scope.userId, scope.workspaceId);
+function checkKey(db: Database, scope: Owner, purpose: "link" | "device") {
+  const device = activeSessionKey(db, scope.userId, scope.workspaceId, scope.deviceId);
+  guard(device && validInstallationId(scope.installationId), "UNAVAILABLE", 409);
+  const user = owner(db, scope.userId, scope.workspaceId);
+  if (purpose === "link" && user.role === "admin") {
+    guard(keySessionRole(user, device) === "admin", "UNAUTHORIZED", 403);
+  }
+  return user;
 }
 function findLinked(db: Database, subject: string) {
   const matches = db.users.filter(u=>u.wechatBinding?.subjectHash === subject);
@@ -112,7 +117,7 @@ export class OneActivation {
       expiresAt:new Date(s.expires).toISOString(),alreadyActive:Boolean(device)};
   }
   async startLink(scope:Owner) {
-    const user=checkKey(await this.store.read(),scope);
+    const user=checkKey(await this.store.read(),scope,"link");
     if(user.wechatBinding) return {status:"active" as const};
     const s=this.open({kind:"link",...scope});
     return {status:"pending" as const,scene:s.scene,displayCode:s.displayCode};
@@ -144,13 +149,13 @@ export class OneActivation {
     if(!s) return {status:"expired"};
     guard(!s.subject || s.subject===subject,"ALREADY_CLAIMED",409);
     if(s.active){
-      const user=checkKey(db,s.active);
+      const user=checkKey(db,s.active,s.target.kind);
       guard(user.wechatBinding?.subjectHash===subject,"IDENTITY_CONFLICT",409);
       return {status:"active",kind:s.target.kind,oneNumber:user.oneNumber};
     }
     const linked=findLinked(db,subject);
     if(s.target.kind==="link") {
-      const user=checkKey(db,s.target);
+      const user=checkKey(db,s.target,"link");
       guard((!linked || linked.id===user.id) && (!user.wechatBinding || user.wechatBinding.subjectHash===subject),"IDENTITY_CONFLICT",409);
     }
     if(body.action==="confirm"){
@@ -167,7 +172,7 @@ export class OneActivation {
       target.installationId===scope.installationId && target.deviceId===scope.deviceId,"UNAUTHORIZED",403);
     await this.store.mutate(db=>{
       guard(this.now()<s.expires,"SCENE_EXPIRED",409);
-      const user=checkKey(db,scope), linked=findLinked(db,subject);
+      const user=checkKey(db,scope,"link"), linked=findLinked(db,subject);
       guard(!linked || linked.id===user.id,"IDENTITY_CONFLICT",409);
       bind(db,user,subject,new Date(this.now()).toISOString());
     });
@@ -203,15 +208,24 @@ export class OneActivation {
       if(db.oneKeyDevices.some(d=>d.serialNumber.toLowerCase()===t.serial.toLowerCase()))return recover(db);
       guard(!db.oneKeyDevices.some(d=>d.publicKey===t.publicKey),"ALREADY_CLAIMED",409);
       const at=new Date(this.now()).toISOString();
-      const user=findLinked(db,subject)??newPersonalAccount(db,at);
+      const linked=findLinked(db,subject);
+      // If the phone already approved an existing-account link, let that
+      // computer finish before a simultaneous USB can create a second account.
+      if (!linked && (s.awaitingLink || [...this.sessions.values()].some(other => other.target.kind === "link" &&
+        other.subject === subject && other.expires > this.now() && !other.active))) {
+        s.awaitingLink = true;
+        return "pending" as const;
+      }
+      const user=linked??newPersonalAccount(db,at);
       bind(db,user,subject,at);
       const deviceId=uid("dev"),workspaceId=user.defaultWorkspaceId,userId=user.id;
-      db.oneKeyDevices.push({id:deviceId,userId,workspaceId,serialNumber:t.serial,
+      db.oneKeyDevices.push({id:deviceId,userId,workspaceId,serialNumber:t.serial,accessScope:"personal",
         publicKey:t.publicKey,status:"active",createdAt:at});
       db.auditLogs.push({id:uid("aud"),actorUserId:userId,workspaceId,action:"one-key.activated",
         targetType:"device",targetId:deviceId,createdAt:at});
       return {deviceId,workspaceId,userId,installationId};
     });
+    if(result === "pending") return {status:"pending"};
     if(!result) return {status:"revoked"};
     s.active=result;
     return {status:"active",deviceId:result.deviceId};

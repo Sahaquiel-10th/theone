@@ -45,6 +45,7 @@ function authFixture() {
       { id: "user", role: "user", enabled: true, defaultWorkspaceId: "user-workspace" }
     ],
     workspaceMembers: [{ userId: "admin", workspaceId: "admin-workspace" }, { userId: "user", workspaceId: "user-workspace" }],
+    oneKeyDevices: [{ id: "admin-key", userId: "admin", workspaceId: "admin-workspace", status: "active" }],
     workspaces: [{ id: "admin-workspace", status: "active" }, { id: "user-workspace", status: "active" }]
   } as unknown as Database;
   const proofs: Array<{ deviceId: string; userId: string; workspaceId: string }> = [];

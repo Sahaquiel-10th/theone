@@ -1,6 +1,6 @@
 import express, { type Express, type RequestHandler } from 'express';
 import type { Store } from './db.js';
-import type { Database } from './types.js';
+import type { Database, Role } from './types.js';
 import { asyncRoute } from './middleware.js';
 import { credentialOwner, credentialStatuses, setFeatureCredential, revokeFeatureCredential, toolCredential, verifyCredentialBindings } from './featureCredentials.js';
 import { featureAllowedEndpoints, featureMcpEndpoints, featureToolEndpoint } from './featureTools.js';
@@ -8,31 +8,46 @@ import { openFeatureMcp, mcpDefinition } from './connectors/featureMcp.js';
 import type { ToolExchange } from './connectors/boundedHttps.js';
 import { featureEntitled, featureRelease } from './enterprisePolicy.js';
 
-export function credentialEndpointAllowed(db: Database, scope: {workspaceId:string;userId:string}, endpoint:string, auth:string) {
+type Scope = {workspaceId:string;userId:string};
+export function credentialEndpointAllowed(db: Database, scope: Scope, endpoint:string, auth:string, sessionRole:Role) {
   const user=credentialOwner(db,scope);
   if(!['bearer','api_key'].includes(auth))return false;
-  if(user.role==='admin')return [...featureAllowedEndpoints(),...featureMcpEndpoints()].includes(endpoint);
+  if(user.role==='admin' && sessionRole==='admin')return [...featureAllowedEndpoints(),...featureMcpEndpoints()].includes(endpoint);
   return (db.settings.officialFeatures??[]).some(f=>f.status==='approved'&&featureEntitled(db,scope,f)&&f.history.find(v=>v.version===featureRelease(db,scope,f)?.version)?.values.tools?.some(t=>{
     try{return t.auth===auth&&featureToolEndpoint(t)===endpoint;}catch{return false;}
   }));
+}
+
+// Keep owners' normal ability to remove stale credentials. Personal sessions on
+// an admin account can only manage endpoints in their own released features.
+function canManageSaved(db: Database, scope: Scope, endpoint: string, auth: string, sessionRole: Role) {
+  return credentialOwner(db,scope).role !== 'admin' || sessionRole === 'admin'
+    || credentialEndpointAllowed(db,scope,endpoint,auth,sessionRole);
 }
 
 export function installFeatureConnectionRoutes(app:Express,keyAuth:readonly RequestHandler[],admin:readonly RequestHandler[],store:Store,verifyKey:(req:express.Request)=>Promise<void>,exchange?:ToolExchange){
   const scope=(req:express.Request)=>({workspaceId:req.workspaceId!,userId:req.user!.id});
   const router=express.Router();router.use(...keyAuth);
   router.use((_req,res,next)=>{res.setHeader('Cache-Control','no-store');next();});
-  router.get('/',asyncRoute(async(req,res)=>{res.json({items:credentialStatuses(await store.read(),scope(req))});}));
+  router.get('/',asyncRoute(async(req,res)=>{
+    const db=await store.read(),s=scope(req);
+    res.json({items:credentialStatuses(db,s).filter(c=>canManageSaved(db,s,c.endpoint,c.auth,req.user!.role))});
+  }));
   router.post('/',asyncRoute(async(req,res)=>{
     const {endpoint,auth,secret}=req.body??{};
     await verifyKey(req);
-    await store.mutate(db=>{if(!credentialEndpointAllowed(db,scope(req),endpoint,auth))throw new Error('denied');setFeatureCredential(db,scope(req),endpoint,auth,secret);});
+    await store.mutate(db=>{if(!credentialEndpointAllowed(db,scope(req),endpoint,auth,req.user!.role))throw new Error('denied');setFeatureCredential(db,scope(req),endpoint,auth,secret);});
     res.json({ok:true});
   }));
   router.delete('/',asyncRoute(async(req,res)=>{
     await verifyKey(req);
     const {endpoint,auth}=req.body??{};
     if(typeof endpoint!=='string'||!['bearer','api_key'].includes(auth)){res.status(400).json({error:'凭证标识无效'});return;}
-    await store.mutate(db=>revokeFeatureCredential(db,scope(req),endpoint,auth));res.json({ok:true});
+    await store.mutate(db=>{
+      if(!canManageSaved(db,scope(req),endpoint,auth,req.user!.role))throw new Error('denied');
+      revokeFeatureCredential(db,scope(req),endpoint,auth);
+    });
+    res.json({ok:true});
   }));
   router.use((_error:unknown,_req:express.Request,res:express.Response,_next:express.NextFunction)=>{res.status(400).json({error:'凭证操作失败。请检查 Key、接口权限及凭证格式（8–8000 位，不含空白）'});});
   app.use('/api/feature-credentials',router);

@@ -9,7 +9,11 @@ import { industryFavoriteIds, isIndustryFavoriteId, type IndustryFavoriteId } fr
 
 export type IndustryTool = 'product_creative' | 'image_edit' | 'review_reply';
 export type IndustryScope = { workspaceId: string; userId: string };
-export type IndustryActor = { id: string; workspaceId: string };
+export type IndustryActor = { id: string; workspaceId: string; sessionRole?: User['role'] };
+// A personal Key can belong to an admin. Reading their account must not restore the admin role.
+export function canUseQianhuiInSession(user: User, actor: IndustryActor) {
+  return canUseQianhui(user) && (user.role !== 'admin' || actor.sessionRole === 'admin');
+}
 export type IndustryFavorite = IndustryScope & { workbenchId: IndustryFavoriteId; updatedAt: string };
 export type IndustryUsageSession = IndustryScope & {
   id: string; tool: IndustryTool; requestKey: string; budgetMicros: number;
@@ -55,12 +59,12 @@ export function privateIndustryState(db: Database, actor: IndustryActor, create 
 export function industryFavorites(db: Database, actor: IndustryActor): { favoriteIds: IndustryFavoriteId[] } {
   const rows = privateIndustryState(db, actor)?.favorites ?? [];
   const user = assertIndustryActor(db, actor);
-  return { favoriteIds: industryFavoriteIds.filter(id => (id !== 'qianhui' || canUseQianhui(user)) && rows.some(row => row.workspaceId === actor.workspaceId && row.userId === actor.id && row.workbenchId === id)) };
+  return { favoriteIds: industryFavoriteIds.filter(id => (id !== 'qianhui' || canUseQianhuiInSession(user, actor)) && rows.some(row => row.workspaceId === actor.workspaceId && row.userId === actor.id && row.workbenchId === id)) };
 }
 /** Absolute desired state is safe to repeat after a lost response. */
 export function setIndustryFavorite(db: Database, actor: IndustryActor, workbenchId: unknown, favorite: unknown) {
   const user = assertIndustryActor(db, actor);
-  if (workbenchId === 'qianhui' && !canUseQianhui(user)) throw new IndustryError('工作台不可用', 403);
+  if (workbenchId === 'qianhui' && !canUseQianhuiInSession(user, actor)) throw new IndustryError('工作台不可用', 403);
   if (!isIndustryFavoriteId(workbenchId) || typeof favorite !== 'boolean') throw new IndustryError('请从现有工作台设置收藏', 400, 'INDUSTRY_FAVORITE_INVALID');
   const state = privateIndustryState(db, actor, favorite);
   if (!state) return { favoriteIds: [] as IndustryFavoriteId[] };

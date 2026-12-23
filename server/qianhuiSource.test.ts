@@ -6,7 +6,7 @@ import { ImaService } from './knowledge/imaService.js';
 import { QianhuiSourceService } from './qianhuiSource.js';
 import { encryptCredential, knowledgeCredentialContext } from './knowledge/credentialCipher.js';
 
-const admin = {id:'admin',workspaceId:'aw'};
+const admin = {id:'admin',workspaceId:'aw',sessionRole:'admin' as const};
 const customer = {id:'buyer',workspaceId:'bw'};
 const fileName = '千汇朋友圈人设素材库.pdf';
 const titleQuery = '千汇朋友圈人设素材库';
@@ -79,6 +79,20 @@ test('rejects wrong account and workspace, expired member, unrelated library and
   assert.equal(f.calls.length,0);
   f.db.workspaceMembers.find(m=>m.userId===customer.id)!.status='disabled';
   await assert.rejects(f.service.search(customer,'主题'),/使用权限/);
+});
+
+test('personal Key on an admin account cannot discover, search or bind the privileged source',async()=>{
+  const f=fixture();
+  for (const sessionRole of ['user',undefined] as const) {
+    const actor={...admin,sessionRole};
+    await assert.rejects(f.service.status(actor), {status:403});
+    await assert.rejects(f.service.search(actor,'主题'), {status:403});
+    await assert.rejects(f.service.bind(actor,'base'), {status:403});
+  }
+  assert.equal(f.calls.length,0);
+  assert.equal(f.db.settings.qianhuiSource,undefined);
+  assert.equal((await f.service.status(admin)).canConfigure,true);
+  assert.equal((await f.service.status({...customer,sessionRole:'user'})).canConfigure,false);
 });
 
 test('refuses ambiguous files and never switches sources when a pinned ID or credentials change',async()=>{

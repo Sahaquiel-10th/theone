@@ -8,6 +8,7 @@ import { installActivationRoutes } from "./oneActivationRoutes.js";
 import { OneKeyService } from "./oneKeyService.js";
 import { prepareOneNumbers } from "./oneNumbers.js";
 import { publicUser } from "./serializers.js";
+import { identityAccess } from "./enterprisePolicy.js";
 import type { Database } from "./types.js";
 
 const random = (n=32)=>crypto.randomBytes(n).toString("base64url");
@@ -124,6 +125,80 @@ test("linking an existing account requires both the pinned session and handset, 
   db.workspaceMembers[0].status="disabled";
   await assert.rejects(service.finish(c.proof));
   assert.equal(db.oneKeyDevices.length,2);
+});
+
+async function adminFixture() {
+  const f=fixture(), {db,keys}=f, createdAt=new Date().toISOString();
+  const userId="original", workspaceId="default";
+  db.users.push({id:userId,username:"existing",enabled:true,role:"admin",defaultWorkspaceId:workspaceId,
+    oneNumber:"123456789",passwordHash:"unused",createdAt});
+  db.workspaces.push({id:workspaceId,name:"Existing",slug:"home",status:"active",createdAt,updatedAt:createdAt});
+  db.workspaceMembers.push({id:"member",workspaceId,userId,role:"owner",createdAt});
+  const original=await keys.provision({userId,workspaceId,serialNumber:"original-admin"});
+  const scope={userId,workspaceId,deviceId:original.device.id,installationId:random()};
+  const link=await f.service.startLink(scope);
+  const qr={scene:link.scene!,displayCode:link.displayCode!};
+  return {...f,scope,qr};
+}
+
+test("existing admin confirms on the original Key, keeps the number and activates two personal Keys",async()=>{
+  const {scope,qr,db,service,wx,start,samples,keys}=await adminFixture();
+  const access=()=>identityAccess(db,scope,scope.deviceId);
+  assert.equal(access().wechatLinked,false);
+  assert.equal((await wx(qr,undefined,"preview")).kind,"link");
+  await wx(qr);
+  await assert.rejects(service.finishLink({...scope,installationId:random()},qr));
+  const a=await start(), b=await start(1);
+  await wx(a.session);
+  assert.deepEqual(await service.finish(a.proof),{status:"pending"});
+  assert.equal(db.users.length,1);
+  assert.equal(db.users[0].wechatBinding,undefined);
+  await service.finishLink(scope,qr);
+  assert.equal(access().wechatLinked,true);
+  assert.equal(access().role,"platform_admin");
+  assert.equal((await wx(qr,undefined,"status")).oneNumber,"123456789");
+  await wx(b.session);
+  for (const [i,request] of [a,b].entries()) {
+    const {deviceId}=await service.finish(request.proof);
+    assert.ok(deviceId);
+    const d=db.oneKeyDevices.find(k=>k.id===deviceId)!;
+    assert.equal(d.accessScope,"personal");
+    assert.equal(d.userId,scope.userId);
+    assert.equal(d.workspaceId,scope.workspaceId);
+    assert.equal(identityAccess(db,scope,d.id).role,"personal");
+    assert.equal((await wx(request.session,undefined,"status")).oneNumber,"123456789");
+    await assert.rejects(service.startLink({...scope,deviceId}),/UNAUTHORIZED/);
+    const challenge=await keys.challenge(d.id,request.proof.installationId);
+    const code=await keys.verify(challenge.challengeId,sign(samples[i].key,Buffer.from(challenge.nonce,"base64url")));
+    assert.equal((await keys.redeem(code.loginCode)).role,"user");
+  }
+  assert.equal(db.oneKeyDevices.length,3);
+  assert.equal(db.users.length,1);
+  assert.equal(db.workspaces.length,1);
+  assert.equal(db.users[0].role,"admin");
+  assert.equal(db.auditLogs.filter(log=>log.action==="wechat.linked").length,1);
+  assert.ok(!JSON.stringify(db).includes("wechat-user-a"));
+});
+
+test("linking an admin rechecks the original Key and personal owner at final confirmation",async()=>{
+  for (const change of ["revoked","personal","company","disabled","expired"]){
+    const {scope,qr,db,service,wx,tick}=await adminFixture();
+    await wx(qr);
+    if(change==="revoked")db.oneKeyDevices[0].status="revoked";
+    if(change==="personal")db.oneKeyDevices[0].accessScope="personal";
+    if(change==="company")db.workspaces[0].kind="company";
+    if(change==="disabled")db.workspaceMembers[0].status="disabled";
+    if(change==="expired")tick(301000);
+    await assert.rejects(service.finishLink(scope,qr));
+    assert.equal(db.users[0].wechatBinding,undefined);
+  }
+  const {qr,db,service,wx,start}=await adminFixture();
+  const other=await start();
+  await wx(other.session);
+  await service.finish(other.proof);
+  await assert.rejects(wx(qr),/IDENTITY_CONFLICT/);
+  assert.equal(db.users[0].wechatBinding,undefined);
+  assert.equal(db.users.length,2);
 });
 
 test("activation HTTP surface issues only a short lived QR, never a credential or account selector",async t=>{
