@@ -209,6 +209,9 @@ test("activation HTTP surface issues only a short lived QR, never a credential o
   const address=server.address();assert.ok(address && typeof address!=="string");
   const post=(path:string,body:object,auth="")=>fetch("http://127.0.0.1:"+address.port+"/api/one-key/activation/"+path,
     {method:"POST",headers:{"Content-Type":"application/json","X-ONE-Signature":auth},body:JSON.stringify(body)});
+  const qc=await post("check",{ticket:f.samples[0].input.ticket});
+  assert.equal(qc.headers.get("cache-control"),"private, no-store");
+  assert.deepEqual(await qc.json(),{status:"ready",serial:"a"});
   assert.equal((await post("link/start",{})).status,401);
   const {session,proof}=await f.start();
   const screen=await post("screen",{scene:session.scene,displayCode:session.displayCode,includeQR:true});
@@ -222,4 +225,89 @@ test("activation HTTP surface issues only a short lived QR, never a credential o
   const result=await (await post("finish",{...proof,workspaceId:"fake",userId:"fake"})).json();
   assert.deepEqual(Object.keys(result).sort(),["deviceId","status"]);
   assert.notEqual(f.db.oneKeyDevices[0].workspaceId,"fake");
+});
+
+test("factory checks do not allocate sessions or expose identities, including used and revoked tickets",async()=>{
+  const f=fixture(), {service,db,samples}=f;
+  const input=samples[0].input;
+  await assert.rejects(service.check({ticket:"malformed"}));
+  assert.deepEqual(await service.check({ticket:random()}),{status:"unavailable"});
+  const pristine=structuredClone(db);
+  for(let i=0;i<3;i++)assert.deepEqual(await service.check(input),{status:"ready",serial:"a"});
+  assert.deepEqual(db,pristine);
+  await f.start();
+  assert.deepEqual(await service.check(input),{status:"unavailable"});
+  f.tick(301000);
+  assert.deepEqual(await service.check(input),{status:"ready",serial:"a"});
+  const a=await f.start();
+  await f.wx(a.session);
+  const {deviceId}=await service.finish(a.proof);
+  assert.ok(deviceId);
+  assert.deepEqual(await f.make().check({...input,workspaceId:"other"}),{status:"unavailable"});
+  await f.keys.revoke(deviceId);
+  assert.deepEqual(await f.make().check(input),{status:"unavailable"});
+  assert.deepEqual(await service.check(samples[1].input),{status:"ready",serial:"b"});
+});
+
+test("USB inventory rejects invalid entries, duplicates and any accidentally included secrets",async()=>{
+  const {validateUsbGrants}=await import("./oneActivationTrust.js");
+  const a={serial:"ONE-USB-TEST-0001",digest:"a".repeat(64)};
+  const b={serial:"ONE-USB-TEST-0002",digest:"b".repeat(64)};
+  assert.equal(validateUsbGrants([a,b]).length,2);
+  for(const c of [{...b,serial:a.serial},{...b,digest:a.digest},{...b,serial:"usb"},
+      {...b,digest:random()},{...b,ticket:random()}])assert.throws(()=>validateUsbGrants([a,c]));
+});
+
+test("the returned pilot can retire only its own Key, once, under the original active owner with another full Key",async()=>{
+  const {retireSignedPilot}=await import("./onePilotRetirement.js");
+  const f=fixture(), {service,db,samples}=f;
+  const a=await f.start();
+  await f.wx(a.session);
+  const {deviceId}=await service.finish(a.proof);
+  assert.ok(deviceId);
+  const d=db.oneKeyDevices[0];
+  d.serialNumber="ONE-USB-1223-A";
+  db.users[0].role="admin";
+  const {userId,workspaceId}=d;
+  const {device}=await f.keys.provision({userId,workspaceId,serialNumber:"LIFELINE"});
+  const c=await f.keys.challenge(deviceId,a.proof.installationId);
+  await f.keys.verify(c.challengeId,sign(samples[0].key,Buffer.from(c.nonce,"base64url")));
+  await f.keys.challenge(deviceId,a.proof.installationId);
+  await f.keys.challenge(device.id,a.proof.installationId);
+  const sig=sign(samples[0].key,JSON.stringify(["ONE-RETIRE-PILOT-V1",d.serialNumber,d.id,d.publicKey]));
+  const initial=structuredClone(db);
+  for(const change of [
+    (b:Database)=>{b.oneKeyDevices[0].workspaceId="elsewhere";},
+    (b:Database)=>{b.oneKeyDevices[0].id="other";},
+    (b:Database)=>{b.oneKeyDevices[0].userId="other";},
+    (b:Database)=>{b.oneKeyDevices[0].accessScope=undefined;},
+    (b:Database)=>{b.oneKeyDevices[0].serialNumber="ONE-USB-1223-B";},
+    (b:Database)=>{b.oneKeyDevices[1].workspaceId="other";},
+    (b:Database)=>{b.oneKeyDevices[1].userId="other";},
+    (b:Database)=>{b.oneKeyDevices[1].status="revoked";},
+    (b:Database)=>{b.workspaces[0].kind="company";},
+    (b:Database)=>{b.workspaceMembers[0].status="disabled";},
+    (b:Database)=>{b.users[0].role="user";},
+    (b:Database)=>{b.users[0].wechatBinding=undefined;},
+    (b:Database)=>{b.oneKeyDevices.push({...b.oneKeyDevices[0]});},
+  ]){
+    const copy=structuredClone(db); change(copy);
+    const before=structuredClone(copy);
+    retireSignedPilot(copy,sig);
+    assert.deepEqual(copy,before);
+  }
+  retireSignedPilot(db);
+  retireSignedPilot(db,random(64));
+  assert.deepEqual(db,initial);
+  retireSignedPilot(db,sig);
+  assert.equal(db.oneKeyDevices[0].status,"revoked");
+  assert.ok(db.oneTimeLoginCodes[0].usedAt && db.deviceChallenges[1].usedAt);
+  assert.deepEqual(db.deviceChallenges[2],initial.deviceChallenges[2]);
+  assert.deepEqual(db.oneKeyDevices[1],initial.oneKeyDevices[1]);
+  assert.deepEqual(db.users,initial.users);
+  assert.equal(db.auditLogs.at(-1)?.workspaceId,workspaceId);
+  assert.equal(db.auditLogs.at(-1)?.targetId,deviceId);
+  const done=structuredClone(db);
+  retireSignedPilot(db,sig);
+  assert.deepEqual(db,done);
 });

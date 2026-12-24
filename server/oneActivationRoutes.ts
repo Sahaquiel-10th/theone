@@ -38,6 +38,7 @@ export function installActivationRoutes(app:Express, keyAuth:readonly RequestHan
       }
     });
   }
+  post("/check",req=>service.check(req.body));
   post("/start",req=>service.start(req.body));
   post("/finish",req=>service.finish(req.body));
   post("/wechat",req=>service.wechat(req.body,req.get("X-ONE-Signature")));

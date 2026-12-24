@@ -96,7 +96,7 @@
       if (typeof data.qrDataUrl !== "string" || data.qrDataUrl.length > 512000 ||
           !/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]+=*$/.test(data.qrDataUrl)) throw new Error();
       const open = document.createElement("strong");
-      open.textContent = "呆猫小程序体验版";
+      open.textContent = "呆猫小程序";
       const scan = document.createElement("strong");
       scan.textContent = "「扫一扫」";
       display("pending", kind === "link" ? "为 ONE 绑定微信" : "你好，我是 ONE。",

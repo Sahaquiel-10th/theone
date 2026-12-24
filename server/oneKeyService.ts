@@ -106,13 +106,17 @@ export class OneKeyService {
   async revoke(deviceId: string, authorize?: (db: Database)=>void) {
     return this.store.mutate((db) => {
       authorize?.(db);
-      const device = db.oneKeyDevices.find((item) => item.id === deviceId);
-      if (!device) throw new Error("ONE Key 不存在");
-      device.status = "revoked";
-      device.revokedAt = now();
-      for (const challenge of db.deviceChallenges) if (challenge.deviceId === deviceId && !challenge.usedAt) challenge.usedAt = device.revokedAt;
-      for (const code of db.oneTimeLoginCodes) if (code.deviceId === deviceId && !code.usedAt) code.usedAt = device.revokedAt;
-      return { id: device.id, status: device.status, revokedAt: device.revokedAt };
+      return revokeDevice(db, deviceId);
     });
   }
+}
+
+export function revokeDevice(db: Database, deviceId: string) {
+  const device = db.oneKeyDevices.find((item) => item.id === deviceId);
+  if (!device) throw new Error("ONE Key 不存在");
+  device.status = "revoked";
+  device.revokedAt = now();
+  for (const challenge of db.deviceChallenges) if (challenge.deviceId === deviceId && !challenge.usedAt) challenge.usedAt = device.revokedAt;
+  for (const code of db.oneTimeLoginCodes) if (code.deviceId === deviceId && !code.usedAt) code.usedAt = device.revokedAt;
+  return { id: device.id, status: device.status, revokedAt: device.revokedAt };
 }

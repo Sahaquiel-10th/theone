@@ -1,15 +1,23 @@
-// Public verification material only. The two pilot grants have no monetary value.
-export const activationTrust = {
-  "appId": "wx2bc83fb7b03cd3d1",
-  "verificationKey": "MCowBQYDK2VwAyEAIHrYvhLWlVOzozSLDbG4QsSbB0Nn3H6Yc6Ixr3HxC1w=",
-  "grants": [
-    {
-      "serial": "ONE-USB-1223-A",
-      "digest": "c5cb8eb613c6a0da271f2c80cc72beeaa884e27c18ad9533287a9c434f380d05"
-    },
-    {
-      "serial": "ONE-USB-1223-B",
-      "digest": "b58c45741dd27dc25f19e415eac1143792cdd5836a2775727a0b868490ef7cf4"
+// ONLY public material. Never commit a ticket, a device credential or a user ID.
+import inventory from "./oneUsbGrants.json" with {type:"json"};
+
+export function validateUsbGrants(rows: readonly {serial:string;digest:string}[]) {
+  const serials = new Set<string>(), digests = new Set<string>();
+  for (const row of rows) {
+    if (Object.keys(row).length !== 2 || typeof row.serial !== "string" ||
+        !/^ONE-USB-[A-Z0-9]{4,20}-(?:[AB]|[0-9]{4})$/.test(row.serial) ||
+        typeof row.digest !== "string" || !/^[a-f0-9]{64}$/.test(row.digest) ||
+        serials.has(row.serial) || digests.has(row.digest)) {
+      throw new Error("Invalid or duplicate ONE USB inventory entry");
     }
-  ]
+    serials.add(row.serial);
+    digests.add(row.digest);
+  }
+  return rows;
+}
+
+export const activationTrust = {
+  appId: "wx2bc83fb7b03cd3d1",
+  verificationKey: "MCowBQYDK2VwAyEAIHrYvhLWlVOzozSLDbG4QsSbB0Nn3H6Yc6Ixr3HxC1w=",
+  grants: validateUsbGrants(inventory)
 } as const;

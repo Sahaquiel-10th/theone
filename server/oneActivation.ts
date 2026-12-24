@@ -75,7 +75,9 @@ export class OneActivation {
   private sessions = new Map<string,Session>();
   private receipts = new Map<string,number>();
   private verifier: crypto.KeyObject;
+  private serialByDigest: Map<string,string>;
   constructor(private store: Store, private trust: Trust = activationTrust, private now=Date.now) {
+    this.serialByDigest=new Map(trust.grants.map(g=>[g.digest,g.serial]));
     this.verifier=crypto.createPublicKey({key:Buffer.from(trust.verificationKey,"base64"),format:"der",type:"spki"});
   }
   private prune() {
@@ -101,17 +103,31 @@ export class OneActivation {
     this.prune();
     return [...this.sessions.values()].find(s=>s.scene===scene && !s.recovering);
   }
+  // A QC read must never open a session, reserve a ticket or disclose its owner.
+  async check({ticket}:Input) {
+    guard(encoded(ticket,32));
+    const serial=this.serialByDigest.get(hash(ticket));
+    const unavailable={status:"unavailable"} as const;
+    if (!serial) return unavailable;
+    const db=await this.store.read();
+    this.prune();
+    if (db.oneKeyDevices.some(d=>d.serialNumber.trim().normalize("NFKC").toUpperCase()===serial.toUpperCase()) ||
+        [...this.sessions.values()].some(s=>s.target.kind==="device" && s.target.serial===serial)) {
+      return unavailable;
+    }
+    return {status:"ready",serial} as const;
+  }
   async start({ticket,publicKeyRaw,installationId}:Input) {
     guard(encoded(ticket,32) && encoded(publicKeyRaw,32) && validInstallationId(installationId));
-    const grant=this.trust.grants.find(g=>g.digest===hash(ticket));
-    guard(grant,"UNAUTHORIZED",403);
+    const serial=this.serialByDigest.get(hash(ticket));
+    guard(serial,"UNAUTHORIZED",403);
     const publicKey=crypto.createPublicKey({format:"jwk",key:{kty:"OKP",crv:"Ed25519",x:publicKeyRaw}})
       .export({format:"pem",type:"spki"}).toString();
     const db=await this.store.read();
-    const device=db.oneKeyDevices.find(d=>d.serialNumber.toLowerCase()===grant.serial.toLowerCase());
+    const device=db.oneKeyDevices.find(d=>d.serialNumber.toLowerCase()===serial.toLowerCase());
     if(device) guard(device.status==="active" && device.publicKey===publicKey,"ALREADY_CLAIMED",409);
     guard(!db.oneKeyDevices.some(d=>d.publicKey===publicKey && d.id!==device?.id),"ALREADY_CLAIMED",409);
-    const s=this.open({kind:"device",serial:grant.serial,installationId,publicKey});
+    const s=this.open({kind:"device",serial,installationId,publicKey});
     if(device && !s.subject) s.recovering=true;
     return {activationId:s.id,nonce:s.nonce,scene:s.scene,displayCode:s.displayCode,
       expiresAt:new Date(s.expires).toISOString(),alreadyActive:Boolean(device)};

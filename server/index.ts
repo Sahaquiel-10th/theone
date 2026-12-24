@@ -84,6 +84,7 @@ import { completeOnboardingOnChat, BetaInputError } from "./betaProfile.js";
 import {initializeCompanion,companionPrompt} from './oneCompanion.js';
 import { ownBetaFeedback, saveBetaFeedback, adminBetaFeedback } from "./betaFeedback.js";
 import { betaEngagementSummary } from "./betaEngagement.js";
+import { retireSignedPilot } from "./onePilotRetirement.js";
 import { OneActivation } from "./oneActivation.js";
 import { installActivationRoutes } from "./oneActivationRoutes.js";
 import { OneKeyService } from "./oneKeyService.js";
@@ -1575,6 +1576,7 @@ if (process.env.NODE_ENV === "production") {
 await store.mutate(db=>{activateMembershipTrial(db);activateMembershipOnly(db);});
 await store.mutate(db=>bootstrapOneSkills(db));
 await store.mutate(db=>openPublishedOfficialFeatures(db));
+await store.mutate(db=>retireSignedPilot(db));
 const server = createServer(app);
 oneKeyPresence.attach(server);
 await attachmentService.recover();
