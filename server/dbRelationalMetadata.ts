@@ -1,6 +1,6 @@
 import type { Database } from "./types.js";
 
-export type CollectionName = Exclude<keyof Database, "settings">;
+export type CollectionName = Exclude<keyof Database, "settings" | "referralBook">;
 export type StoredRecord = { id: string; workspaceId?: string; userId?: string; [key: string]: unknown };
 
 /** SQL row order is not insertion order. Latest-job consumers require creation

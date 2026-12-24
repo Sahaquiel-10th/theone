@@ -1,3 +1,4 @@
+import {recordProductActivity} from './productActivity';
 import './feature-skills.css';
 import type {FeatureExperience} from '../server/featureExperience';
 import {FeatureOptions,featureDefaults} from './FeatureOptions';
@@ -43,7 +44,7 @@ export function FeatureLaunch({api,id,onStarted,inspectFirst=false,hideHeading=f
   const [files,setFiles]=useState<{id:string;originalName:string;status?:string;parseError?:string}[]>([]),[uploading,setUploading]=useState(false);
   const [attempt,setAttempt]=useState<{operationId:string;payload:string}>();
   useEffect(()=>{if(previousLaunch.current===launch)return;previousLaunch.current=launch;(launch?launchHeading.current:launchTrigger.current)?.focus({preventScroll:true});},[launch]);
-  useEffect(()=>{let live=true;void api<Feature>(`/api/features/${id}`).then(d=>{if(live){setFeature(d);setOptions(featureDefaults(d.experience));setActionId(d.experience?.actions[0]?.id??'');}}).catch(e=>{if(live)setError(e.message);});return()=>{live=false;};},[api,id]);
+  useEffect(()=>{let live=true;void api<Feature>(`/api/features/${id}`).then(d=>{if(live){recordProductActivity(api,'open',id);setFeature(d);setOptions(featureDefaults(d.experience));setActionId(d.experience?.actions[0]?.id??'');}}).catch(e=>{if(live)setError(e.message);});return()=>{live=false;};},[api,id]);
   useEffect(()=>{if(!files.some(f=>f.status&&f.status!=='ready'&&f.status!=='failed'))return;let live=true;const timer=setInterval(()=>{for(const f of files.filter(f=>f.status&&f.status!=='ready'&&f.status!=='failed'))void api<{attachment:typeof f}>(`/api/attachments/${f.id}`).then(r=>{if(live)setFiles(current=>current.map(item=>item.id===f.id?r.attachment:item));}).catch(e=>{if(live)setError(e.message);});},1500);return()=>{live=false;clearInterval(timer);};},[api,files]);
   async function upload(selected:FileList|null){if(!selected)return;setUploading(true);setError('');try{if(files.length+selected.length>5)throw new Error('最多选择5个附件');for(const file of Array.from(selected)){const r=await api<{attachment:{id:string;originalName:string;status?:string};chunkBytes:number}>('/api/attachments/uploads',{method:'POST',body:JSON.stringify({filename:file.name,size:file.size,mimeType:file.type})});for(let offset=0;offset<file.size;offset+=r.chunkBytes)await api(`/api/attachments/${r.attachment.id}/chunks?offset=${offset}`,{method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:file.slice(offset,offset+r.chunkBytes)});await api(`/api/attachments/${r.attachment.id}/complete`,{method:'POST'});setFiles(current=>[...current,{...r.attachment,status:'queued'}]);}}catch(e){setError(e instanceof Error?e.message:'上传失败');}finally{setUploading(false);}}
   async function start() {

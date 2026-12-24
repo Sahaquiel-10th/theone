@@ -1,0 +1,24 @@
+.product-metrics {min-width:0;max-width:100%}
+.product-metrics .ops-tabs {margin:4px 0 20px;padding-bottom:12px;border-bottom:1px solid #dfe7de}
+.product-metrics .ops-controls,.product-metrics .ops-strip {display:flex;align-items:center;flex-wrap:wrap;gap:8px 18px}
+.product-metrics .ops-controls {margin-bottom:12px}
+.product-metrics .ops-controls input {flex:1 1 150px;min-width:0}
+.product-metrics .ops-controls select {width:auto;min-height:38px}
+.product-metrics .ops-strip {font-size:13px;line-height:1.6;padding:10px 14px;background:rgba(82,113,97,.08);border-radius:10px}
+.product-metrics .ops-strip b {margin-right:auto}
+.product-metrics .ops-note,.product-metrics .ops-axis {font-size:12px;line-height:1.7;opacity:.83;margin:12px 0}
+.product-metrics .ops-sticky {max-height:56vh;overflow:auto;isolation:isolate}
+.product-metrics .ops-sticky table :is(th,td):first-child {position:sticky;left:0;z-index:1;background:#f7faf5;color:#344c41;text-align:left;white-space:normal;min-width:140px;max-width:210px;overflow-wrap:anywhere}
+.product-metrics .ops-sticky table :is(th,td) {font-variant-numeric:tabular-nums;text-align:right}
+.product-metrics .ops-sticky table thead th {position:sticky;top:0;background:#edf3ed;z-index:2;color:#425349}
+.product-metrics .ops-sticky table thead th:first-child {z-index:3;background:#edf3ed}
+.product-metrics .ops-sticky tbody tr:hover {background:rgba(80,120,85,.07)}
+.product-metrics .ops-chart {margin:16px 0}
+.product-metrics .ops-chart .ops-strip span:first-of-type {color:#317458}
+.product-metrics .ops-bars {display:flex;height:86px;gap:4px;margin-top:14px;border-bottom:1px solid #c3d3c7}
+.product-metrics .ops-bars>div {flex:1;display:flex;align-items:flex-end;gap:1px;background:rgba(93,140,118,.045)}
+.product-metrics .ops-bars>div:hover {background:rgba(93,140,118,.15)}
+.product-metrics .ops-bars i {flex:1;border-radius:3px 3px 0 0;background:#357c5e}
+.product-metrics .ops-bars i+i {background:#a6beb2}
+.product-metrics .ops-axis {display:flex;gap:6px;justify-content:space-between;margin:6px 0}
+@media(max-width:560px){.product-metrics .ops-bars{gap:1px}.product-metrics .ops-axis{font-size:11px}.product-metrics .ops-sticky table :is(th,td):first-child{min-width:104px;max-width:136px}}

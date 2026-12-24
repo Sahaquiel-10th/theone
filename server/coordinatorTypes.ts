@@ -117,6 +117,8 @@ export type WorkRun = {
   budget: number;
   webSearch: boolean;
   sources: { id: string; binding: string }[];
+  /** Explicit selection for measurement only. Older receipts have no source. */
+  explicitSkillIds?: string[];
   skills: {
     id: string;
     releaseId: string;

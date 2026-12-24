@@ -49,6 +49,7 @@ import { installPublicSharingRoutes } from "./publicSharingRoutes.js";
 import { installPublicApiRoutes } from './publicApiRoutes.js';
 import {installVisitorRoutes} from './visitorRoutes.js';
 import {installPublicCommerceRoutes} from './publicCommerceRoutes.js';
+import {installReferralRoutes,startMonthlyRun} from './referralRoutes.js';
 import {installProductMetricsRoutes} from './productMetricsRoutes.js';
 import { appendOwnerContextTrace, buildContextTraceSections, ownerContextTraces } from "./contextTrace.js";
 import { AttachmentService, ATTACHMENT_MAX_BYTES, ATTACHMENT_CHUNK_BYTES, ATTACHMENT_IMAGE_MAX_BYTES, ownedAttachment, removeAttachmentFiles } from "./attachmentService.js";
@@ -428,7 +429,7 @@ app.patch("/api/me/model", ...keyAuth, asyncRoute(async (req, res) => {
 }));
 app.get("/api/me/billing", ...keyAuth, asyncRoute(async (req, res) => {
   const db = await store.read(); const account = powerAccount(db, req.workspaceId!, req.user!.id);
-  const ledger = db.powerLedger.filter((item) => item.workspaceId === req.workspaceId && (item.actorUserId ?? item.userId) === req.user!.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 50);
+  const ledger = db.powerLedger.filter((item) => item.workspaceId === req.workspaceId && (item.actorUserId ?? item.userId) === req.user!.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 50).map(({membershipDebits,...entry})=>entry);
   const orders = db.rechargeOrders.filter((item) => item.workspaceId === req.workspaceId && item.userId === req.user!.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 20).map(publicPayment);
   const usage = db.modelUsageRecords.filter((item) => item.workspaceId === req.workspaceId && item.userId === req.user!.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 50);
   res.json({ balanceMicros: account?.balanceMicros ?? 0, reservedMicros: account?.reservedMicros ?? 0, availableMicros: availablePowerMicros(db, req.workspaceId!, req.user!.id), ledger, orders, usage: usage.map(publicUsageRecord), rechargeCnyPerPower: membershipCatalog(db).enabled ? 7 : db.settings.rechargeCnyPerPower });
@@ -1340,7 +1341,8 @@ installPersonalMethodRoutes(app,keyAuth,store);
 const admin = [...keyAuth, requireRole("admin")] as const;
 installCompanyRoutes(app, keyAuth, admin, store, oneKeyService);
 installPublicCommerceRoutes(app,keyAuth,admin,store);
-installProductMetricsRoutes(app,admin,store);
+installProductMetricsRoutes(app,admin,store,keyAuth);
+installReferralRoutes(app,admin,keyAuth,store);
 installAiTaskRoutes(app, admin, store);
 installCapabilityRoutes(app,admin,store,{imageStorageAvailable:true});
 const coordinatorService=installCoordinatorRoutes(app,keyAuth,admin,store,confirmKeyBeforeModel,knowledgeService,{cancelLocal:stopLocalPreparation,inspectLocalReadiness,notionDocuments,artifactDirectory:uploadDir,webSearch:publicWebSearch.search,
@@ -1436,7 +1438,7 @@ app.get("/api/admin/operations", ...admin, asyncRoute(async (_req, res) => {
   const health = await operationsHealth(store, uploadDir);
   const pendingOrders = db.rechargeOrders.filter((item) => item.status === "pending").sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const usage = db.modelUsageRecords.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 200).map((item) => ({ ...item, username: db.users.find((user) => user.id === item.userId)?.username || "未知用户", modelName: db.models.find((model) => model.id === item.modelId)?.name || "已删除模型" }));
-  const ledger = db.powerLedger.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 200).map((item) => ({ ...item, username: db.users.find((user) => user.id === item.userId)?.username || "未知用户" }));
+  const ledger = db.powerLedger.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 200).map(({membershipDebits,...item}) => ({ ...item, username: db.users.find((user) => user.id === item.userId)?.username || "未知用户" }));
   const logs = db.auditLogs.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 200).map((item) => ({ ...safeAdminAuditLog(item), actorName: db.users.find((user) => user.id === item.actorUserId)?.username || "系统" }));
   res.json({ health, pendingOrders: pendingOrders.map((item) => ({ ...adminPendingPayment(item), username: db.users.find((user) => user.id === item.userId)?.username || "未知用户" })), usage, userUsage: adminUsageSummaries(db), ledger, logs, settings: { rechargeCnyPerPower: db.settings.rechargeCnyPerPower }, summary: { users: db.users.length, reviewCalls: db.modelUsageRecords.filter((item) => item.status === "needs_review").length, unknownCostCalls: db.modelUsageRecords.filter((item) => item.costMicros === undefined).length, balanceMicros: db.powerAccounts.reduce((sum, item) => sum + item.balanceMicros, 0), chargedMicros: db.modelUsageRecords.reduce((sum, item) => sum + (item.chargedMicros ?? 0), 0), costMicros: db.modelUsageRecords.reduce((sum, item) => sum + (item.costMicros ?? 0), 0) } });
 }));
@@ -1580,5 +1582,6 @@ await store.mutate(db=>retireSignedPilot(db));
 const server = createServer(app);
 oneKeyPresence.attach(server);
 await attachmentService.recover();
+startMonthlyRun(store);
 setInterval(() => { void attachmentService.cleanup().catch(() => undefined); }, 3600_000).unref();
 server.listen(port, host, () => console.log(`ONE API listening on http://${host}:${(server.address() as { port: number }).port}`));

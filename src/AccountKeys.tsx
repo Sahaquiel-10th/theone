@@ -1,3 +1,4 @@
+import {MySales} from './SalesDesk';
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy, QrCode, Usb } from "lucide-react";
 import type { api } from "./oneApi";
@@ -41,6 +42,7 @@ function IdentityPanel({ number, request, user }: { number: string; request?: ty
           <span aria-live="polite">{copy === "copied" ? "已复制" : "复制"}</span>
         </button>
         {request && <button type="button" onClick={() => setOpen(true)}><Usb size={16} />我的 ONE Key</button>}
+        {request && user.access?.wechatLinked && <MySales api={request}/>}
       </div>
       {copy === "failed" && <p role="status">无法自动复制，请选中上方 ONE 号手动复制。</p>}
     </section>

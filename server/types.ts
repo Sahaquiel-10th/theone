@@ -1,8 +1,9 @@
 export type Role = "admin" | "user";
 
 export type User = {
+  productActivity?: import("./productActivity.js").ProductActivity;
   wechatBinding?: { workspaceId: string; subjectHash: string; linkedAt: string };
-  methodLibrary?:import('./personalMethods.js').StoredMethodLibrary; qualityPreferences?:import('./modelQuality.js').QualityPreference[]; industry?:import('./industryState.js').IndustryState; teaching?:import('./teachingTypes.js').TeachingState; contextPreferences?:import('./runtimeContext.js').ContextPreferences[]; attentionStates?:import('./attention.js').AttentionState[]; featureBudgetPolicies?: import('./featurePricing.js').FeatureBudgetPolicy[]; id: string; oneNumber?: string; username: string; passwordHash: string; role: Role; defaultWorkspaceId: string; profile?: import("./betaProfile.js").AccountProfile; preferredModelId?: string; enabled: boolean; createdAt: string; featureCredentials?: import("./featureCredentials.js").FeatureCredential[]; registrationOrigin?:'visitor'; visitorAuthVersion?:number;analyticsExcluded?:boolean };
+  methodLibrary?:import('./personalMethods.js').StoredMethodLibrary; qualityPreferences?:import('./modelQuality.js').QualityPreference[]; industry?:import('./industryState.js').IndustryState; teaching?:import('./teachingTypes.js').TeachingState; contextPreferences?:import('./runtimeContext.js').ContextPreferences[]; attentionStates?:import('./attention.js').AttentionState[]; featureBudgetPolicies?: import('./featurePricing.js').FeatureBudgetPolicy[]; id: string; oneNumber?: string; username: string; passwordHash: string; role: Role; defaultWorkspaceId: string; profile?: import("./betaProfile.js").AccountProfile; preferredModelId?: string; enabled: boolean; createdAt: string; featureCredentials?: import("./featureCredentials.js").FeatureCredential[]; registrationOrigin?:'visitor'|'wechat'; visitorAuthVersion?:number;analyticsExcluded?:boolean };
 export type Workspace = { id: string; name: string; slug: string; kind?: "personal" | "company"; revision?: number; status: "active" | "suspended"; company?: { agreementRef: string; billing: "bank_transfer"; allowPublicSharing: boolean }; createdAt: string; updatedAt: string };
 export type WorkspaceMember = { id: string; workspaceId: string; userId: string; role: "owner" | "member"; status?: "active" | "disabled"; permissions?: { knowledgeConnectionIds: string[]; featureIds: string[]; powerLimitMicros?: number }; createdAt: string };
 export type ConversationFolder = { id: string; workspaceId: string; userId: string; name: string; createdAt: string };
@@ -155,6 +156,7 @@ export type PowerAccount = {
   createdAt: string; updatedAt: string;
 };
 export type PowerLedgerEntry = {
+  membershipDebits?: {periodId:string;amountMicros:number}[];
   membershipAdjustment?: {periodId:string;beforeMicros:number;afterMicros:number};
   membershipMicros?: number;
   actorUserId?: string;
@@ -254,6 +256,7 @@ export type OneTimeLoginCode = {
 };
 
 export type Database = {
+  referralBook?: import("./referrals.js").ReferralBook;
   publications?: import("./publicSharingTypes.js").Publication[];
   publicSessions?: import("./publicSharingTypes.js").PublicSession[];
   publicRuns?: import("./publicSharingTypes.js").PublicRun[];

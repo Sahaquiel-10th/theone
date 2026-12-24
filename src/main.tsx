@@ -1,3 +1,4 @@
+import {recordProductActivity,useWorkspaceVisit} from './productActivity';
 import {executionWatch,watchMessage,validExecution,type ExecutionReadIssue} from './executionWatch';
 import {ExecutionUsage,codexProgress,type ExecutionUsageSummary} from './ExecutionUsage';
 import {LocalPreparation} from './LocalPreparation';
@@ -23,6 +24,7 @@ import { OfficialFeaturePanel } from "./OfficialFeaturePanel";
 import { FeatureBudgetSettings, approveFeaturePrices } from './FeatureBudgetSettings';
 import {ContextSettings,AttentionSettings,AttentionInbox} from './AttentionPanel';
 import { FeatureMarketplace } from "./FeatureMarketplace";
+import {SalesDesk} from './SalesDesk';
 import {ProductMetricsPanel} from './ProductMetricsPanel';
 import {useOneGreeting} from './OnePersonality';
 import {ResponseProgress} from './ResponseProgress';
@@ -210,6 +212,7 @@ import './workspace-status-clarity.css';
 import './workspace-startup.css';
 import './IndustryWorkspaces.css';
 import './account-keys.css';
+import './salesDesk.css';
 import { AccountKeys } from "./AccountKeys";
 import { OneKeysTab } from "./AdminKeys";
 import { accountScope, formatOneNumber, keyInventory, matchesAccount, type AdminKey } from "./oneNumber";
@@ -681,6 +684,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
   const storyRequested=useRef(false),storyStarter=useRef<()=>Promise<void>>(async()=>{});
   const demo = useWorkspacePreview();
   const api = useContext(PrivateApiContext);
+  useWorkspaceVisit(api,!demo.enabled&&user.role!=='admin'&&(!user.access?.workspaceId||user.access.workspaceId===user.defaultWorkspaceId));
   const coordinator = useCoordinator(api,user.id,!demo.enabled,user.access?.workspaceId??user.defaultWorkspaceId);
   const localDevice=useLocalDeviceReadiness(api);
   const localDeviceDescription=localReadinessStatus(localDevice.value,localDevice.status==='idle'||localDevice.status==='checking',localDevice.error).description;
@@ -1896,6 +1900,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
     const maxSkills=!demo.enabled&&(!coordinator.enabled||currentModel?.kind==='image'||Boolean(composeNew&&draftAgentId))?1:8;
     const next=featureSelectionTransition(selectedFeaturesRef.current,feature,maxSkills);
     if(next.action==='limit'){setFeatureSelectionNotice(maxSkills===1?'当前聊天路径一次支持 1 项 Skill，请先取消已选 Skill，再选择另一项。':'每条消息最多使用 8 项 Skills。先取消一项，再加入新的。');return;}
+    if(next.action==='added'&&!demo.enabled&&user.role!=='admin')recordProductActivity(api,'select',feature.id);
     const transfer=next.action==='added'&&preview.enabled?captureFeatureHandoff(feature,source):null;
     featureSelectionVersion.current++;selectedFeaturesRef.current=next.features;setFeatureForNext(next.features);setFeatureSelectionNotice('');
     if(next.action==='removed'){setFeatureTransfer(current=>current?.featureId===feature.id?null:current);return;}
@@ -3738,7 +3743,7 @@ function AccountPage({ user, onLogout, profile, onSaveProfile, onOpenGuide, intr
 function AdminPanel({ actorId, refreshModels, onOpenSidebar }: { actorId: string; refreshModels: () => Promise<void>; onOpenSidebar: () => void }) {
   const api = useContext(PrivateApiContext);
   const [billingSection, setBillingSection] = useState("pricing");
-  const [tab, setTab] = useState<"overview" | "users" | "keys" | "models" | "billing" | "usage" | "contexts" | "logs" | "ai-tasks" | "official-features" | "companies">("overview");
+  const [tab, setTab] = useState<"overview" | "sales" | "users" | "keys" | "models" | "billing" | "usage" | "contexts" | "logs" | "ai-tasks" | "official-features" | "companies">("overview");
   const [users, setUsers] = useState<User[]>([]);
   const [models, setModels] = useState<Model[]>([]);
   const [devices, setDevices] = useState<AdminKey[]>([]);
@@ -3788,6 +3793,7 @@ function AdminPanel({ actorId, refreshModels, onOpenSidebar }: { actorId: string
             <button className={tab==='official-features'?'active':''} aria-pressed={tab==='official-features'} onClick={()=>setTab('official-features')}><Sparkles size={16}/>官方功能</button>
           </div></div>
           <div className="admin-navigation-group"><span>用量与记录</span><div>
+            <button className={tab==='sales'?'active':''} aria-pressed={tab==='sales'} onClick={()=>setTab('sales')}><ReceiptText size={16}/>销售与月结</button>
             <button className={tab==='billing'?'active':''} aria-pressed={tab==='billing'} onClick={()=>setTab('billing')}><Wallet size={16}/>电力与收费</button>
             <button className={tab==='usage'?'active':''} aria-pressed={tab==='usage'} onClick={()=>setTab('usage')}><ReceiptText size={16}/>用户用量</button>
             <button className={tab==='contexts'?'active':''} aria-pressed={tab==='contexts'} onClick={()=>setTab('contexts')}><Eye size={16}/>上下文记录</button>
@@ -3797,6 +3803,7 @@ function AdminPanel({ actorId, refreshModels, onOpenSidebar }: { actorId: string
         {notice ? <div className="notice">{notice}</div> : null}
         <div className="admin-body">
           {tab === "overview" ? <><ProductMetricsPanel api={api} accounts={users}/><details className="quiet-details"><summary>系统与账务状态</summary><AdminOverview operations={operations}/></details></> : null}
+          {tab === "sales" ? <SalesDesk api={api}/> : null}
           {tab === "companies" ? <CompanyPanel api={api} platform/> : null}
           {tab === "users" ? <UsersTab users={users} reload={load} counts={inventory.counts} onKeys={scope => { setKeyScope(scope); setTab("keys"); }} /> : null}
           {tab === "keys" ? <OneKeysTab key={keyScope} initialScope={keyScope} inventory={inventory} request={api} reload={load} /> : null}

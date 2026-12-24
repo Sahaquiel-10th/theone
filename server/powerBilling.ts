@@ -48,10 +48,10 @@ export function powerAccount(db: Database, workspaceId: string, userId: string) 
   return db.powerAccounts.find((item) => item.workspaceId === workspaceId && item.userId === payer);
 }
 
-export function availablePowerMicros(db: Database, workspaceId: string, userId: string) {
+export function availablePowerMicros(db: Database, workspaceId: string, userId: string, at=Date.now()) {
   const account = powerAccount(db, workspaceId, userId);
   if (!account) return 0;
-  const current=activePeriod(account);
+  const current=activePeriod(account,at);
   // Holds against expired/paused periods cannot reduce the newly issued allowance.
   const holds=account.powerHolds??[];
   const walletHeld=holds.reduce((n,h)=>n+h.walletMicros,0);
@@ -126,12 +126,16 @@ export function chargePower(db: Database, params: {
   const hold=params.holdId?account.powerHolds?.find(h=>h.id===params.holdId):undefined;
   const held=hold?hold.walletMicros+hold.periods.reduce((n,p)=>n+p.amountMicros,0):0;
   if (hold ? held<params.amountMicros : availablePowerMicros(db,params.workspaceId,params.userId)<params.amountMicros) throw new Error(db.settings?.membershipOnlyRollout ? "额度不足，请升级会员或等待下月额度更新" : "电力不足，请先充值");
+  // Preserve the exact periods behind a settled debit. End dates may shift
+  // after upgrades, and a hold may settle after its period ends.
+  const membershipDebits: {periodId:string;amountMicros:number}[]=[];
   let membershipMicros=0, left=params.amountMicros;
   if(hold) {
     for(const source of hold.periods) {
       const period=account.membershipPeriods?.find(p=>p.id===source.id);
       const take=Math.min(left,source.amountMicros);
       if(!period||period.remainingMicros<take)throw new Error("会员预占不一致");
+      if(take)membershipDebits.push({periodId:period.id,amountMicros:take});
       period.remainingMicros-=take;left-=take;membershipMicros+=take;
     }
     releasePower(db,{...params,amountMicros:held});
@@ -139,7 +143,11 @@ export function chargePower(db: Database, params: {
     const period=activePeriod(account);
     const reserved=period?(account.powerHolds??[]).flatMap(h=>h.periods).filter(p=>p.id===period.id).reduce((n,p)=>n+p.amountMicros,0):0;
     membershipMicros=period?Math.min(left,Math.max(0,period.remainingMicros-reserved)):0;
-    if(period)period.remainingMicros-=membershipMicros;left-=membershipMicros;
+    if(period&&membershipMicros){
+      membershipDebits.push({periodId:period.id,amountMicros:membershipMicros});
+      period.remainingMicros-=membershipMicros;
+      left-=membershipMicros;
+    }
   }
   const before = account.balanceMicros;
   const paidBefore=Math.max(0,Math.min(before,account.paidBalanceMicros??0)),bonusBefore=before-paidBefore;
@@ -149,7 +157,7 @@ export function chargePower(db: Database, params: {
   account.balanceMicros -= left;
   account.paidBalanceMicros=paidBefore-paidPrincipalMicros;
   account.updatedAt = new Date().toISOString();
-  const entry = { id: uid("pwl"), workspaceId: params.workspaceId, userId: account.userId, actorUserId: params.userId, type: "usage" as const, amountMicros: -params.amountMicros,membershipMicros,paidPrincipalMicros,bonusMicros:bonusMicros+membershipMicros, balanceBeforeMicros: before, balanceAfterMicros: account.balanceMicros, title: params.title, modelId: params.modelId, usageRecordId: params.usageRecordId, createdAt: account.updatedAt };
+  const entry = { id: uid("pwl"), workspaceId: params.workspaceId, userId: account.userId, actorUserId: params.userId, type: "usage" as const, amountMicros: -params.amountMicros,membershipMicros,...(membershipDebits.length?{membershipDebits}:{}),paidPrincipalMicros,bonusMicros:bonusMicros+membershipMicros, balanceBeforeMicros: before, balanceAfterMicros: account.balanceMicros, title: params.title, modelId: params.modelId, usageRecordId: params.usageRecordId, createdAt: account.updatedAt };
   db.powerLedger.push(entry);
   return entry;
 }

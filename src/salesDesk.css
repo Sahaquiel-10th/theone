@@ -1,0 +1,48 @@
+.one-sales {
+  color:var(--studio-ink,#1c3543);--sales-line:var(--product-line,#c9d6da);
+  --sales-accent:var(--studio-accent,#315f4a);--sales-dim:var(--studio-muted,#516b78);
+  width:100%;min-width:0;container:sales / inline-size;font-variant-numeric:tabular-nums;
+  font-size:13px;line-height:1.7;overflow-wrap:anywhere;
+}
+.one-sales fieldset {margin:0;padding:0;border:none;min-width:0}
+.one-sales .sales-row,.one-sales .sales-form,.one-sales .sales-search,.one-sales .sales-ticket,
+.one-sales .sales-piece,.one-sales .sales-tabs,.one-sales .sales-run {
+  display:flex;align-items:center;gap:10px 16px;flex-wrap:wrap;
+}
+.one-sales .sales-run {padding:14px 0;gap:6px 24px;border-block:1px solid var(--sales-line);margin-bottom:18px}
+.one-sales .sales-run>div:last-child {margin-left:auto}
+.one-sales .sales-run strong {font-size:22px;font-weight:600;margin-right:4px}
+.one-sales strong {color:var(--sales-accent);font-weight:600}
+.one-sales .sales-ticket {padding:16px 0;border-block:1px dashed var(--sales-line)}
+.one-sales .sales-ticket strong {letter-spacing:.06em;font-size:20px;user-select:all}
+.one-sales .sales-ticket button {margin-left:auto}
+.one-sales .sales-row,.one-sales .sales-piece {justify-content:space-between}
+.one-sales .sales-record {padding:15px 0;border-bottom:1px solid var(--sales-line);margin:0}
+.one-sales .sales-piece {margin:9px 0;padding:12px 14px;background:color-mix(in srgb,var(--sales-accent) 6%,transparent);border-radius:8px}
+.one-sales .sales-meta,.one-sales p,.one-sales small,.one-sales .sales-empty {font-size:13px;color:var(--sales-dim);line-height:1.7}
+.one-sales .sales-meta{margin:5px 0}
+.one-sales summary{cursor:pointer;padding:4px 0}
+.one-sales .sales-empty {padding:34px 0;border-block:1px solid var(--sales-line)}
+.one-sales .sales-search,.one-sales .sales-form{margin:14px 0}
+.one-sales .sales-form {align-items:flex-end}
+.one-sales .sales-search input[type=search] {flex:1;max-width:420px}
+.one-sales label {display:flex;flex-direction:column;gap:5px;min-width:90px;font-size:13px}
+.one-sales label:has(input[type=checkbox]){flex-direction:row;align-items:center;min-height:36px}
+.one-sales input:not([type=checkbox]),.one-sales select {color:inherit;background:transparent;border:1px solid var(--sales-line);font:inherit;min-height:36px;margin:0;max-width:100%;width:auto;border-radius:8px;padding:6px 10px;box-sizing:border-box}
+.one-sales button {display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.one-sales button.primary {padding:8px 14px;border-radius:8px}
+.one-sales :is(input,select,summary,button):focus-visible {outline:2px solid var(--sales-accent);outline-offset:2px}
+.one-sales .sales-scroll {overflow:auto;max-height:320px;margin:10px 0}
+.one-sales table {border-collapse:collapse;width:100%;white-space:nowrap;text-align:right;font-size:13px}
+.one-sales :is(th,td) {padding:10px;border-bottom:1px solid var(--sales-line)}
+.one-sales :is(th,td):first-child {text-align:left;padding-left:0}
+.one-sales .sales-error {color:#925517;background:#ffefdb;padding:10px 14px;border-radius:8px}
+@container sales (max-width:550px){
+  .one-sales .sales-form label,.one-sales .sales-form button,.one-sales .sales-piece form{width:100%}
+  .one-sales .sales-piece form select{flex:1;min-width:120px}
+  .one-sales .sales-run>div:last-child{margin-left:0}
+  .one-sales .sales-tabs {gap:6px}
+  .one-sales .sales-tabs button{flex:1 0 42%}
+  .one-sales .sales-ticket button{margin-left:0}
+  .one-sales .sales-meta {display:block}
+}

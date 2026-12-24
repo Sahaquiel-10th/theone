@@ -24,7 +24,7 @@ function totals(records: ModelUsageRecord[]) {
 export function adminUsageSummaries(db: Database, currentTime = Date.now()) {
   // Match the pilot's Asia/Shanghai calendar even when the server runs in UTC.
   const todayStart = Math.floor((currentTime + reportingOffsetMs) / dayMs) * dayMs - reportingOffsetMs;
-  const sevenDaysAgo = currentTime - 7 * dayMs;
+  const sevenDaysAgo = todayStart - 6 * dayMs;
   return db.users.map((user) => {
     const workspaceId = user.defaultWorkspaceId;
     const records = db.modelUsageRecords.filter((item) => item.workspaceId === workspaceId && item.userId === user.id);
@@ -73,7 +73,8 @@ export function adminUserUsageDetail(db: Database, userId: string, options: Admi
   if (!user) return null;
   const workspaceId = user.defaultWorkspaceId;
   const period = options.period === "7d" || options.period === "30d" ? options.period : "all";
-  const since = period === "all" ? 0 : currentTime - (period === "7d" ? 7 : 30) * dayMs;
+  const todayStart = Math.floor((currentTime + reportingOffsetMs) / dayMs) * dayMs - reportingOffsetMs;
+  const since = period === "all" ? 0 : todayStart - (period === "7d" ? 6 : 29) * dayMs;
   const offset = Number.isFinite(options.offset) ? Math.max(0, Math.floor(options.offset!)) : 0;
   const limit = Number.isFinite(options.limit) ? Math.max(1, Math.min(100, Math.floor(options.limit!))) : 20;
   const withinPeriod = (createdAt: string) => timestamp(createdAt) >= since && timestamp(createdAt) <= currentTime;

@@ -1285,7 +1285,7 @@ export class CoordinatorService {
         const childOperation = `${input.operationId}_work${dispatchedTasks.length ? '_' + dispatchedTasks.length : ''}`;
         dispatched = await this.enqueue(s, { operationId: childOperation, text: content, instruction: v.instruction,
           title: v.title, taskId: v.taskId ?? undefined, executorId, modelId: input.modelId, selectedChatId: selectedChat?.id,
-          features:selectedFeatures,requiredFeatureIds:v.featureIds??[], sources:selectedSources,knowledge:v.knowledgeSourceIds?.length?'all':v.knowledge,requiredTools:v.requiredTools,budget: workerBudget, webSearch: webPermission,
+          explicitSkillIds:features,features:selectedFeatures,requiredFeatureIds:v.featureIds??[], sources:selectedSources,knowledge:v.knowledgeSourceIds?.length?'all':v.knowledge,requiredTools:v.requiredTools,budget: workerBudget, webSearch: webPermission,
           confirmedExternal: Boolean(v.featureIds?.length)||input.confirmedExternal === true, featureApprovals: input.featureApprovals,
           originConversationId: cid, originMessageId: mid, attachmentIds: attachments,
           proposalReplyId:proposalSelection?proposalReply?.jobId:undefined,
@@ -1540,7 +1540,7 @@ export class CoordinatorService {
           if(isLocal)localRequested=true;
           const executorId=t.executorId==='direct'?'general':t.executorId==='local_special'||t.executorId==='image_generation'?resolveRoutingExecutorId(current,'logic'):t.executorId;
           const selectedSources=selectedTaskSources(t,fresh),selectedKnowledge=t.knowledgeSourceIds?.length?'all':t.knowledge;
-          const taskId=await this.enqueue(s,{operationId,parentOperationId:input.operationId,text:content,instruction:t.instruction,title:t.title,taskId:t.taskId??undefined,executorId,modelId:input.modelId,selectedChatId:selectedChat?.id,features:t.featureIds.length||adaptive&&plan.tasks.length>1?t.featureIds:features,requiredFeatureIds:t.featureIds,sources:selectedSources,budget:workerBudget,webSearch:webPermission,confirmedExternal:true,featureApprovals:input.featureApprovals,originConversationId:cid,originMessageId:mid,attachmentIds:attachments,localExecution:isLocal,localExecutionBinding:isLocal&&localDevice?{...localDevice,targetName:localReadiness?.folder.targetName}:undefined,outputDestination:documentDestination,dependsOnOperationIds:dependencies,expectedOutput:t.outputKind,knowledge:selectedKnowledge,requiredTools:t.requiredTools,directVisual:t.direct,budgetIncludesRouting:budgetIncludesRouting?true:undefined,includeCurrentMaterial:plan.tasks.length===1,materialScope:t.materialScope,workflow:isLocal?undefined:t.workflow,notionArticleRead:t.taskId?undefined:inspectedInlineArticleRead,notionArticleConversationId:t.taskId?undefined:inspectedInlineArticle?.conversationId,notionArticleMessageId:t.taskId?undefined:inspectedInlineArticle?.messageId,notionArticleMessageDigest:t.taskId?undefined:inspectedInlineArticle?.messageDigest},verifyKey);
+          const taskId=await this.enqueue(s,{operationId,parentOperationId:input.operationId,text:content,instruction:t.instruction,title:t.title,taskId:t.taskId??undefined,executorId,modelId:input.modelId,selectedChatId:selectedChat?.id,explicitSkillIds:features,features:t.featureIds.length||adaptive&&plan.tasks.length>1?t.featureIds:features,requiredFeatureIds:t.featureIds,sources:selectedSources,budget:workerBudget,webSearch:webPermission,confirmedExternal:true,featureApprovals:input.featureApprovals,originConversationId:cid,originMessageId:mid,attachmentIds:attachments,localExecution:isLocal,localExecutionBinding:isLocal&&localDevice?{...localDevice,targetName:localReadiness?.folder.targetName}:undefined,outputDestination:documentDestination,dependsOnOperationIds:dependencies,expectedOutput:t.outputKind,knowledge:selectedKnowledge,requiredTools:t.requiredTools,directVisual:t.direct,budgetIncludesRouting:budgetIncludesRouting?true:undefined,includeCurrentMaterial:plan.tasks.length===1,materialScope:t.materialScope,workflow:isLocal?undefined:t.workflow,notionArticleRead:t.taskId?undefined:inspectedInlineArticleRead,notionArticleConversationId:t.taskId?undefined:inspectedInlineArticle?.conversationId,notionArticleMessageId:t.taskId?undefined:inspectedInlineArticle?.messageId,notionArticleMessageDigest:t.taskId?undefined:inspectedInlineArticle?.messageDigest},verifyKey);
           await recordDelegatedPublicSearch(taskId,operationId);
           const childKnowledge=knowledgePolicy(current,s,t.instruction,selectedSources,selectedKnowledge);
           if(!isLocal&&childKnowledge.required&&!childKnowledge.missing.length&&!mainKnowledge.missing.length&&mainKnowledge.sourceIds.every(id=>childKnowledge.sourceIds.includes(id)))delegatedKnowledge=true;
@@ -2312,7 +2312,7 @@ export class CoordinatorService {
     if(!original)throw new CoordinatorError('原话不可用');
     // An explicit recovery allowance is a NEW authorization for only this
     // attempt. Never rewrite the immutable original batch or its siblings.
-    await this.enqueue(s,{operationId,text:original.content,instruction:job.instruction,title:c.title,taskId,executorId:c.executorProfileId||'general',features:job.skills.map(f=>f.id),requiredFeatureIds:job.contract?.requiredFeatureIds,sources:job.sources.map(s=>s.id),budget:recoveryBudget,webSearch:job.webSearch,confirmedExternal:true,featureApprovals,originConversationId:taskId,originMessageId:original.id,attachmentIds:original.attachments?.map(a=>a.id),outputDestination:job.notionTarget?'notion':'chat',parentOperationId:requestedBudget===undefined?(job.parentOperationId||source.operationId):operationId,dependsOnOperationIds:job.dependsOnOperationIds,expectedOutput:job.expectedOutput,requiredTools:job.contract?.requiredTools,directVisual:job.directVisual,includeCurrentMaterial:job.inputContentMode==='material',materialScope:job.materialScope,workflow:job.workflow?.spec.steps.every(step=>step.kind==='model')?job.workflow.spec:undefined,onboardingPractice:job.onboardingPractice,retrySourceJobId:source.id,retrySourceVersion:{state:job.state,updatedAt:source.updatedAt,taskUpdatedAt:c.updatedAt}},verifyKey);
+    await this.enqueue(s,{operationId,text:original.content,instruction:job.instruction,title:c.title,taskId,executorId:c.executorProfileId||'general',explicitSkillIds:job.explicitSkillIds,features:job.skills.map(f=>f.id),requiredFeatureIds:job.contract?.requiredFeatureIds,sources:job.sources.map(s=>s.id),budget:recoveryBudget,webSearch:job.webSearch,confirmedExternal:true,featureApprovals,originConversationId:taskId,originMessageId:original.id,attachmentIds:original.attachments?.map(a=>a.id),outputDestination:job.notionTarget?'notion':'chat',parentOperationId:requestedBudget===undefined?(job.parentOperationId||source.operationId):operationId,dependsOnOperationIds:job.dependsOnOperationIds,expectedOutput:job.expectedOutput,requiredTools:job.contract?.requiredTools,directVisual:job.directVisual,includeCurrentMaterial:job.inputContentMode==='material',materialScope:job.materialScope,workflow:job.workflow?.spec.steps.every(step=>step.kind==='model')?job.workflow.spec:undefined,onboardingPractice:job.onboardingPractice,retrySourceJobId:source.id,retrySourceVersion:{state:job.state,updatedAt:source.updatedAt,taskUpdatedAt:c.updatedAt}},verifyKey);
     return {taskId,status:'queued'};
   }
   /** An explicit practice click creates normal billed work and a main-chat receipt.
@@ -2455,6 +2455,7 @@ export class CoordinatorService {
       modelId?: string;
       /** Server-owned snapshot from dispatch, never taken from a tool or request field. */
       selectedChatId?: string;
+      explicitSkillIds?: string[];
       features: string[];
       sources?: string[];
       budget: number;
@@ -2933,6 +2934,7 @@ export class CoordinatorService {
           budget: input.budget,
           webSearch: input.webSearch,
           sources,
+          explicitSkillIds:input.explicitSkillIds?.filter(id=>skills.some(s=>s.id===id)),
           skills,
           credentials,
         };

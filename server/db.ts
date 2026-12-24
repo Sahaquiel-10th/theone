@@ -116,7 +116,7 @@ class MySqlStore implements Store {
         result = fn(after);
         const assign = prepareOneNumberChanges(before, after);
         // Never expose a newly allocated number from the cache before commit.
-        if (assign) this.state = before;
+        if (assign || before.referralBook?.revision !== after.referralBook?.revision) this.state = before;
         await persistRelationalState(this.pool, before, after, assign);
         this.state = after;
       } catch (error) {
@@ -196,6 +196,10 @@ async function loadRelationalState(pool: mysql.Pool): Promise<Database | null> {
     const [rows] = await pool.query<mysql.RowDataPacket[]>(`SELECT record_json FROM ${table}`);
     (result[collection] as unknown as StoredRecord[]) = rows.map((row) => parseJsonColumn(row.record_json) as StoredRecord);
   }
+  // Keep the pilot settlement book separate from public/configuration settings.
+  // A separate JSON row lets restricted installations use the existing v2 schema.
+  const [books] = await pool.query<mysql.RowDataPacket[]>("SELECT record_json FROM system_settings WHERE id = 'one_sales_v1' LIMIT 1");
+  if (books.length) result.referralBook = parseJsonColumn(books[0].record_json) as Database["referralBook"];
   if (settingsRows.length) result.settings = parseJsonColumn(settingsRows[0].record_json) as Database["settings"];
   return result;
 }
@@ -296,6 +300,18 @@ async function persistRelationalState(pool: mysql.Pool, before: Database, after:
           `INSERT INTO ${table} (id, workspace_id, user_id, parent_id, lookup_key, record_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)${onDuplicate}`,
           [item.id, ...fields]
         );
+      }
+    }
+    if (before.referralBook?.revision !== after.referralBook?.revision) {
+      const book = after.referralBook;
+      if (!book || book.revision <= (before.referralBook?.revision ?? 0)) throw new Error("销售账本版本错误");
+      if (!before.referralBook) {
+        await connection.execute("INSERT INTO system_settings (id,record_json) VALUES ('one_sales_v1', ?)", [stableJson(book)]);
+      } else {
+        const [saved] = await connection.execute<mysql.ResultSetHeader>(
+          "UPDATE system_settings SET record_json=? WHERE id='one_sales_v1' AND JSON_EXTRACT(record_json, '$.revision')=?",
+          [stableJson(book), before.referralBook.revision]);
+        if (saved.affectedRows !== 1) throw new Error("销售账本已更新，请重新加载");
       }
     }
     if (stableJson(before.settings) !== stableJson(after.settings)) {
@@ -407,6 +423,7 @@ function migrateDatabase(raw: Record<string, any>): Database {
   }
 
   const database: Database = {
+    referralBook: raw.referralBook,
     users,
     workspaces,
     workspaceMembers,

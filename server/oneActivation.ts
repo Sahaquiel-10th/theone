@@ -3,6 +3,7 @@ import type { Store } from "./db.js";
 import type { Database, User } from "./types.js";
 import { hashPassword, uid } from "./security.js";
 import { validInstallationId } from "./oneKeyInstallation.js";
+import { activationReserved, recordReferralActivation } from "./referrals.js";
 import { activationTrust } from "./oneActivationTrust.js";
 import { activeSessionKey, keySessionRole } from "./oneKeyAccess.js";
 
@@ -60,7 +61,7 @@ function bind(db: Database, user: User, subject: string, at: string) {
 function newPersonalAccount(db: Database, createdAt: string) {
   const workspaceId = uid("wsp");
   const username = "one_" + crypto.randomBytes(7).toString("hex");
-  const user: User = {id:uid("usr"),username,role:"user",enabled:true,createdAt,
+  const user: User = {id:uid("usr"),username,role:"user",enabled:true,createdAt,registrationOrigin:"wechat",
     passwordHash:hashPassword(token(32)),defaultWorkspaceId:workspaceId};
   db.users.push(user);
   db.workspaces.push({id:workspaceId,name:"我的 ONE",kind:"personal",slug:workspaceId,status:"active",createdAt,updatedAt:createdAt});
@@ -111,7 +112,7 @@ export class OneActivation {
     if (!serial) return unavailable;
     const db=await this.store.read();
     this.prune();
-    if (db.oneKeyDevices.some(d=>d.serialNumber.trim().normalize("NFKC").toUpperCase()===serial.toUpperCase()) ||
+    if (activationReserved(db,serial)||db.oneKeyDevices.some(d=>d.serialNumber.trim().normalize("NFKC").toUpperCase()===serial.toUpperCase()) ||
         [...this.sessions.values()].some(s=>s.target.kind==="device" && s.target.serial===serial)) {
       return unavailable;
     }
@@ -124,6 +125,7 @@ export class OneActivation {
     const publicKey=crypto.createPublicKey({format:"jwk",key:{kty:"OKP",crv:"Ed25519",x:publicKeyRaw}})
       .export({format:"pem",type:"spki"}).toString();
     const db=await this.store.read();
+    guard(!activationReserved(db,serial),"ALREADY_CLAIMED",409);
     const device=db.oneKeyDevices.find(d=>d.serialNumber.toLowerCase()===serial.toLowerCase());
     if(device) guard(device.status==="active" && device.publicKey===publicKey,"ALREADY_CLAIMED",409);
     guard(!db.oneKeyDevices.some(d=>d.publicKey===publicKey && d.id!==device?.id),"ALREADY_CLAIMED",409);
@@ -221,6 +223,7 @@ export class OneActivation {
     guard(subject);
     const result=await this.store.mutate(db=>{
       guard(this.now()<s.expires,"SCENE_EXPIRED",409);
+      guard(!activationReserved(db,t.serial),"ALREADY_CLAIMED",409);
       if(db.oneKeyDevices.some(d=>d.serialNumber.toLowerCase()===t.serial.toLowerCase()))return recover(db);
       guard(!db.oneKeyDevices.some(d=>d.publicKey===t.publicKey),"ALREADY_CLAIMED",409);
       const at=new Date(this.now()).toISOString();
@@ -239,6 +242,7 @@ export class OneActivation {
         publicKey:t.publicKey,status:"active",createdAt:at});
       db.auditLogs.push({id:uid("aud"),actorUserId:userId,workspaceId,action:"one-key.activated",
         targetType:"device",targetId:deviceId,createdAt:at});
+      recordReferralActivation(db,t.serial,user,at);
       return {deviceId,workspaceId,userId,installationId};
     });
     if(result === "pending") return {status:"pending"};
