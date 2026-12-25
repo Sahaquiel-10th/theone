@@ -20,7 +20,7 @@ export type TaskResultReceipt = {
   id: string; sourceId: string; source: 'cloud' | 'local'; taskId: string; title: string;
   outcome: TaskResultOutcome; state: TaskResultOutcome; summary: string; createdAt: string;
   /** Bounded plain-language briefing derived from the full owned result before clipping. */
-  brief?: string;
+  brief?: string; spreadsheet?:boolean;
   /** Attempt order is independent of when an old attempt later receives a terminal update. */
   attemptAt?: string;
   /** Presentation only: an already-captured previous round is not the active attempt. */
@@ -236,10 +236,11 @@ function cloudResult(db: Database, scope: TaskResultScope, operation: ChatOperat
   }
   if (!summary) summary = outcome === 'cancelled' ? '本轮已停止，已产生的修改不会自动撤销。' : '未取得可确认的结果，请查看本轮反馈。';
   const receiptId=run.reportRevision?`${operation.id}_r${run.reportRevision}`:operation.id;
-  const brief=structuredCloudBrief(run,operation.id,scope)??resultBrief(run.reportRevision?'returned':outcome, run.userReport, result?.content ?? summary, run.error);
+  const brief=run.directSpreadsheet&&['completed','needs_input','failed'].includes(outcome)?clip(summary,340)
+    :structuredCloudBrief(run,operation.id,scope)??resultBrief(run.reportRevision?'returned':outcome, run.userReport, result?.content ?? summary, run.error);
   const deliveryBrief=deliveryConfirmed&&run.state!=='completed'&&!brief.includes('Notion')?`已有内容已保存到 Notion。${brief}`:brief;
   return { id: receiptId, sourceId: operation.id, source: 'cloud', taskId: task.id, title: clip(task.title, 120),
-    outcome, state: outcome, summary, brief:deliveryBrief, attemptAt:operation.createdAt, createdAt: run.reportRevisionAt??operation.updatedAt, resultMessageId: run.resultMessageId,
+    outcome, state: outcome, summary, brief:deliveryBrief, ...(run.directSpreadsheet&&outcome==='completed'?{spreadsheet:true}:{}), attemptAt:operation.createdAt, createdAt: run.reportRevisionAt??operation.updatedAt, resultMessageId: run.resultMessageId,
     imageUrl, attachments, notionUrl: run.notionReceipt?.state === 'verified'||deliveryConfirmed ? run.notionReceipt?.url : run.notionReceipt?.verification?.state==='exhausted'&&/^[a-f0-9]{32}$/i.test(run.notionReceipt.pageId?.replaceAll('-','')??'')?`https://www.notion.so/${run.notionReceipt.pageId!.replaceAll('-','')}`:undefined,
     reported: Boolean(run.reportedToCoordinatorAt || marker(db, scope, receiptId)), reviewed: run.unread !== true };
 }
@@ -517,6 +518,10 @@ const labels: Record<TaskResultOutcome, string> = {
   needs_input: '需要你确认', cancelled: '已停止', interrupted: '结果尚未确认',
 };
 /** Short facts, not another paid model turn. Reuses the worker's own progress summary where available. */
+export function taskNoticeAttachments(result:TaskResultReceipt){
+  return result.attachments.filter(file=>file.welcomeGuide||file.visualDocument||
+    result.spreadsheet&&file.kind==='spreadsheet'&&file.status==='ready');
+}
 export function taskResultReportContent(results: TaskResultReceipt[]) {
   return latestTaskResults(results).map(result => `${result.previousAttempt?'上一轮的「'+result.title+'」':result.title}：${labels[result.outcome]}。${result.brief ?? resultBrief(result.outcome, undefined, result.summary)}\n[查看这件事](/?task=${encodeURIComponent(result.taskId)})${result.notionUrl ? ` · [打开 Notion](${result.notionUrl})` : ''}`).join('\n\n');
 }
@@ -549,7 +554,7 @@ export function appendTaskResultReport(db: Database, scope: TaskResultScope, inp
       ...(topicId ? { topicId } : {}),
       content: input.content ?? taskResultReportContent(results),
       ...(singleImage ? { imageUrl: results[0].imageUrl, attachments: results[0].attachments }
-        : { attachments: results.flatMap(result => result.attachments.filter(file => file.welcomeGuide||file.visualDocument)) }) };
+        : { attachments: results.flatMap(taskNoticeAttachments) }) };
     main.messages.push(message); main.updatedAt = timestamp;
     db.messages.push({ ...message, id: messageId, ...scope, conversationId: main.id, attachmentIds: message.attachments?.map(a => a.id) });
   }

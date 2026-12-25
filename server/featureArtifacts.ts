@@ -66,7 +66,7 @@ export async function selectedTableCsv(store:Store,scope:{workspaceId:string;use
   if(file.size>2*1024*1024)throw new Error('表格文件超过首版 2MB 上限');
   return tableFileToCsv(await fs.readFile(file.storagePath),file.originalName);
 }
-export async function saveFeatureArtifact(store:Store,scope:{workspaceId:string;userId:string;conversationId:string},directory:string,name:string,bytes:Buffer,mimeType:string,kind:Attachment['kind'],verify:(db:Database)=>void,visual?: Pick<Attachment,'visualDocument'|'welcomeImageId'>){
+export async function saveFeatureArtifact(store:Store,scope:{workspaceId:string;userId:string;conversationId:string},directory:string,name:string,bytes:Buffer,mimeType:string,kind:Attachment['kind'],verify:(db:Database)=>void,visual?: Pick<Attachment,'visualDocument'|'welcomeImageId'>,onPersist?:(db:Database,file:Attachment)=>void){
   if(!directory||!bytes.length||bytes.length>25*1024*1024)throw new Error('成果文件存储不可用或过大');
   const formats:Record<string,string>={'image/jpeg':'.jpg','image/webp':'.webp','image/png':'.png','image/svg+xml':'.svg','text/html':'.html','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':'.xlsx','application/vnd.openxmlformats-officedocument.presentationml.presentation':'.pptx','application/vnd.openxmlformats-officedocument.wordprocessingml.document':'.docx'};
   const extension=formats[mimeType];if(!extension)throw new Error('成果格式不支持');
@@ -79,7 +79,7 @@ export async function saveFeatureArtifact(store:Store,scope:{workspaceId:string;
     if(visual.visualDocument.version===2)file.reportEdition='reader';
   }
   if(visual?.welcomeImageId)file.welcomeImageId=visual.welcomeImageId;
-  try { await store.mutate(db=>{verify(db);if(!db.conversations.some(c=>c.id===scope.conversationId&&c.workspaceId===scope.workspaceId&&c.userId===scope.userId))throw new Error('成果所属任务已变化');db.attachments.push(file);}); }
+  try { await store.mutate(db=>{verify(db);if(!db.conversations.some(c=>c.id===scope.conversationId&&c.workspaceId===scope.workspaceId&&c.userId===scope.userId))throw new Error('成果所属任务已变化');db.attachments.push(file);onPersist?.(db,file);}); }
   catch(e){await fs.rm(storagePath,{force:true});throw e;}
   return {id,name:file.originalName};
 }

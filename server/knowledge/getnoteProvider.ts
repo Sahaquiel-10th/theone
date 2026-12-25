@@ -1,5 +1,6 @@
 import { KnowledgeChunk, KnowledgeCredentials, KnowledgeProvider } from "./provider.js";
 import { assertAllowedConnectorUrl, readBoundedJson } from "../connectors/securityPolicy.js";
+import { validCalendarDay } from "./temporal.js";
 
 const baseUrl = (process.env.GETNOTE_API_URL?.trim() || "https://openapi.biji.com").replace(/\/$/, "");
 const apiBase = baseUrl.endsWith("/open/api/v1") ? baseUrl : baseUrl.endsWith("/open") ? `${baseUrl}/api/v1` : `${baseUrl}/open/api/v1`;
@@ -9,6 +10,7 @@ const timeoutMs = Math.max(3000, Number(process.env.GETNOTE_API_TIMEOUT_MS ?? 15
 type GetNoteEnvelope<T> = {
   success?: boolean;
   data?: T;
+  meta?: { capabilities?: string[] };
   error?: string | { code?: number; message?: string; reason?: string; retryable?: boolean };
   request_id?: string;
   code?: number;
@@ -96,7 +98,7 @@ function providerFailure(payload: GetNoteEnvelope<unknown>, responseStatus: numb
   if (providerCode === 10201 || /(?:非会员|not.?a?.?member|membership.?required)/i.test(upstream)) {
     return new GetNoteProviderError("GETNOTE_MEMBER_REQUIRED", "这个得到大脑账号还没有会员，请开通后重试。", phase, 403, false, providerCode, requestId);
   }
-  if (/note\.recall\.read|(?:required|missing).?scope|权限不足|permission.?denied/.test(normalized)) {
+  if (/note\.(?:recall|content)\.read|(?:required|missing).?scope|权限不足|permission.?denied/.test(normalized)) {
     return new GetNoteProviderError("GETNOTE_SCOPE_REQUIRED", "得到大脑暂未向 ONE 开通知识召回权限，请联系 ONE 管理员。", phase, 503, false, providerCode, requestId);
   }
   if (/invalid.?client|unknown.?client|client.?id/.test(normalized)) {
@@ -125,14 +127,14 @@ function providerFailure(payload: GetNoteEnvelope<unknown>, responseStatus: numb
   );
 }
 
-async function request<T>(path: string, credentials: KnowledgeCredentials | undefined, init: RequestInit, phase: GetNoteProviderPhase) {
+async function requestEnvelope<T>(path: string, credentials: KnowledgeCredentials | undefined, init: RequestInit, phase: GetNoteProviderPhase) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(`${apiBase}${path}`, {
       ...init,
       redirect: "error",
-      signal: controller.signal,
+      signal: init.signal ? AbortSignal.any([controller.signal, init.signal]) : controller.signal,
       headers: {
         "Content-Type": "application/json",
         ...(credentials ? { Authorization: getNoteAuthorizationHeader(credentials.apiKey), "X-Client-ID": credentials.clientId } : {}),
@@ -144,12 +146,41 @@ async function request<T>(path: string, credentials: KnowledgeCredentials | unde
       throw providerFailure(payload, response.status, phase);
     }
     if (!payload.data) throw new GetNoteProviderError("GETNOTE_RESPONSE_INVALID", "得到大脑返回异常，请稍后重试。", phase, 502, true, undefined, safeProviderRequestId(payload.request_id));
-    return payload.data;
+    return { data: payload.data, meta: payload.meta };
   } catch (error) {
     if (error instanceof GetNoteProviderError) throw error;
-    if (error instanceof Error && error.name === "AbortError") throw new GetNoteProviderError("GETNOTE_UNAVAILABLE", "得到大脑响应超时，ONE 会自动重试。", phase, 504, true);
+    if (error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name)) throw new GetNoteProviderError("GETNOTE_UNAVAILABLE", "得到大脑响应超时，ONE 会自动重试。", phase, 504, true);
     throw new GetNoteProviderError("GETNOTE_UNAVAILABLE", "得到大脑暂时无法连接，ONE 会自动重试。", phase, 503, true);
   } finally { clearTimeout(timeout); }
+}
+
+async function request<T>(path: string, credentials: KnowledgeCredentials | undefined, init: RequestInit, phase: GetNoteProviderPhase) {
+  return (await requestEnvelope<T>(path, credentials, init, phase)).data;
+}
+
+type Note = {
+  note_id: string; title?: string; note_type?: string; classification?: { note_type?: string };
+  timestamps?: { created_at?: string }; created_at?: string; generation_status?: string;
+  content?: string; audio?: { original?: string; transcript?: string };
+};
+type DayPage = {
+  notes: Note[]; partial?: boolean;
+  applied_filters?: {created_from?: string; created_to?: string};
+  pagination?: { mode?: string; page_size?: number; returned_count?: number; has_more?: boolean; next_cursor?: string | null };
+};
+const recordingTypes = new Set(["audio", "class_audio", "internal_record", "local_audio", "meeting", "recorder_audio", "recorder_flash_audio"]);
+const recording = (note: Note) => recordingTypes.has(note.classification?.note_type || note.note_type || "");
+const created = (note: Note) => note.timestamps?.created_at || note.created_at;
+const trimmed = (text: unknown) => typeof text === "string" ? text.trim() : "";
+function timestamp(value?: string, allowWallTime = false) {
+  if (typeof value !== "string" || !validCalendarDay(value.slice(0, 10))) return NaN;
+  // Old created_at is a China wall clock. Never let the deployment host interpret it.
+  if (allowWallTime && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$/.test(value)) value = value.replace(" ", "T") + "+08:00";
+  if (!/(?:Z|[+-]\d{2}:\d{2})$/i.test(value)) return NaN;
+  return Date.parse(value);
+}
+function invalidDayResponse(): never {
+  throw new GetNoteProviderError("GETNOTE_RESPONSE_INVALID", "得到大脑笔记日期或分页无法核对。", "recall", 502, false);
 }
 
 export type GetNoteDeviceCode = { code: string; verificationUri: string; userCode: string; expiresIn: number; interval: number };
@@ -159,6 +190,81 @@ export type GetNoteTokenResult =
   | { status: "connected"; clientId: string; apiKey: string; expiresAt?: number };
 
 export class GetNoteProvider implements KnowledgeProvider {
+  /** Discovery omits bodies. Read only verified matches, rechecking the grant before every request. */
+  async readDay(credentials: KnowledgeCredentials, options: {
+    day: string; recordingsOnly: boolean; topK: number; checkAccess(): Promise<void>;
+  }) {
+    if (!validCalendarDay(options.day) || !Number.isInteger(options.topK) || options.topK < 1 || options.topK > 10) invalidDayResponse();
+    const from = options.day + "T00:00:00+08:00";
+    const tomorrow = new Date(Date.parse(options.day) + 86_400_000).toISOString().slice(0, 10);
+    const to = tomorrow + "T00:00:00+08:00";
+    const start = Date.parse(from), end = Date.parse(to);
+    const matchesDay = (note: Note) => {
+      const time = timestamp(created(note), !note.timestamps?.created_at);
+      return time >= start && time < end;
+    };
+    const params = new URLSearchParams({created_from: from, created_to: to, page_size: "100", include: "classification,read_status"});
+    const cursors = new Set<string>(), candidates = new Map<string, Note>(), warnings = new Set<string>();
+    const ready = (note: Note) => {
+      if (note.generation_status === undefined || note.generation_status === "completed") return true;
+      if (note.generation_status === "failed") warnings.add("部分笔记生成失败，请在得到大脑检查原笔记");
+      else if (["generating","initializing","attachment_processing"].includes(note.generation_status))
+        warnings.add("还有笔记正在生成，请等待转写完成");
+      else warnings.add("部分笔记的转写状态无法确认，本次没有使用");
+      return false;
+    };
+    const signal = AbortSignal.timeout(30_000);
+    for (let page = 0; ; page++) {
+      await options.checkAccess();
+      const { data, meta } = await requestEnvelope<DayPage>("/resource/note/list?" + params, credentials, {method: "GET", signal}, "recall");
+      const capabilities = meta?.capabilities;
+      if (!Array.isArray(capabilities) || !capabilities.includes("note.filters.v1") || !capabilities.includes("pagination.v1")
+        || timestamp(data.applied_filters?.created_from) !== start || timestamp(data.applied_filters?.created_to) !== end
+        || !Array.isArray(data.notes) || typeof data.pagination?.has_more !== "boolean") invalidDayResponse();
+      const paging = data.pagination;
+      if ((paging.mode !== undefined && paging.mode !== "cursor")
+        || (paging.page_size !== undefined && paging.page_size !== 100)
+        || (paging.returned_count !== undefined && paging.returned_count !== data.notes.length)
+        || data.notes.length > 100) invalidDayResponse();
+      if (data.partial) warnings.add("笔记列表只返回了部分资料");
+      for (const note of data.notes) {
+        if (!note || !matchesDay(note)) { warnings.add("已排除无法核对日期的笔记"); continue; }
+        if (options.recordingsOnly && !recording(note)) continue;
+        if (typeof note.note_id !== "string" || !/^\d{1,20}$/.test(note.note_id)) invalidDayResponse();
+        if (!ready(note)) continue;
+        if (!candidates.has(note.note_id)) candidates.set(note.note_id, note);
+        if (candidates.size > options.topK) break;
+      }
+      if (candidates.size > options.topK) { warnings.add("素材较多，本次只读取最近 " + options.topK + " 条"); break; }
+      if (!data.pagination.has_more) break;
+      if (page >= 4) { warnings.add("笔记列表尚未查完"); break; }
+      const cursor = data.pagination.next_cursor;
+      if (typeof cursor !== "string" || !cursor || cursor.length > 4096 || cursors.has(cursor)) invalidDayResponse();
+      cursors.add(cursor);
+      params.set("cursor", cursor);
+    }
+    const chunks: KnowledgeChunk[] = [];
+    for (const [id, listed] of [...candidates].slice(0, options.topK)) {
+      await options.checkAccess();
+      const detail = await request<{note: Note; partial?: boolean}>("/resource/note/detail?id=" + id, credentials, {method: "GET", signal}, "recall");
+      const note = detail.note;
+      if (!note || note.note_id !== id || (created(note) && !matchesDay(note))) invalidDayResponse();
+      if (options.recordingsOnly && (note.classification?.note_type || note.note_type) && !recording(note)) invalidDayResponse();
+      if (!ready(note)) continue;
+      const transcript = trimmed(note.audio?.original) || trimmed(note.audio?.transcript);
+      if (options.recordingsOnly && !transcript) { warnings.add("部分录音尚无转写原文，请检查转写进度或粘贴原文"); continue; }
+      const content = transcript || trimmed(note.content);
+      if (!content) { warnings.add("部分笔记没有可读正文，请检查转写进度"); continue; }
+      if (!transcript && recording(listed)) warnings.add("部分录音只有笔记正文，没有转写原文");
+      if (detail.partial) warnings.add("部分笔记详情不完整");
+      if (content.length > 24_000) warnings.add("长笔记仅取了前 24000 字");
+      chunks.push({provider: "getnote", id, createdAt: created(listed),
+        title: (trimmed(note.title) || trimmed(listed.title) || (recording(listed) ? "录音笔记" : "笔记")).slice(0, 300),
+        content: content.slice(0, 24_000)});
+    }
+    return {chunks, warning: warnings.size ? "得到大脑已读取 " + chunks.length + " 条。" + [...warnings].join("。") + "。" : undefined};
+  }
+
   async verify(credentials: KnowledgeCredentials): Promise<void> {
     await request<{ results?: unknown[] }>("/resource/recall", credentials, {
       method: "POST",

@@ -67,7 +67,8 @@ export function useQianhuiGeneration(api: WorkspaceApi, onWork: (work: QianhuiWo
   async function run(input: GenerateInput, retry = false) {
     if (locked.current || pending && !retry) return;
     const reuse = pending && retry && receipt?.status === 'missing';
-    const original = reuse ? pending : { requestKey: crypto.randomUUID(), input };
+    const original = reuse ? pending : { requestKey: crypto.randomUUID(),
+      input: retry && pending && receipt?.status==='failed' ? {...input,retryOf:pending.requestKey} : input };
     locked.current = true;
     setBusy(true);
     setError('');

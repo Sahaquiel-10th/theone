@@ -51,7 +51,7 @@ export function notionVerificationPresentation(receipt:NotionReceiptView,reviewW
  }
  return {active:false,canVerify:Boolean(receipt.url),message:'Notion 保存结果还没确认。先查看原页面，必要时可以只读核对；不会重写。'};
 }
-export type TaskRecovery = { kind: 'retry' | 'resume' | 'review_image' | 'review_notion' | 'review_local' | 'reconciling' | 'connection' | 'input' | 'support' | 'none'; message: string;writeAcknowledged?:boolean; requestId?:string; sourceJobId?: string; welcomeStep?:'manual'|'image'|'page'; };
+export type TaskRecovery = { kind: 'retry' | 'resume' | 'review_image' | 'review_notion' | 'review_local' | 'reconciling' | 'connection' | 'input' | 'support' | 'none'; message: string;writeAcknowledged?:boolean; requestId?:string; spreadsheet?:boolean; sourceJobId?: string; welcomeStep?:'manual'|'image'|'page'; };
 
 /** An earlier unresolved write must not disappear behind a verified receipt.
  * Callers pass chronological, owner-scoped jobs; no authorization is granted here. */

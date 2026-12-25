@@ -69,6 +69,7 @@ import { GetNoteProviderError, getNoteProvider } from "./knowledge/getnoteProvid
 import { KnowledgeService } from "./knowledge/knowledgeService.js";
 import { selectConversationAttachments, publicAttachmentSummary, detachConversationAttachments } from "./conversationAttachments.js";
 import {prepareLocalProposal,prepareProposalContinuation,proposalDispatch} from './localProposalHandoff.js';
+import {prepareSpreadsheetHandoff} from "./spreadsheetHandoff.js";
 import {newProposal,proposalRequirements} from './localProposal.js';
 import {installLocalProposalRoutes} from './localProposalRoutes.js';
 import {installPersonalMethodRoutes} from './personalMethodRoutes.js';
@@ -286,7 +287,7 @@ installStudentLearningRoutes(app,keyAuth,store,{verifyKey:confirmKeyBeforeModel}
 installTeachingFileRoutes(app, keyAuth, store, uploadDir, attachmentService);
 installTeachingKnowledgeRoutes(app, keyAuth, store, { notion: notionMcpService, knowledgeService, verifyKey: confirmKeyBeforeModel });
 installTeachingAiRoutes(app, keyAuth, store, { verifyKey: confirmKeyBeforeModel, knowledge: { notion: notionMcpService, knowledgeService } });
-installQianhuiRoutes(app,keyAuth,store,new QianhuiSourceService(store,imaService,()=>connectorRegistry.enabled('ima')),confirmKeyBeforeModel,()=>connectorRegistry.enabled('ima'));
+installQianhuiRoutes(app,keyAuth,store,new QianhuiSourceService(store,imaService,()=>connectorRegistry.enabled('ima')),confirmKeyBeforeModel,()=>connectorRegistry.enabled('ima'),knowledgeService);
 const industryStore = installIndustryRoutes(app, keyAuth, store, attachmentService, { verifyKey: confirmKeyBeforeModel, storageAvailable: Boolean(uploadDir) });
 const industryModelRunner = createIndustryModelRunner(industryStore, { imageStorageAvailable: Boolean(uploadDir) });
 installCommerceRoutes(app, keyAuth, industryStore, { runModel: industryModelRunner, readImages: readCommerceImages,
@@ -1123,8 +1124,6 @@ async function startLocalExecutionAttempt(req: express.Request, res: express.Res
   assertPreparedLocalExecutionActive(db,admissionScope);
   const batchBudget=workBatchBudget(db,{workspaceId:req.workspaceId!,userId:req.user!.id},preparedOperation);
   if(dependencyState(db,{workspaceId:req.workspaceId!,userId:req.user!.id},prepared?.dependsOnOperationIds)!=='ready')throw new Error('这一步还在等前面的结果。请先把前面卡住的任务接着做好，再开始本机操作。');
-  const model = db.models.find((item) => item.id === conversation.modelId && item.enabled && item.kind === "chat");
-  if (!model) throw new Error("当前对话模型不能整理执行指令");
   const requestOperationId = operationId ?? uid("execution");
   const preparationScope={workspaceId:req.workspaceId!,userId:req.user!.id,operationId:requestOperationId};executionPreparationStops.assertActive(preparationScope);
   const claim = await beginChatOperation(store, { workspaceId: req.workspaceId!, userId: req.user!.id,
@@ -1145,46 +1144,56 @@ async function startLocalExecutionAttempt(req: express.Request, res: express.Res
   }
   try {
   const scope = { workspaceId: req.workspaceId!, userId: req.user!.id, deviceId: req.oneKeyDeviceId, installationId: req.oneKeyInstallationId };
-  const executionProvider = await connectorService.selectExecution(scope);
+  const selected = await connectorService.selectExecution(scope);
   executionPreparationStops.assertActive(preparationScope);
-  const prefix = messagesThrough(db.messages.filter(item => item.userId === req.user!.id), conversation.id, req.workspaceId!, sourceMessageId);
-  const compilerRules = "你是 ONE 的执行交接编译器。只整理用户已经表达或确认的意图，不替用户扩大授权范围。";
-  const compilerTask = resolveAiTask(db.settings, db.models, "execution_compile", model);
-  const proposal=await prepareLocalProposal({db,scope:admissionScope,provider:executionProvider,prepared,knowledge:knowledgeService,
-    gatewayEnabled:codexGateway.enabled(),read:()=>store.read(),verify:async()=>{await confirmKeyBeforeModel(req);executionPreparationStops.assertActive(preparationScope);}});
-  const relevant=proposal?prefix.filter(m=>m.id===sourceMessageId):prefix;
-  const compilerMessages = buildExecutionCompilerMessages(relevant, sourceMessageId, compilerTask.replacesPrompt ? "按系统任务指令整理以下对话。" : undefined,
-    executionHandoffs(db, relevant, req.workspaceId!, req.user!.id));
-  const preference=methodPreferenceInstruction(db,admissionScope,proposal?.request||prepared?.instruction||prefix.find(m=>m.id===sourceMessageId)?.content||'');
-  if(proposal?.compilerOriginal)compilerMessages.push({role:'user',content:'同一件未启动提案的原始要求如下，本轮补充和收紧的范围优先。\n'+proposal.compilerOriginal,createdAt:now()});
-  if(proposal)compilerMessages.push({role:'system',content:proposal.rules,createdAt:now()});
-  if(preference)compilerMessages.push({role:'system',content:preference,createdAt:now()});
-  const material=await localExecutionMaterials(db,admissionScope);
-  if(material)compilerMessages.push(material);
-  if(prepared)compilerMessages.unshift({role:'system',content:`本次仅执行这件任务已经保存的交接：${prepared.instruction}。原话中的其他任务只作背景，不得重复执行。前置任务成果：${JSON.stringify((prepared.dependsOnOperationIds??[]).map(id=>{const o=resolveWorkDependency(db,{workspaceId:req.workspaceId!,userId:req.user!.id},id);const c=db.conversations.find(c=>c.id===o?.conversationId&&c.workspaceId===req.workspaceId&&c.userId===req.user!.id);return {taskId:c?.id,title:c?.title,content:c?.messages.find(m=>m.id===o?.workRun?.resultMessageId)?.content.slice(0,6000)};}))}`,createdAt:now()});
-  await confirmKeyBeforeModel(req);
-  // Bind the compiler to this exact execution, even when several tasks
-  // share one request. A failed preparation never creates a public task.
-  if(proposal)proposal.assertCurrent(await store.read());
+  const sheet = await prepareSpreadsheetHandoff(db, admissionScope, uploadDir, selected, connectorRegistry);
+  const executionProvider = sheet?.provider ?? selected;
   const executionId=uid("ext");
-  const compiled = await runBilledModel(store, {
-    localExecution: {taskId:executionId,round:0},
-    workspaceId: req.workspaceId!, userId: req.user!.id, conversationId: conversation.id,
-    model: compilerTask.model, input: { safetyRules: compilerRules, messages: compilerMessages, taskVersion: compilerTask.version },
-    activity: "execution_compile", requestId: res.locals.requestId, batchBudget
-  }, (snapshot) => callModel(snapshot, compilerMessages, compilerRules, res.locals.requestId));
+  let instruction: string, proposal: Awaited<ReturnType<typeof prepareLocalProposal>>, plan: ExecutionTask["proposal"];
+  if (sheet) {
+    await confirmKeyBeforeModel(req);
+    instruction = sheet.instruction;
+  } else {
+    const model = db.models.find((item) => item.id === conversation.modelId && item.enabled && item.kind === "chat");
+    if (!model) throw new Error("当前对话模型不能整理执行指令");
+    const prefix = messagesThrough(db.messages.filter(item => item.userId === req.user!.id), conversation.id, req.workspaceId!, sourceMessageId);
+    const compilerRules = "你是 ONE 的执行交接编译器。只整理用户已经表达或确认的意图，不替用户扩大授权范围。";
+    const compilerTask = resolveAiTask(db.settings, db.models, "execution_compile", model);
+    proposal=await prepareLocalProposal({db,scope:admissionScope,provider:executionProvider,prepared,knowledge:knowledgeService,
+      gatewayEnabled:codexGateway.enabled(),read:()=>store.read(),verify:async()=>{await confirmKeyBeforeModel(req);executionPreparationStops.assertActive(preparationScope);}});
+    const relevant=proposal?prefix.filter(m=>m.id===sourceMessageId):prefix;
+    const compilerMessages = buildExecutionCompilerMessages(relevant, sourceMessageId, compilerTask.replacesPrompt ? "按系统任务指令整理以下对话。" : undefined,
+      executionHandoffs(db, relevant, req.workspaceId!, req.user!.id));
+    const preference=methodPreferenceInstruction(db,admissionScope,proposal?.request||prepared?.instruction||prefix.find(m=>m.id===sourceMessageId)?.content||'');
+    if(proposal?.compilerOriginal)compilerMessages.push({role:'user',content:'同一件未启动提案的原始要求如下，本轮补充和收紧的范围优先。\n'+proposal.compilerOriginal,createdAt:now()});
+    if(proposal)compilerMessages.push({role:'system',content:proposal.rules,createdAt:now()});
+    if(preference)compilerMessages.push({role:'system',content:preference,createdAt:now()});
+    const material=await localExecutionMaterials(db,admissionScope);
+    if(material)compilerMessages.push(material);
+    if(prepared)compilerMessages.unshift({role:'system',content:`本次仅执行这件任务已经保存的交接：${prepared.instruction}。原话中的其他任务只作背景，不得重复执行。前置任务成果：${JSON.stringify((prepared.dependsOnOperationIds??[]).map(id=>{const o=resolveWorkDependency(db,{workspaceId:req.workspaceId!,userId:req.user!.id},id);const c=db.conversations.find(c=>c.id===o?.conversationId&&c.workspaceId===req.workspaceId&&c.userId===req.user!.id);return {taskId:c?.id,title:c?.title,content:c?.messages.find(m=>m.id===o?.workRun?.resultMessageId)?.content.slice(0,6000)};}))}`,createdAt:now()});
+    await confirmKeyBeforeModel(req);
+    // Bind the compiler to this exact execution, even when several tasks
+    // share one request. A failed preparation never creates a public task.
+    if(proposal)proposal.assertCurrent(await store.read());
+    const compiled = await runBilledModel(store, {
+      localExecution: {taskId:executionId,round:0},
+      workspaceId: req.workspaceId!, userId: req.user!.id, conversationId: conversation.id,
+      model: compilerTask.model, input: { safetyRules: compilerRules, messages: compilerMessages, taskVersion: compilerTask.version },
+      activity: "execution_compile", requestId: res.locals.requestId, batchBudget
+    }, (snapshot) => callModel(snapshot, compilerMessages, compilerRules, res.locals.requestId));
+    if (compiled.finishReason === "length" || compiled.finishReason === "filtered") throw new Error("执行指令未完整生成，未发送到本机。请缩小任务范围后再试；本次模型用量已记录。");
+    if (!compiled.content.trim()) throw new Error("未生成有效执行指令，未发送到本机；原始要求已保留。");
+    const compiledInstruction = proposal?compiled.content.trim():inputPolicy === "direct_input" ? buildDirectExecutionInstruction({
+      workspaceId: req.workspaceId!, userId: req.user!.id, conversationId: conversation.id, sourceMessageId,
+      records: prefix, compiledInstruction: compiled.content,
+      preparedHandoff: prepared && preparedOperation ? { workspaceId: preparedOperation.workspaceId, userId: preparedOperation.userId,
+        conversationId: conversation.id, messageId: prepared.inputMessageId, instruction: prepared.instruction } : undefined
+    }) : compiled.content.trim();
+    plan=proposal?newProposal():undefined;
+    if(plan&&proposal?.source)plan.source=proposal.source;
+    instruction=proposal&&plan?[proposal.request,compiledInstruction,proposal.rules,preference,proposalRequirements(plan)].filter(Boolean).join('\n\n'):compiledInstruction;
+  }
   const timestamp = now();
-  if (compiled.finishReason === "length" || compiled.finishReason === "filtered") throw new Error("执行指令未完整生成，未发送到本机。请缩小任务范围后再试；本次模型用量已记录。");
-  if (!compiled.content.trim()) throw new Error("未生成有效执行指令，未发送到本机；原始要求已保留。");
-  const compiledInstruction = proposal?compiled.content.trim():inputPolicy === "direct_input" ? buildDirectExecutionInstruction({
-    workspaceId: req.workspaceId!, userId: req.user!.id, conversationId: conversation.id, sourceMessageId,
-    records: prefix, compiledInstruction: compiled.content,
-    preparedHandoff: prepared && preparedOperation ? { workspaceId: preparedOperation.workspaceId, userId: preparedOperation.userId,
-      conversationId: conversation.id, messageId: prepared.inputMessageId, instruction: prepared.instruction } : undefined
-  }) : compiled.content.trim();
-  const plan=proposal?newProposal():undefined;
-  if(plan&&proposal?.source)plan.source=proposal.source;
-  const instruction=proposal&&plan?[proposal.request,compiledInstruction,proposal.rules,preference,proposalRequirements(plan)].filter(Boolean).join('\n\n'):compiledInstruction;
   const useLocalAgent = executionProvider === "local_agent";
   const task: ExecutionTask = {
     id: executionId, workspaceId: req.workspaceId!, userId: req.user!.id, conversationId: conversation.id,
@@ -1204,9 +1213,12 @@ async function startLocalExecutionAttempt(req: express.Request, res: express.Res
     if(prepared)assertPreparedLocalExecutionActive(mutable,{workspaceId:scope.workspaceId,userId:scope.userId,conversationId,sourceMessageId});
     assertLocalAdmissionRevision(mutable,admissionScope,admissionRevision);
     proposal?.assertCurrent(mutable);
+    sheet?.assertCurrent(mutable);
     mutable.executionTasks.push(task);
     const c = mutable.conversations.find(c => c.id === conversationId && c.workspaceId === req.workspaceId && c.userId === req.user!.id)!;
-    const receipt = { id: uid("msg"), role: "assistant" as const, content: "本机执行已受理，正在连接执行器。结果确认后会在这里保留。", createdAt: timestamp };
+    const receipt = { id: uid("msg"), role: "assistant" as const, content: sheet
+      ? "已读取上传的表格，正在连接本机。请把同名原件放在已授权的工作文件夹里，核对一致后才会开始处理。"
+      : "本机执行已受理，正在连接执行器。结果确认后会在这里保留。", createdAt: timestamp };
     c.messages.push(receipt); c.updatedAt = timestamp;
     mutable.messages.push({ ...receipt, workspaceId: c.workspaceId, userId: c.userId, conversationId });
     completeChatOperation(mutable, { workspaceId: req.workspaceId!, userId: req.user!.id, operationId: requestOperationId }, { conversationId, assistantMessageId: receipt.id });

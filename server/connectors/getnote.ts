@@ -25,6 +25,15 @@ export const getnoteConnector: KnowledgeAdapter = {
     security: { trust: "untrusted_reference", transport: "fixed_https", access: "read_only", allowedHosts: ["openapi.biji.com"] }
   },
   status: (db, scope) => status(db, scope.workspaceId),
+  async readDay(db, workspaceId, options) {
+    const current = status(db, workspaceId);
+    if (current.state !== "configured" && current.state !== "error") throw new Error("知识来源授权已过期，请重新连接");
+    const connection = connectionFor(db, workspaceId)!;
+    return getNoteProvider.readDay({
+      clientId: connection.clientId,
+      apiKey: decryptCredential(connection.encryptedApiKey!, knowledgeCredentialContext(workspaceId, "getnote", "api_key"))
+    }, options);
+  },
   async check(db, scope) {
     const current = status(db, scope.workspaceId);
     // A transient provider/network failure is not a revocation. In particular,

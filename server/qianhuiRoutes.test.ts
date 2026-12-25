@@ -12,7 +12,8 @@ import { installQianhuiRoutes } from './qianhuiRoutes.js';
 test('工作台 HTTP 隔离目录直链和提交。停用连接和掉线时不会调用上游',async t=>{
   const db={users:[{id:'admin',username:'管理员甲',role:'admin',enabled:true},{id:'customer',username:'千汇',role:'user',enabled:true},{id:'outsider',username:'同行',role:'user',enabled:true}],
     workspaces:[{id:'space',status:'active'}],workspaceMembers:['admin','customer','outsider'].map(userId=>({userId,workspaceId:'space',role:'owner'})),
-    oneKeyDevices:[{id:'key',userId:'customer',workspaceId:'space',status:'active'}]} as Database;
+    oneKeyDevices:[{id:'key',userId:'customer',workspaceId:'space',status:'active'}],
+    knowledgeConnections:[{id:'personal',workspaceId:'space',credentialOwnerUserId:'customer',provider:'getnote',clientId:'app',encryptedApiKey:'mock',status:'connected'}]} as Database;
   const store:Store={read:async()=>db,mutate:async fn=>fn(db)};
   const app=express();
   app.use(express.json());
@@ -29,7 +30,13 @@ test('工作台 HTTP 隔离目录直链和提交。停用连接和掉线时不�
     if (!user) {res.sendStatus(401);return;}
     req.user=personal?{...user,role:'user'}:user;req.workspaceId='space';req.oneKeyDeviceId='key';next();
   };
-  installQianhuiRoutes(app,[auth],store,source,async()=>{if(!online)throw new OneKeyPresenceError('请重新连接 ONE Key');},()=>enabled);
+  const noteReads:unknown[]=[];
+  installQianhuiRoutes(app,[auth],store,source,async()=>{if(!online)throw new OneKeyPresenceError('请重新连接 ONE Key');},()=>enabled,{
+    async recallNotes(scope,_query,options){
+      noteReads.push([scope,options?.day,options?.recordingsOnly]);
+      return {status:'no_match',chunks:[],failures:[]};
+    }
+  });
   const listener=app.listen(0,'127.0.0.1');await once(listener,'listening');
   t.after(async()=>{listener.closeAllConnections();await new Promise<void>(resolve=>listener.close(()=>resolve()));});
   const call=(user:string,method:string,path:string,body?:unknown)=>fetch('http://127.0.0.1:'+(listener.address() as AddressInfo).port+'/api/qianhui'+path,{
@@ -53,5 +60,15 @@ test('工作台 HTTP 隔离目录直链和提交。停用连接和掉线时不�
   const beforeDisabled=reads; enabled=false;
   assert.equal((await (await call('customer','GET','/source')).json()).ready,false);
   assert.equal((await call('customer','POST','/source/test',{query:'素材'})).status,409);
+  const request={requestKey:'personal-0001',kind:'moments',topic:'把 2026-11-01 录的东西写个朋友圈',workspaceId:'other',userId:'admin'};
+  online=false;
+  assert.equal((await call('customer','POST','/generate',request)).status,428);
+  assert.equal(noteReads.length,0);
+  online=true;
+  const result=await call('customer','POST','/generate',{...request,requestKey:'personal-0002'});
+  assert.equal(result.status,422);
+  assert.equal((await result.json()).code,'QIANHUI_NOTES_EMPTY');
+  assert.deepEqual(noteReads,[[{workspaceId:'space',userId:'customer'},'2026-11-01',true]]);
+  assert.equal((await call('customer','POST','/generate',{...request,useNotes:false,requestKey:'brand-0003'})).status,409);
   assert.equal(reads,beforeDisabled);
 });

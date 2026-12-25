@@ -1,12 +1,34 @@
+import { createHash } from "node:crypto";
 import type { Store } from "../db.js";
 import type { Database, KnowledgeConnection } from "../types.js";
 import { ConnectorRegistry } from "../connectors/registry.js";
 import { getnoteConnector } from "../connectors/getnote.js";
 import type { KnowledgeChunk } from "./provider.js";
-import { canReadKnowledge, companyWorkspace } from "../enterprisePolicy.js";
-import { datedKnowledgeChunks, dateSearchQuery, validKnowledgeDateRange, type KnowledgeDateRange, type KnowledgeDateSearch } from './temporal.js';
+import { activeMember, canReadKnowledge, companyWorkspace, type EnterpriseScope } from "../enterprisePolicy.js";
+import { datedKnowledgeChunks, dateSearchQuery, validCalendarDay, validKnowledgeDateRange, type KnowledgeDateRange, type KnowledgeDateSearch } from './temporal.js';
 
 const maxConnectorChunkChars = 24_000;
+
+/** A personal note request cannot inherit a shared library owner's connection. */
+function personalNotes(db: Database, scope: EnterpriseScope) {
+  const matches = db.knowledgeConnections.filter(c => c.workspaceId === scope.workspaceId && c.provider === "getnote");
+  const [connection] = matches;
+  if (matches.length !== 1 || !["connected", "error"].includes(connection.status)
+    || !connection.clientId || !connection.encryptedApiKey
+    || (connection.credentialExpiresAt && !(Date.parse(connection.credentialExpiresAt) > Date.now()))
+    || (connection.credentialOwnerUserId && connection.credentialOwnerUserId !== scope.userId)
+    || activeMember(db, scope)?.role !== "owner" || !canReadKnowledge(db, scope, connection.id)) return;
+  return connection;
+}
+
+export function noteBinding(db: Database, scope: EnterpriseScope): string | undefined {
+  const c = personalNotes(db, scope);
+  if (!c) return;
+  return createHash("sha256").update(JSON.stringify([
+    scope.workspaceId, scope.userId, c.id, c.clientId, c.encryptedApiKey, c.providerSpaceId, c.providerUserId,
+    c.credentialOwnerUserId, c.credentialExpiresAt
+  ])).digest("hex");
+}
 
 export type KnowledgeFailure = {
   authorizationValid?: true;
@@ -75,6 +97,49 @@ export class KnowledgeConnectorError extends Error {
 
 export class KnowledgeService {
   constructor(private store: Store, private registry = new ConnectorRegistry([getnoteConnector])) {}
+
+  async recallNotes(scope: EnterpriseScope, query: string, options: {
+    day?: string; recordingsOnly?: boolean; topK?: number; expectedBinding?: string;
+  } = {}): Promise<KnowledgeRecallResult> {
+    const { day, recordingsOnly = false, expectedBinding } = options;
+    if (day !== undefined && !validCalendarDay(day)) throw new Error("请提供有效的笔记日期");
+    if (recordingsOnly && !day) throw new Error("请提供录音日期");
+    const db = await this.store.read();
+    const connection = personalNotes(db, scope);
+    const binding = noteBinding(db, scope);
+    if (expectedBinding && binding !== expectedBinding) throw new Error("知识授权已变更");
+    if (!connection || !binding) return { status: "not_connected", chunks: [], failures: [] };
+    const adapter = this.registry.get(connection.provider);
+    if (adapter?.kind !== "knowledge" || !this.registry.enabled(connection.provider)) {
+      throw new Error("授权知识来源暂不可用");
+    }
+    const assertCurrent = (fresh: Database) => {
+      if (noteBinding(fresh, scope) !== binding) throw new Error("知识授权已撤销");
+    };
+    if (!day) {
+      const result = await this.recallWithDiagnostics(scope.workspaceId, query, options.topK ?? 5,
+        [connection.id], scope.userId, {assertCurrent});
+      assertCurrent(await this.store.read());
+      return result;
+    }
+    if (!adapter.readDay) throw new Error("知识来源暂不支持按日期检索");
+    const checkAccess = async () => assertCurrent(await this.store.read());
+    const topK = Number.isFinite(options.topK) ? Math.max(1, Math.min(10, Math.floor(options.topK!))) : 10;
+    let read;
+    try {
+      read = await adapter.readDay(db, scope.workspaceId, {day, recordingsOnly, topK, checkAccess});
+    } catch (cause) {
+      await checkAccess();
+      const failure = safeFailure(connection.provider, cause);
+      if (failure.code === "PERMISSION_REQUIRED") failure.message = "得到大脑未开放读取笔记正文的权限，请检查连接授权，或粘贴转写文字。";
+      if (failure.code === "UNAVAILABLE") failure.message = "未能核对得到大脑指定日期的笔记，请稍后重试，或直接粘贴素材。";
+      return { status: "failed", chunks: [], failures: [failure] };
+    }
+    await checkAccess();
+    const chunks = read.chunks.slice(0, topK).map(boundedChunk).filter((c): c is KnowledgeChunk => !!c);
+    return { status: read.warning ? "partial" : chunks.length ? "used" : "no_match", chunks,
+      failures: read.warning ? [{ provider: connection.provider, code: "UNAVAILABLE", message: read.warning, retryable: true }] : [] };
+  }
 
   async recall(workspaceId: string, query: string, topK = 5) {
     const result = await this.recallWithDiagnostics(workspaceId, query, topK);

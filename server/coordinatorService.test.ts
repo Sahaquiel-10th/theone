@@ -6096,3 +6096,107 @@ test('the server resolves an omitted chat preference from the owner and ignores 
   await f.service.dispatch(b,{...input('preference_account_002','你好'),modelId:'special'},key);
   assert.equal(f.calls.at(-1)?.modelId,'router');
 });
+
+const directoryQuestion='请帮我优化这个通讯录 并帮我找到所有和金融机构（银行等）有关的人员信息';
+async function sheetFixture(t:import('node:test').TestContext,empty=false){
+ const f=await localLifecycleFixture(),directory=mkdtempSync(path.join(tmpdir(),'one-directory-'));
+ t.after(()=>rmSync(directory,{recursive:true,force:true}));
+ const wb=XLSX.utils.book_new(),rows=empty?[]:[['模拟甲','服装公司','0012'],['模拟乙','合成银行','0007'],['模拟丙','合成证券','0123']];
+ XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['姓名','单位','电话'],...rows]),'客户');
+ const bytes:Buffer=XLSX.write(wb,{type:'buffer',bookType:'xlsx'}),storagePath=path.join(directory,'source');
+ writeFileSync(storagePath,bytes);
+ await f.store.mutate(d=>d.attachments.push({...a,id:'sheet',createdAt:'now',status:'ready',originalName:'通讯录.xlsx',kind:'spreadsheet',storagePath,size:bytes.length,extractedText:'模拟甲 服装公司',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
+ const service=new CoordinatorService(f.store,{recallWithDiagnostics:async()=>assert.fail('no knowledge')},{artifactDirectory:directory,contextMode:'adaptive',modelCall:async()=>assert.fail('no model')});
+ const request={...input('operation_directory_001',directoryQuestion),attachmentIds:['sheet']};
+ const settle=async(taskId:string)=>{
+   for(let i=0;i<500;i++){
+     const detail=await service.task(a,taskId);
+     if(['completed','failed'].includes(detail.jobs.at(-1)!.state))return detail;
+     await new Promise(resolve=>setTimeout(resolve,15));
+   }
+   throw new Error('directory did not finish');
+ };
+ return {...f,service,request,settle};
+}
+test('directory original dispatch produces one verified download without model, recall, or foreign access',async t=>{
+ const f=await sheetFixture(t);
+ await assert.rejects(()=>f.service.dispatch(b,f.request,key));
+ const reply=await f.service.dispatch(a,f.request,key);
+ assert.ok(reply.taskId,reply.message.content);
+ assert.match(reply.message.content,/逐行/);
+ const result=await f.settle(reply.taskId);
+ assert.equal(result.jobs[0].state,'completed',JSON.stringify(result.jobs[0]));
+ const message=result.conversation.messages.at(-1)!;
+ assert.match(message.content,/逐行检查 3 条/);assert.match(message.content,/命中 2 条/);
+ assert.ok(message.attachments?.[0]);
+ await f.service.dispatch(a,f.request,key);
+ await assert.rejects(()=>f.service.task(b,reply.taskId!));
+ const db=await f.store.read();
+ assert.equal(db.modelUsageRecords.length,0);assert.equal(db.attachments.length,2);
+ const artifact=db.attachments.find(file=>file.id===message.attachments![0].id)!;
+ assert.equal(artifact.conversationId,reply.taskId);
+ await f.service.state(a);
+ const main=(await f.store.read()).conversations.find(c=>c.id===reply.conversation.id)!;
+ assert.equal(main.messages.at(-1)?.attachments?.[0].id,artifact.id,JSON.stringify(main.messages));
+ assert.match(main.messages.at(-1)!.content,/命中 2 条/);
+ const wb=XLSX.read(readFileSync(artifact.storagePath),{type:'buffer'});
+ const hits=XLSX.utils.sheet_to_json(wb.Sheets['筛选结果']);
+ assert.equal(hits.length,2);assert.match(JSON.stringify(hits),/0007/);assert.doesNotMatch(JSON.stringify(hits),/模拟甲/);
+ assert.equal(XLSX.utils.sheet_to_json(wb.Sheets['整理全表']).length,3);
+});
+test('directory original explains an empty table without leaking a path, starting a model or claiming delivery',async t=>{
+ const f=await sheetFixture(t,true),reply=await f.service.dispatch(a,f.request,key);
+ assert.ok(reply.taskId,reply.message.content);
+ const result=await f.settle(reply.taskId);
+ assert.equal(result.recovery.kind,'input',JSON.stringify(result.recovery));assert.match(result.recovery.message,/表头|数据行/);
+ assert.doesNotMatch(result.recovery.message,/one-directory|超时/);
+ assert.equal((await f.store.read()).attachments.length,1);
+});
+test('directory original explicit Codex request takes the authorized local entry exactly once',async t=>{
+ const f=await sheetFixture(t);let starts=0;
+ const request={...f.request,text:'请用 Codex 帮我整理这个通讯录并筛选银行相关人员'};
+ const result=await f.service.dispatch(a,request,key,undefined,async()=>{starts++;return{id:'local-sheet',status:'queued'};},undefined,readyLocalProbe,lifecycleDevice);
+ assert.equal(starts,1,result.message.content);assert.match(result.message.content,/同名原件/);
+ assert.equal((await f.store.read()).modelUsageRecords.length,0);
+});
+test('directory original timeout is recoverable only with an intact binding and no unknown writes',async t=>{
+ const f=await sheetFixture(t,true);
+ const reply=await f.service.dispatch(a,f.request,key);
+ assert.ok(reply.taskId);
+ const id=reply.taskId;
+ await f.settle(id);
+ const {createWorkflowRun}=await import('./taskWorkflow.js');
+ const {taskStepKey}=await import('./taskSteps.js');
+ const jobId=await f.store.mutate(d=>{
+   const op=d.chatOperations!.find(o=>o.conversationId===id&&o.workRun)!,run=op.workRun!;
+   const step={id:'draft',title:'整理完整成果',kind:'model' as const,instruction:'整理通讯录',inputs:[]};
+   const workflow=createWorkflowRun({version:1,steps:[step]},{...a,operationId:op.id});
+   workflow.steps[0].state='failed';workflow.phase='failed';
+   const namespace='workflow:'+workflow.id,tool=namespace+':draft';
+   const failure={code:'model_timeout' as const,stage:'model' as const,outcome:'failed' as const};
+   run.workflow=workflow;run.directSpreadsheet=undefined;run.contract!.execution='model';
+   run.resultOutcome='failed';run.failureCode='model_timeout';op.failure=failure;
+   const message={id:'failed-receipt',role:'assistant' as const,content:'卡在整理完整成果，模型超时。',requestId:op.requestId,createdAt:op.updatedAt};
+   run.resultMessageId=message.id;op.assistantMessageId=message.id;op.status='completed';
+   d.messages.push({...message,...a,conversationId:id});
+   d.conversations.find(c=>c.id===id)!.messages.push(message);
+   run.steps=[{key:taskStepKey(namespace,tool,JSON.stringify({revision:workflow.revision,instruction:step.instruction,inputs:step.inputs})),namespace,tool,label:step.title,effect:'model',state:'failed',scopeId:op.id,updatedAt:op.updatedAt,output:{workflow:{version:1,runId:workflow.id,revision:workflow.revision,stepId:step.id},outcome:'failed',result:{failure}}}];
+   const wb=XLSX.utils.book_new();
+   XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['姓名','单位'],['示例甲','银行']]),'客户');
+   const bytes=XLSX.write(wb,{type:'buffer',bookType:'xlsx'});
+   const file=d.attachments[0];file.size=bytes.length;writeFileSync(file.storagePath,bytes);
+   return op.id;
+ });
+ const old=await f.service.task(a,id);
+ assert.equal(old.recovery.kind,'retry',JSON.stringify(old.recovery));assert.equal(old.recovery.spreadsheet,true);
+ await f.store.mutate(d=>{const steps=d.chatOperations!.find(o=>o.id===jobId)!.workRun!.steps!;steps.push({...steps[0],effect:'artifact',state:'started',key:'unresolved'});});
+ assert.equal((await f.service.task(a,id)).recovery.kind,'support');
+ await f.store.mutate(d=>{d.chatOperations!.find(o=>o.id===jobId)!.workRun!.steps!.pop();d.attachments[0].sharedConversationIds=[];});
+ assert.equal((await f.service.task(a,id)).recovery.kind,'support');
+ await assert.rejects(f.service.retryLatest(a,id,jobId,undefined,key));
+ await f.store.mutate(d=>{d.attachments[0].sharedConversationIds=[id];});
+ await f.service.retryLatest(a,id,jobId,undefined,key);await f.service.resume(a,key);
+ const recovered=await f.settle(id);assert.equal(recovered.jobs.length,2);
+ assert.equal(recovered.jobs.at(-1)!.state,'completed',JSON.stringify(recovered.jobs.at(-1)));
+ assert.equal((await f.store.read()).modelUsageRecords.length,0);
+});

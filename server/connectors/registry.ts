@@ -23,6 +23,9 @@ type BaseAdapter = {
 export type KnowledgeAdapter = BaseAdapter & {
   kind: "knowledge";
   recall(db: Database, workspaceId: string, query: string, topK: number): Promise<KnowledgeChunk[]>;
+  readDay?(db: Database, workspaceId: string, options: {
+    day: string; recordingsOnly: boolean; topK: number; checkAccess(): Promise<void>;
+  }): Promise<{chunks: KnowledgeChunk[]; warning?: string}>;
   recallWithDiagnostics?(db: Database, workspaceId: string, query: string, topK: number, options: KnowledgeSearchOptions): Promise<KnowledgeSearchResult>;
 };
 export type ExecutionAdapter = BaseAdapter & {

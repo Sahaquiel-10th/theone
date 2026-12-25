@@ -12,7 +12,7 @@ import {executionAnswerMissing,missingExecutionAnswerMessage} from './executionR
 import { localExecutionCapabilityGuidance } from './localDocumentPolicy.js';
 import { pendingTaskResults, unreviewedTaskResults, appendTaskResultReport, acknowledgeTaskResults, acknowledgeAllTaskResults, markTaskResultsReported, taskResultIdsReportedInMessage, taskResultConversationContext, captureTaskResults, capturedTaskResultsForReport, taskResultReportContent, taskReportReplyPending, taskResultIsLatestAttempt, taskInboxSnapshot, setTaskFollowUp, shelveTaskFollowUps, initializeTaskResultReporting, type TaskResultCapture } from './taskResultInbox.js';
 import { taskRecovery,type TaskRecovery } from '../src/taskRecovery.js';
-import {latestTaskResults, localAttemptAt, pendingConversationTaskResults} from './taskResultInbox.js';
+import {latestTaskResults, taskNoticeAttachments, localAttemptAt, pendingConversationTaskResults} from './taskResultInbox.js';
 import {ChatImageGatewayError} from './responsesImageGateway.js';
 import {discussionOnly,freshDocumentReadRequested,notionWriteRequested,notionWriteDeclined,notionDestinationRequested,notionSaveExistingRequested,notionMissingSaveFeedback,coordinatorTaskIntent,existingTaskRecordReadRequested,coordinatorPositiveRequest,independentTaskRequested,independentTaskTitle} from './executionIntent.js';
 import {dispatchPlanSchema,validateDispatchPlan,isImageInstruction,parseTaskOutcome,taskOutcomeGuidance,type PlannedTask} from './dispatchPlan.js';
@@ -35,6 +35,8 @@ import type {
   ExecutionTraceStep,
   ContextTraceSection,
 } from "./types.js";
+import { isSheetAction,isSheetFile,localSheetRequested,sheetLocalDeclined,spreadsheetPlan } from './spreadsheetPlan.js';
+import { processSpreadsheet,SpreadsheetProcessingError } from './spreadsheetProcessing.js';
 import type { WorkRun } from "./coordinatorTypes.js";
 import { CoordinatorError, resolveExecutor,resolveRoutingExecutorId } from "./executorProfiles.js";
 import { resolveAiTask,capabilityDiscoveryEnabled } from "./aiTaskConfig.js";
@@ -228,6 +230,37 @@ function publicNotionReceipt(receipt:WorkRun['notionReceipt'],pageLinkOffered=fa
   const {leaseId:_lease,leaseUntil:_until,...progress}=verification;
   return {...result,verification:progress};
 }
+function originalSpreadsheet(db:Database,s:WorkScope,run:WorkRun,cid:string){
+ const source=resolveTaskInputSource(db,s,run.inputSource,{taskId:cid,inputMessageId:run.inputMessageId});
+ const ids=source.reference.attachmentIds;
+ if(ids.length!==1)throw new CoordinatorError('需要一份原表。',409);
+ const file=selectConversationAttachments(db,{...s,conversationId:cid},ids).current[0];
+ if(!isSheetFile(file)||!(file.conversationId===cid||file.sharedConversationIds?.includes(cid)))throw new CoordinatorError('表格原件已不可用。',409);
+ return {file,content:source.content};
+}
+// Only a known failed, text-only attempt may be replaced by a file operation.
+// Unknown effects, prior deliveries, other goals and stale grants stay blocked.
+function recoverableSpreadsheet(db:Database,s:WorkScope,op:ChatOperation){
+ const run=op.workRun,cid=op.conversationId;
+ if(!run?.inputSource||!cid||!own(op,s)||run.state!=='failed'||run.resultOutcome!=='failed'||run.executionMode==='local'||
+    run.localExecution||run.directVisual||run.kind==='image'||run.notionTarget||run.notionReceipt||run.onboardingPractice||
+    !Array.isArray(run.skills)||run.skills.length||run.contract?.requiredTools?.length||run.contract?.requiredFeatureIds?.length||
+    run.contract?.knowledgeSourceIds?.length||run.dependsOnOperationIds?.length||!Array.isArray(run.steps)||
+    run.steps.some(cp=>cp.effect==='artifact'||cp.effect==='external_write'||cp.state==='started'||['unknown','submitted'].includes(cp.operation?.execution??'')))return;
+ if(!run.directSpreadsheet){
+   const diagnostic=workflowModelDiagnostic(run,{...s,operationId:op.id});
+   if(!diagnostic||diagnostic.failure.code!=='model_timeout'||diagnostic.failure.outcome!=='failed'||diagnostic.returnedTextChars||
+      run.workflow?.spec.steps.length!==1||run.workflow.phase!=='failed')return;
+ }else if(run.failureCode!=='sheet_output_failed')return;
+ // The failed workflow saves an assistant explanation as its result. A
+ // confirmed artifact or a partial response is not such an explanation.
+ if(run.resultMessageId){
+   const receipt=db.messages.find(m=>own(m,s)&&m.conversationId===cid&&m.id===run.resultMessageId);
+   if(!receipt||receipt.role!=='assistant'||receipt.requestId!==op.requestId||receipt.attachmentIds?.length||receipt.imageUrl)return;
+ }
+ if(db.attachments.some(file=>own(file,s)&&file.conversationId===cid&&file.officeArtifact)||db.conversations.some(c=>own(c,s)&&c.id===cid&&c.agentId))return;
+ try{return spreadsheetPlan(originalSpreadsheet(db,s,run,cid).content);}catch{return;}
+}
 /** One derived recovery projection shared by main-task cards and details.
  * This is an explanation, not fresh authorization to execute an action. */
 function taskRecoveryView(db:Database,s:WorkScope,task:Conversation,jobs:ChatOperation[],activeOperations?:ReadonlySet<string>):TaskRecovery{
@@ -256,6 +289,10 @@ function taskRecoveryView(db:Database,s:WorkScope,task:Conversation,jobs:ChatOpe
  if(fault&&['failed','needs_input','partial'].includes(run.resultOutcome??'')&&run.state==='failed')return {kind:fault.kind==='missing_input'?'input':'support',message:toolRecoveryMessage(fault),sourceJobId:latest.id,requestId:latest.requestId};
  if('workflow' in connectionRecoveryPlan(db,s,task,latest))return {kind:'connection',sourceJobId:latest.id,message:'这一步因连接或授权中断而停下。恢复后直接说“继续”，我会重新检查连接，并沿用已经完成的内容，不用再点开始。'};
  if(parseCoordinatorFailure(latest.failure)?.code==='source_context_unavailable')return {kind:'support',sourceJobId:latest.id,requestId:latest.requestId,message:coordinatorRecoveryCopy({code:'source_context_unavailable',stage:'planning',outcome:'failed'})};
+ if(run.directSpreadsheet&&run.state==='failed'&&run.failureCode==='sheet_input_required'&&run.userReport)
+   return {kind:'input',sourceJobId:latest.id,requestId:latest.requestId,message:run.userReport};
+ if(recoverableSpreadsheet(db,s,latest)&&generic().kind==='retry')
+   return {kind:'retry',spreadsheet:true,sourceJobId:latest.id,requestId:latest.requestId,message:run.directSpreadsheet?'结果表还没保存好，原附件已保留。可以用原表重新处理。':'原表已上传。上次在生成文字回复时超时，未交给本机，也没有生成结果表。可以直接逐行读取原表，核对后交付 Excel，无需重传。'};
  const modelDiagnostic=workflowModelDiagnostic(run,{...s,operationId:latest.id});
  if(modelDiagnostic){
   const canSupplement=modelDiagnostic.failure.code==='model_filtered'||modelDiagnostic.failure.code==='model_incomplete'&&modelDiagnostic.failure.outcome==='partial';
@@ -1005,9 +1042,13 @@ export class CoordinatorService {
     const proposalRequest=!answerOnly&&!taskRecordOnly&&input.outputDestination!=='notion'&&
       (Boolean(proposalReply)||newLocalProposal(content)&&(input.localExecution===true||input.outputDestination==='local'
        ||naturalLocalActionRequested(content,input.boundTaskId)||namedLocalProposal(content)));
-    const selectedLocalAction=proposalRequest||Boolean(localFollowup)||input.outputDestination==='local'&&localActionRequested(content,input.boundTaskId);
-    const requestedLocalAction=!answerOnly&&(input.localExecution===true||selectedLocalAction||naturalLocalActionRequested(content,input.boundTaskId));
-    const localToolAuthorized=Boolean(executeLocal)&&(config.values.tools.includes('execute_local_task')||input.localExecution===true&&config.values.tools.includes('delegate_task'));
+    const oneSheet=attachments.length===1&&isSheetFile(db.attachments.find(f=>own(f,s)&&f.id===attachments[0]));
+    const uploadedSheet=oneSheet&&!answerOnly&&!taskRecordOnly&&input.outputDestination!=='notion'&&isSheetAction(content);
+    const noLocalSheet=oneSheet&&sheetLocalDeclined(content);
+    const localSheet=uploadedSheet&&(input.localExecution===true||input.outputDestination==='local'||localSheetRequested(content));
+    const selectedLocalAction=!noLocalSheet&&(localSheet||proposalRequest||Boolean(localFollowup)||input.outputDestination==='local'&&localActionRequested(content,input.boundTaskId));
+    const requestedLocalAction=!answerOnly&&!noLocalSheet&&(input.localExecution===true||selectedLocalAction||!oneSheet&&naturalLocalActionRequested(content,input.boundTaskId));
+    const localToolAuthorized=(!oneSheet||requestedLocalAction)&&Boolean(executeLocal)&&(config.values.tools.includes('execute_local_task')||input.localExecution===true&&config.values.tools.includes('delegate_task'));
     let localReadiness:LocalDeviceReadiness|undefined;
     const checkLocal=async(fresh=false)=>{
       if(!requestedLocalAction&&!localActionRequested(content,input.boundTaskId))throw new CoordinatorLocalError('local_tool_invalid',409);
@@ -1233,7 +1274,7 @@ export class CoordinatorService {
       // Only a server-recognised one-file proposal gets this single-source
       // bridge. Never trust knowledge cards in model JSON for local delivery.
       let proposalSelection:ProposalSource|undefined;
-      const runDelegate = async (value: unknown, localForThisCall: boolean) => {
+      const runDelegate = async (value: unknown, localForThisCall: boolean, originalSheet=false) => {
         if (answerOnly) throw new CoordinatorError('本条消息只允许回答，不能分派或执行任务', 409);
         if(adaptive&&(dispatched||imageTask))throw new OrchestrationInputError('本轮已有任务接到，不能重新分派。需要多项交付时应在首次用 delegate_tasks 一起安排；已有任务继续处理。');
         if (localClarification) throw new CoordinatorError('正在等待你补充确认，本轮不会继续分派或操作电脑', 409);
@@ -1269,7 +1310,7 @@ export class CoordinatorService {
         // not a persisted profile ID; use the same reviewed logic handoff as
         // batch delegation, without broadening the local entry permission.
         const executorId=localForThisCall&&v.executorId==='local_special'?resolveRoutingExecutorId(fresh,'logic'):v.executorId;
-        if(adaptive&&!localForThisCall)checkGoalPlan(input.text,[v],features,id=>availableFeature(fresh,s,id).version.values.tools?.map(tool=>tool.id)??[]);
+        if(adaptive&&!localForThisCall&&!originalSheet)checkGoalPlan(input.text,[v],features,id=>availableFeature(fresh,s,id).version.values.tools?.map(tool=>tool.id)??[]);
         const selectedFeatures=v.featureIds?.length?v.featureIds:features;
         const humanNotionWrite=input.outputDestination!=='notion'&&notionWriteRequested(content)&&notionDestinationRequested(content,documentDestination);
         const writingHandoff=!localForThisCall&&v.outputKind==='text'&&!isImageInstruction(v.title)
@@ -1285,7 +1326,7 @@ export class CoordinatorService {
         const childOperation = `${input.operationId}_work${dispatchedTasks.length ? '_' + dispatchedTasks.length : ''}`;
         dispatched = await this.enqueue(s, { operationId: childOperation, text: content, instruction: v.instruction,
           title: v.title, taskId: v.taskId ?? undefined, executorId, modelId: input.modelId, selectedChatId: selectedChat?.id,
-          explicitSkillIds:features,features:selectedFeatures,requiredFeatureIds:v.featureIds??[], sources:selectedSources,knowledge:v.knowledgeSourceIds?.length?'all':v.knowledge,requiredTools:v.requiredTools,budget: workerBudget, webSearch: webPermission,
+          originalSheet,explicitSkillIds:features,features:selectedFeatures,requiredFeatureIds:v.featureIds??[], sources:originalSheet?[]:selectedSources,knowledge:v.knowledgeSourceIds?.length?'all':v.knowledge,requiredTools:v.requiredTools,budget: workerBudget, webSearch: originalSheet?false:webPermission,
           confirmedExternal: Boolean(v.featureIds?.length)||input.confirmedExternal === true, featureApprovals: input.featureApprovals,
           originConversationId: cid, originMessageId: mid, attachmentIds: attachments,
           proposalReplyId:proposalSelection?proposalReply?.jobId:undefined,
@@ -1592,6 +1633,25 @@ export class CoordinatorService {
       };
       const mainKnowledge=taskRecordOnly?{required:false,sourceIds:[],requested:[],missing:[],declined:true}:knowledgePolicy(current,s,input.text,sources);
       const publicSearchAllowed=!proposalRequest&&!taskRecordOnly&&webPermission&&(!mainKnowledge.required||explicitlyNeedsPublicSearch(input.text));
+      if(uploadedSheet&&!proposalRequest&&!features.length&&!mainKnowledge.required&&!explicitlyNeedsPublicSearch(content)&&!materialDecisionRequired&&(!existingTaskOnly||input.boundTaskId)){
+        const plan=spreadsheetPlan(content);
+        if(localSheet){
+          if(bound?.workPaused)throw new CoordinatorLocalError('local_execution_unconfirmed',409);
+          if(bound)inspectedTasks.add(bound.id);
+          const local=await runDelegate({taskId:bound?.id??null,title:'在电脑上处理表格',instruction:content,executorId:'local_special',featureIds:[],knowledge:'none',materialScope:'current'},true);
+          if(!localAccepted||!dispatched)throw new CoordinatorLocalError('dispatch_not_started',409);
+          const reply=['cancelled','failed','completed'].includes(local.status)?'本机已返回处理状态，请在原任务查看结果。'
+            :'已交给电脑。会先核对授权文件夹里的同名原件。若缺少原件或文件不一致，会停下并告诉你怎么补齐。';
+          return await this.finishDispatch(s,input.operationId,cid,requestId,content,reply,config.model.id,trace,dispatched);
+        }
+        if(plan&&!bound&&!requestedLocalAction&&config.values.tools.some(t=>t==='delegate_task'||t==='delegate_tasks')){
+          const title=plan.mode==='filter'?(plan.terms.includes('金融')&&/通讯录|通信录|联系人/.test(content)?'整理通讯录并筛选金融机构相关人员':'整理原表并筛选相关记录'):'逐行整理原表';
+          await runDelegate({taskId:null,title,instruction:content,executorId:'general',featureIds:[],knowledge:'none',materialScope:'current'},false,true);
+          resumeAfterRouting=true;
+          const reply=plan.mode==='filter'?'已收到表格。我会逐行检查各工作表，给你整理全表、筛选结果和命中依据。完成后可在任务里下载 Excel。':'已收到表格。我会逐行清理空白，保留原行号，核对后在任务里提供 Excel 下载。';
+          return await this.finishDispatch(s,input.operationId,cid,requestId,content,reply,config.model.id,trace,dispatched,[],[],assertRoutingState);
+        }
+      }
       if(proposalRequest){
         // One permitted private read plus one local handoff. The input and
         // release checks still go through enqueue. Do not create a cloud
@@ -2021,7 +2081,7 @@ export class CoordinatorService {
         id: mid,
         role: "assistant",
         content:content+(resultLinks?`\n\n${resultLinks}`:''),
-        attachments: returned.flatMap(result => result.attachments.filter(file => file.welcomeGuide || file.visualDocument)),
+        attachments: returned.flatMap(taskNoticeAttachments),
         modelId,
         requestId,
         finishReason,
@@ -2106,7 +2166,9 @@ export class CoordinatorService {
       });
       return {taskId};
     }
-    if(input.outputDestination==='local'&&localActionRequested(input.text,taskId)||naturalLocalActionRequested(input.text,taskId)
+    const oneSheet=input.attachmentIds?.length===1&&isSheetFile(db.attachments.find(f=>own(f,s)&&f.id===input.attachmentIds![0]));
+    if(oneSheet?input.outputDestination!=='notion'&&(localSheetRequested(input.text)||input.outputDestination==='local'&&isSheetAction(input.text))
+       :input.outputDestination==='local'&&localActionRequested(input.text,taskId)||naturalLocalActionRequested(input.text,taskId)
        ||input.outputDestination!=='notion'&&namedLocalProposal(input.text)){
       const result=await this.dispatch(s,{...input,topicId:currentTopicId(db,s),boundTaskId:taskId,outputDestination:'local'},verifyKey,undefined,executeLocal,undefined,inspectLocalReadiness,localDevice);
       return {taskId:result.taskId??taskId,status:result.failure?'failed' as const:'accepted' as const,
@@ -2312,7 +2374,12 @@ export class CoordinatorService {
     if(!original)throw new CoordinatorError('原话不可用');
     // An explicit recovery allowance is a NEW authorization for only this
     // attempt. Never rewrite the immutable original batch or its siblings.
-    await this.enqueue(s,{operationId,text:original.content,instruction:job.instruction,title:c.title,taskId,executorId:c.executorProfileId||'general',explicitSkillIds:job.explicitSkillIds,features:job.skills.map(f=>f.id),requiredFeatureIds:job.contract?.requiredFeatureIds,sources:job.sources.map(s=>s.id),budget:recoveryBudget,webSearch:job.webSearch,confirmedExternal:true,featureApprovals,originConversationId:taskId,originMessageId:original.id,attachmentIds:original.attachments?.map(a=>a.id),outputDestination:job.notionTarget?'notion':'chat',parentOperationId:requestedBudget===undefined?(job.parentOperationId||source.operationId):operationId,dependsOnOperationIds:job.dependsOnOperationIds,expectedOutput:job.expectedOutput,requiredTools:job.contract?.requiredTools,directVisual:job.directVisual,includeCurrentMaterial:job.inputContentMode==='material',materialScope:job.materialScope,workflow:job.workflow?.spec.steps.every(step=>step.kind==='model')?job.workflow.spec:undefined,onboardingPractice:job.onboardingPractice,retrySourceJobId:source.id,retrySourceVersion:{state:job.state,updatedAt:source.updatedAt,taskUpdatedAt:c.updatedAt}},verifyKey);
+    const sheetRetry=recoverableSpreadsheet(db,s,source);
+    const wasSheetTimeout=job.inputSource?.attachmentIds?.length===1&&spreadsheetPlan(original.content)&&
+      workflowModelDiagnostic(job,{...s,operationId:source.id})?.failure.code==='model_timeout';
+    if((job.directSpreadsheet||wasSheetTimeout)&&(!sheetRetry||!taskRecoveryView(db,s,c,jobs,this.active).spreadsheet))
+      throw new CoordinatorError('原表或处理范围已变化，请重新核对附件。',409);
+    await this.enqueue(s,{originalSheet:Boolean(sheetRetry),operationId,text:original.content,instruction:sheetRetry?original.content:job.instruction,title:c.title,taskId,executorId:c.executorProfileId||'general',explicitSkillIds:job.explicitSkillIds,features:job.skills.map(f=>f.id),requiredFeatureIds:job.contract?.requiredFeatureIds,sources:job.sources.map(s=>s.id),budget:recoveryBudget,webSearch:job.webSearch,confirmedExternal:true,featureApprovals,originConversationId:taskId,originMessageId:original.id,attachmentIds:original.attachments?.map(a=>a.id),outputDestination:job.notionTarget?'notion':'chat',parentOperationId:requestedBudget===undefined?(job.parentOperationId||source.operationId):operationId,dependsOnOperationIds:job.dependsOnOperationIds,expectedOutput:job.expectedOutput,requiredTools:job.contract?.requiredTools,directVisual:job.directVisual,includeCurrentMaterial:job.inputContentMode==='material',materialScope:job.materialScope,workflow:!sheetRetry&&job.workflow?.spec.steps.every(step=>step.kind==='model')?job.workflow.spec:undefined,onboardingPractice:job.onboardingPractice,retrySourceJobId:source.id,retrySourceVersion:{state:job.state,updatedAt:source.updatedAt,taskUpdatedAt:c.updatedAt}},verifyKey);
     return {taskId,status:'queued'};
   }
   /** An explicit practice click creates normal billed work and a main-chat receipt.
@@ -2475,6 +2542,7 @@ export class CoordinatorService {
       knowledge?:string;
       requiredTools?:string[];
       requiredFeatureIds?:string[];
+      originalSheet?:boolean;
       directVisual?:WorkRun['directVisual'];
       onboardingPractice?:WorkRun['onboardingPractice'];
       workflow?:WorkflowSpec;
@@ -2694,9 +2762,17 @@ export class CoordinatorService {
     if(input.workflow&&(input.localExecution||input.directVisual||input.expectedOutput==='image'||agent))throw new CoordinatorError('这类任务保留原有固定执行流程，不能混入另一份步骤计划。',400);
     const workflowTools=[...allowedTools].filter(name=>name!=='knowledge_search'||sources.length>0).filter(name=>name!=='web_search'||input.webSearch&&publicSearchPermitted(effectiveInstruction)&&(!policy.required||workflowNeedsPublicSearch(effectiveInstruction,input.workflow))&&Boolean(this.deps.webSearch));
     if(boundRead)workflowTools.push('read_notion_document');
+    const directSpreadsheet=(input.originalSheet||!input.originConversationId&&!restore&&input.instruction===input.text)
+      &&!agent&&!notionTarget&&!boundRead&&!article&&!input.onboardingPractice&&!input.localExecution&&!input.directVisual
+      &&!input.workflow&&!templatePlan&&!input.dependsOnOperationIds?.length&&!policy.required&&!requiredTools.length
+      &&!requiredFeatureIds.length&&!skills.length&&input.attachmentIds?.length===1
+      &&isSheetFile(db.attachments.find(f=>own(f,s)&&f.id===input.attachmentIds![0]))
+      ?spreadsheetPlan(input.text):undefined;
+    if(input.originalSheet&&!directSpreadsheet)throw new CoordinatorError('原表或处理范围已变化，请重新核对附件和要求。',409);
     let workflowSpec:WorkflowSpec|undefined;
     try{
-      if(templatePlan)workflowSpec=structuredClone(templatePlan.spec);
+      if(directSpreadsheet)workflowSpec=undefined;
+      else if(templatePlan)workflowSpec=structuredClone(templatePlan.spec);
       else if(article||input.workflow||restoreKnowledgeWorkflow||this.deps.contextMode==='adaptive'&&!input.onboardingPractice&&!input.localExecution&&!input.directVisual&&!agent&&input.expectedOutput!=='image'&&!restore)
         workflowSpec=resolveTaskWorkflow({existingArtifact:article?{id:'existing_article'}:undefined,explicit:input.workflow??restoreKnowledgeWorkflow,requiredKnowledge:policy.required,readOnlyNotion:boundRead,notion:Boolean(notionTarget),features:skills.map(skill=>({id:skill.id,name:skill.values.name})),requiredFeatureIds,instruction:effectiveInstruction,knowledgeQuery:reuseKnowledge?previous?.workflow?.spec.steps.find(step=>step.kind==='tool'&&step.tool==='knowledge_search'&&previous.workflow!.steps.find(saved=>saved.id===step.id)?.state==='completed')?.instruction:undefined,tools:workflowTools,executorIds:this.profiles(db,s,true).map(p=>p.id),requiredTools});
     }catch(error){if(error instanceof WorkflowPlanningError)throw new OrchestrationInputError(error.message);throw error;}
@@ -2722,6 +2798,7 @@ export class CoordinatorService {
       const jobs=(d.chatOperations??[]).filter(o=>own(o,s)&&o.conversationId===input.taskId&&o.workRun);
       if(jobs.at(-1)?.id!==input.retrySourceJobId)throw new CoordinatorError('任务已有新的要求或恢复记录，请刷新后处理最新要求',409);
       if(jobs.at(-1)?.workRun?.state!==input.retrySourceVersion?.state||jobs.at(-1)?.updatedAt!==input.retrySourceVersion?.updatedAt||task.updatedAt!==input.retrySourceVersion?.taskUpdatedAt)throw new CoordinatorError('任务状态已变化，请刷新后确认最新要求',409);
+      if(input.originalSheet&&!taskRecoveryView(d,s,task,jobs,this.active).spreadsheet)throw new CoordinatorError('原表权限或处理记录已变化，请重新打开任务核对。',409);
       const recovery=taskRecovery(jobs.map(o=>({id:o.id,...o.workRun!,notionReceipt:publicNotionReceipt(o.workRun!.notionReceipt,false,o.id)})));
       if(recovery.kind!=='retry'&&!(recovery.kind==='review_notion'&&failedKnowledgeWritingWorkflow(jobs.at(-1)!.workRun!)&&!jobs.some(operation=>operation.workRun?.notionReceipt)))throw new CoordinatorError(recovery.message,409);
     };
@@ -2908,11 +2985,12 @@ export class CoordinatorService {
           workflow,
           workflowModels:workflowSpec?workflowModels:undefined,
           runtimeContext:restore?.runtimeContext??(supplementDate?supplementTime:supplement?previous?.runtimeContext:undefined)??db.chatOperations?.find(o=>own(o,s)&&o.operationId===input.parentOperationId)?.runtimeContext??runtimeContext(db,s,op.createdAt),
-          steps:[...(notionTarget&&notionRestore?notionRetryCheckpointPlan(notionRestore,{newWrite:newNotionRevision,scopeId:op.id}).steps:restore?.steps?structuredClone(restore.steps.filter(step=>step.tool!=='read_notion_document')):[]).filter(step=>step.namespace!==attachmentPreparationNamespace),...preparationSteps,...reusedReads,...repairControls],
+          steps:directSpreadsheet?[]:[...(notionTarget&&notionRestore?notionRetryCheckpointPlan(notionRestore,{newWrite:newNotionRevision,scopeId:op.id}).steps:restore?.steps?structuredClone(restore.steps.filter(step=>step.tool!=='read_notion_document')):[]).filter(step=>step.namespace!==attachmentPreparationNamespace),...preparationSteps,...reusedReads,...repairControls],
           notionReceipt:notionPlan?.notionReceipt,
           notionArticleSource:article?.source,
           retryOfOperationId:input.retrySourceJobId?db.chatOperations?.find(o=>own(o,s)&&o.id===input.retrySourceJobId)?.operationId:practiceParent?.operationId,
-          contract:{version:1,requiredFeatureIds:input.directVisual?[]:requiredFeatureIds,requiredTools,knowledgeSourceIds:knowledgeDeclined?undefined:restore?.contract?.knowledgeSourceIds??(policy.required?policy.sourceIds:undefined),execution:input.directVisual?'direct':'model'},
+          contract:{version:1,requiredFeatureIds:input.directVisual?[]:requiredFeatureIds,requiredTools,knowledgeSourceIds:knowledgeDeclined?undefined:restore?.contract?.knowledgeSourceIds??(policy.required?policy.sourceIds:undefined),execution:input.directVisual||directSpreadsheet?'direct':'model'},
+          directSpreadsheet,
           directVisual:input.directVisual,
           onboardingPractice:input.onboardingPractice,
           notionTarget,
@@ -3155,6 +3233,43 @@ export class CoordinatorService {
       };
       for(const step of completedSteps(steps))reusedArtifacts(step.output);
       if(generatedArtifactIds.length){const saved=await this.store.read();for(const fileId of generatedArtifactIds){const file=saved.attachments.find(f=>own(f,s)&&f.id===fileId&&f.conversationId===cid&&f.status==='ready');if(!file)throw new CoordinatorError('之前的成果文件暂时找不到，先核对原结果；这次不会重复制作。');try{await fs.access(file.storagePath);}catch{throw new CoordinatorError('之前的成果文件暂时打不开，先核对原结果；这次不会重复制作。');}}await verify();}
+      if(job.directSpreadsheet){
+        const plan=job.directSpreadsheet;
+        const initial=await this.store.read();
+        featureMember(initial,s);
+        const original=originalSpreadsheet(initial,s,job,cid);
+        const assertOriginal=(d:Database)=>{
+          featureMember(d,s);
+          assertWork(d,s,id,job,cid);
+          const current=originalSpreadsheet(d,s,job,cid);
+          if(current.file.id!==original.file.id||current.file.size!==original.file.size||
+             current.file.originalName!==original.file.originalName||current.file.storagePath!==original.file.storagePath||
+             current.file.createdAt!==original.file.createdAt||current.content!==original.content)
+            throw new CoordinatorError('原表已变化，尚未交付。',409);
+        };
+        const check=checkpoint('spreadsheet');
+        const read={namespace:check.namespace,scopeId:id,key:importTaskStepKey(check.namespace,'rows',original.file.id),
+          tool:'rows',label:plan.mode==='filter'?'逐行整理和筛选原表':'逐行整理原表',effect:'read' as const,updatedAt:at()};
+        await check.save({...read,state:'started'});
+        const result=await processSpreadsheet(original.file,plan,async()=>{await verifyKey();assertOriginal(await this.store.read());});
+        await check.save({...read,state:'completed',updatedAt:at()});
+        failureStage='saving';
+        const directory=this.deps.artifactDirectory;
+        if(!directory)throw new SpreadsheetProcessingError('已处理原表，保存位置暂不可用，未交付文件。请联系 ONE 检查文件存储。');
+        await verify();
+        await saveFeatureArtifact(this.store,{...s,conversationId:cid},directory,result.filename,result.bytes,
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','spreadsheet',assertOriginal,undefined,(d,file)=>{
+            const o=d.chatOperations!.find(o=>o.id===id&&own(o,s))!,target=taskOf(d,s,cid),mid=uid('msg');
+            file.officeArtifact='file';file.messageId=mid;
+            saveMessage(d,s,target,{id:mid,role:'assistant',content:result.summary,attachments:[publicAttachmentSummary(file)],createdAt:at()});
+            completeChatOperation(d,{...s,operationId:o.operationId},{conversationId:cid,assistantMessageId:mid});
+            const run=o.workRun!;
+            run.steps!.push({namespace:check.namespace,scopeId:id,key:importTaskStepKey(check.namespace,'xlsx',file.id),
+              tool:'xlsx',effect:'artifact',state:'completed',label:'核对并保存 Excel',output:{file:{id:file.id}},updatedAt:at()});
+            run.state='completed';run.resultOutcome='completed';run.resultMessageId=mid;run.unread=true;
+          });
+        this.active.delete(id);await this.resume(s,verifyKey);return;
+      }
       if(job.directVisual){
         const direct=job.directVisual,allowed=job.skills.some(f=>f.values.tools?.some(t=>t.id===direct.tool));
         if(!allowed)throw new CoordinatorError('这次没有开放生成说明所需的功能。');
@@ -3899,6 +4014,14 @@ export class CoordinatorService {
         o.workRun.error = error instanceof ChatImageGatewayError ? (error.httpStatus===429 ? '图片服务现在有点忙，这轮还没拿到图片。稍后点“重新生成图片”就行，原要求还在。' : error.code==='authorization'||error.code==='configuration'||error.code==='model_unavailable' ? '图片服务暂时没接通，需要我们检查配置。你不用重新授权电脑文件夹；修好后可以直接重新生成。' : error.code==='timeout'||error.code==='connection' ? '这次没等到图片服务的完整回应，是否已生成还需要核对。先查看结果；确认要再做一张时，点“重新生成图片”。' : '图片服务没有交回可用的图片。这轮没有完成；原要求还在，可以查看记录，或确认后重新生成。') : o.workRun.kind==='image'&&error instanceof CoordinatorError ? error.message : failureFeedback(o.failure,o.requestId);
         if(error instanceof ChatImageGatewayError)o.workRun.failureCode=`image_${['authorization','configuration','model_unavailable','quota','tool_or_parameter','timeout','connection','invalid_response','incomplete','image_count','invalid_image','oversized_response','duplicate_completion','upstream_unknown'].includes(error.code)?error.code:'unknown'}${error.httpStatus?`_${error.httpStatus}`:''}`;
         else {const effectError=trustedWorkflowFailureCause(error);o.workRun.failureCode=effectError instanceof OneKeyPresenceError?'task_key_required':(effectError instanceof CoordinatorError||effectError instanceof FeatureConfigError)&&effectError.status===402?'task_budget_required':(effectError instanceof CoordinatorError||effectError instanceof FeatureConfigError)&&[403,428].includes(effectError.status)?'task_authorization_required':orchestrationFailureCode(error)??'task_execution_failed';}
+        if(o.workRun.directSpreadsheet&&o.workRun.failureCode==='task_execution_failed'){
+          const inputFailure=error instanceof SpreadsheetProcessingError&&failureStage!=='saving';
+          o.workRun.failureCode=inputFailure?'sheet_input_required':'sheet_output_failed';
+          o.workRun.resultOutcome=inputFailure?'needs_input':'failed';
+          o.workRun.userReport=o.workRun.error=error instanceof SpreadsheetProcessingError?error.message:
+            failureStage==='saving'?'逐行处理已完成，但保存结果表失败。请在原任务重试。':'读取原表时中断，未生成结果表。请检查原附件是否仍然可用。';
+          for(const step of o.workRun.steps??[])if(step.namespace==='spreadsheet'&&step.state==='started')step.state='failed';
+        }
         if(o.failure?.code==='artifact_missing'&&!o.workRun.toolRecovery){
           o.workRun.userReport=coordinatorRecoveryCopy(o.failure);
           o.workRun.error=o.workRun.userReport;

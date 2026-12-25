@@ -40,6 +40,7 @@ export type WorkRun = {
   fixedWorkflow?:import('./fixedWorkflows.js').FixedWorkflowInvocation;
   steps?:import('./taskSteps.js').TaskStep[];
   contract?:{version:1;requiredFeatureIds:string[];requiredTools:string[];knowledgeSourceIds?:string[];execution:'model'|'direct'};
+  directSpreadsheet?:import('./spreadsheetProcessing.js').SheetPlan;
   directVisual?:{tool:'oneHtml'|'oneFlowchart';document:import('./visualInput.js').VisualArtifactDocument};
   userReport?:string;
   /** Reviewed code-owned classification, never raw parameters/provider text. */

@@ -4,11 +4,12 @@ import {asyncRoute} from './middleware.js';
 import {assertQianhuiAccess,type QianhuiSourceService} from './qianhuiSource.js';
 import {QianhuiWorks,publicQianhuiError} from './qianhuiWorks.js';
 import {QianhuiError,requestKey,textField} from './qianhuiContent.js';
+import type { NoteSearch } from './qianhuiNotes.js';
 
 const actorOf=(req:Request)=>({id:req.user!.id,workspaceId:req.workspaceId!,sessionRole:req.user!.role});
 export function installQianhuiRoutes(app:Express,auth:readonly RequestHandler[],store:Store,
-  source:Pick<QianhuiSourceService,'status'|'bind'|'search'|'verifySnapshot'>,verifyKey:(req:Request)=>Promise<void>,enabled:()=>boolean) {
-  const works=new QianhuiWorks(store,source);
+  source:Pick<QianhuiSourceService,'status'|'bind'|'search'|'verifySnapshot'>,verifyKey:(req:Request)=>Promise<void>,enabled:()=>boolean,notes?:NoteSearch) {
+  const works=new QianhuiWorks(store,source,undefined,notes);
   const router=express.Router();
   router.use(...auth,(req,res,next)=>{
     res.setHeader('Cache-Control','no-store');
@@ -36,9 +37,8 @@ export function installQianhuiRoutes(app:Express,auth:readonly RequestHandler[],
   router.patch('/works/:id',asyncRoute(async(req,res)=>res.json({work:await works.edit(actorOf(req),String(req.params.id),req.body)})));
   router.delete('/works/:id',asyncRoute(async(req,res)=>{await works.remove(actorOf(req),String(req.params.id));res.json({ok:true});}));
   router.post('/generate',asyncRoute(async(req,res)=>{
-    requireSource();
     if (!req.oneKeyDeviceId) throw new QianhuiError('请连接 ONE Key',428,'ONE_KEY_REQUIRED');
-    const work=await works.generate(actorOf(req),req.oneKeyDeviceId,req.body,async()=>{requireSource();await verifyKey(req);});
+    const work=await works.generate(actorOf(req),req.oneKeyDeviceId,req.body,()=>verifyKey(req),requireSource);
     res.json({work});
   }));
   router.use((error:unknown,_req:Request,res:express.Response,_next:express.NextFunction)=>{
