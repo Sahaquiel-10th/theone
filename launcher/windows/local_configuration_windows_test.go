@@ -246,7 +246,22 @@ func TestWindowsDisconnectedSettingsPickerCannotSaveLater(t *testing.T) {
 
 func TestWindowsProjectFolderKeepsDefaultAndRejectsAnotherProject(t *testing.T) {
 	t.Setenv("APPDATA", t.TempDir())
-	old, chosen := t.TempDir(), t.TempDir()
+	// Go can return an 8.3 alias for the runner's TEMP directory. Model the
+	// full path supplied by the picker, keeping the runtime redirect check.
+	old := t.TempDir()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	chosen := filepath.Join(base, "项目 资料")
+	if err := os.Mkdir(chosen, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for dir, file := range map[string]string{chosen: "项目正文.txt", old: "默认文件.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte("test"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := saveWorkspace("key", old); err != nil {
 		t.Fatal(err)
 	}
@@ -268,8 +283,13 @@ func TestWindowsProjectFolderKeepsDefaultAndRejectsAnotherProject(t *testing.T) 
 		t.Fatal("missing exact binding", err)
 	}
 	request.Type, request.Tool = "tool_request", "list_files"
-	if _, err := projectLocalRequest("key", request, choose, authorize); err != nil {
+	listing, err := projectLocalRequest("key", request, choose, authorize)
+	if err != nil {
 		t.Fatal(err)
+	}
+	output, _ := listing["output"].(string)
+	if !strings.Contains(output, "项目正文.txt") || strings.Contains(output, "默认文件.txt") {
+		t.Fatalf("unexpected project files: %q", output)
 	}
 	request.ExpectedRoot = old
 	if _, err := projectLocalRequest("key", request, choose, authorize); err == nil {
