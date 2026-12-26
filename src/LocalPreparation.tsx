@@ -13,11 +13,12 @@ type Props = {
   onSettings?:()=>void;
   existingTarget?:string;
   hideWhenReady?:boolean;
+  projectSetup?:boolean;
 };
 
 /** Embed in the original task or composer. Only the parent knows whether
  * the ready button should focus the draft, start or continue that task. */
-export function LocalPreparation({api,disabled,onReady,readyLabel='继续这件事',onSettings,existingTarget,hideWhenReady}:Props) {
+export function LocalPreparation({api,disabled,onReady,readyLabel='继续这件事',onSettings,existingTarget,hideWhenReady,projectSetup}:Props) {
   const readiness=useLocalDeviceReadiness(api);
   const active=useRef<AbortController|null>(null);
   const [pending,setPending]=useState('');
@@ -31,6 +32,13 @@ export function LocalPreparation({api,disabled,onReady,readyLabel='继续这件�
   const ready=view.action==='ready';
   const checkBeforeSetup=result==='checkAgain'&&(view.action==='folder'||view.action==='install');
   if(!pending&&hideWhenReady&&(ready||view.action==='checking'))return null;
+  // The project page already provides its own native folder picker. Keep
+  // installation and its progress here so setup never leads to global grants.
+  if(projectSetup&&!pending){
+    const device=readiness.status==='confirmed'?readiness.value:undefined;
+    if(!device?.connected||!['ready','unselected'].includes(device.folder.state))return null;
+    if(device.executor.state==='ready')return <small role="status">{device.platform==='macos'?'Codex 已就绪':'本机文件工具已就绪'}</small>;
+  }
   async function act(button:HTMLButtonElement) {
     if(disabled||active.current)return;
     const current=localDeviceReadinessResource(api).getSnapshot();

@@ -52,7 +52,7 @@ export function LocalDeviceSettings({ api }: { api: typeof Api }) {
     <button type="button" className="settings-help-button folder-permission-help" aria-label="了解工作文件夹的权限" aria-haspopup="dialog" title="了解工作文件夹的权限" onClick={()=>setHelp('folder')}>ⓘ</button>
     <button type="button" disabled={busy} onClick={() => void load()}>检查文件夹连接</button></div>
     {checkedAt&&readiness.value?.folder.state==='ready'&&!busy&&!error?<small role="status">文件夹已检查 · {checkedAt}</small>:null}
-    <p className="hint">需要处理文件时，ONE 默认在这里工作。</p>
+    <p className="hint">未加入项目的对话默认在这里工作。项目文件夹在各自的项目里选择。</p>
     {error ? <p role="alert">{error}</p> : null}
     </section><section className="account-panel"><header className="settings-card-heading"><h3>本机执行</h3><button type="button" className="settings-help-button" aria-label="查看执行工具说明" onClick={()=>setHelp('executor')}>ⓘ</button></header>
     <div className="local-device-readiness" data-readiness={status.state}><strong role="status">{status.title}</strong><p className="hint">{status.description}</p></div>

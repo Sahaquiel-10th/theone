@@ -14,11 +14,11 @@ type Props={
   api:typeof Api;scopeKey:string;user:{username:string;role:string};
   currentWorkspace:IndustryWorkspaceId|null;onResearch?:(draft:string)=>string|void;
   onOpenWorkspace:(workspace:IndustryWorkspaceId)=>void;
-  onBackToDirectory:()=>void;onExitToOne:()=>void;
+  onBackToDirectory:()=>void;onExitToOne:()=>void;onAvatars?:()=>void;
   renderCommerce:(kind:CommerceWorkspaceKind,onBack:()=>void)=>ReactNode;
 };
 const icons={trade:Globe2,qianhui:PenLine,teaching:GraduationCap,product_creative:ImagePlus,image_edit:WandSparkles,review_reply:MessageSquareText};
-export function IndustryWorkspaces({api,scopeKey,user,currentWorkspace,onResearch,onOpenWorkspace,onBackToDirectory,onExitToOne,renderCommerce}:Props){
+export function IndustryWorkspaces({api,scopeKey,user,currentWorkspace,onResearch,onOpenWorkspace,onBackToDirectory,onExitToOne,onAvatars,renderCommerce}:Props){
   const identity=useRef(currentApiIdentity());
   const [state,setState]=useState(()=>{try{return {...decodeIndustryDirectory(sessionStorage.getItem(industryDirectoryStorageKey(scopeKey)),scopeKey),workspace:null};}catch{return emptyIndustryDirectory();}});
   const [visited,setVisited]=useState<IndustryWorkspaceId[]>(()=>currentWorkspace?[currentWorkspace]:[]);
@@ -48,7 +48,7 @@ export function IndustryWorkspaces({api,scopeKey,user,currentWorkspace,onResearc
     {current?<header className="industry-page-topbar"><nav className="industry-breadcrumb" aria-label="当前位置"><button type="button" onClick={back}><ArrowLeft size={16} aria-hidden="true"/>行业目录</button><ChevronRight size={14} aria-hidden="true"/><button type="button" onClick={()=>{setState(old=>({...old,category:current.category}));back();}}>{category?.label}</button><ChevronRight size={14} aria-hidden="true"/><span aria-current="page">{current.name}</span></nav><button type="button" className="industry-return-one" onClick={onExitToOne}>返回 ONE<ArrowUpRight size={15} aria-hidden="true"/></button></header>:null}
     <div className="industry-directory" hidden={!!current} inert={!!current}>
       <header className="industry-directory-heading"><div><span>ONE · WORKBENCHES</span><h1 ref={!current?heading:undefined} tabIndex={-1}>行业工作台</h1><p>找到适合手上工作的工具，把常用的收藏在这里。</p></div><button type="button" className="industry-return-one" onClick={onExitToOne}><ArrowLeft size={16} aria-hidden="true"/>返回 ONE</button></header>
-      <IndustryExamplesButton directory/>
+      <div className="industry-extra-tools"><IndustryExamplesButton directory/>{onAvatars&&<button type="button" className="industry-return-one" onClick={onAvatars}><MessageSquareText size={16}/>分身</button>}</div>
       <div className="industry-directory-toolbar"><label className="industry-directory-search"><Search size={19} aria-hidden="true"/><input aria-label="搜索行业工作台" type="search" placeholder="搜索工作台、行业或要做的事" value={state.query} maxLength={200} onChange={e=>setState(old=>({...old,query:e.target.value}))}/>{state.query?<button type="button" aria-label="清除工作台搜索" onClick={()=>setState(old=>({...old,query:''}))}><X size={16} aria-hidden="true"/></button>:null}</label><nav className="industry-collection-tabs" aria-label="工作台范围"><button type="button" aria-pressed={!favoritesOnly} onClick={()=>setState(old=>({...old,collection:'all'}))}>全部工作台<span>{catalog.length}</span></button><button type="button" ref={favoritesTab} aria-pressed={favoritesOnly} onClick={()=>setState(old=>({...old,collection:'favorites'}))}><Bookmark size={16} aria-hidden="true"/>我的收藏<span>{favorites.loading?'…':favorites.favoriteIds.length}</span></button></nav></div>
       <div className="industry-directory-filters"><nav aria-label="行业筛选">{[{id:'all' as const,label:'全部行业'},...categories].map(item=><button type="button" key={item.id} aria-pressed={effectiveCategory===item.id} onClick={()=>setState(old=>({...old,category:item.id}))}>{item.label}</button>)}</nav><p role="status" aria-live="polite">{showFavoritesProblem?'':`${matches.length} 个工作台`}</p></div>
       {favorites.error?<div className="industry-favorites-error" role="alert"><p>{favorites.error}</p><button type="button" disabled={favorites.loading} onClick={()=>void favorites.retry()}>重新同步收藏</button></div>:null}

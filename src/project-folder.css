@@ -1,0 +1,11 @@
+.one-project-folder{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:18px 0 26px;padding:14px 16px;border:1px solid color-mix(in srgb,currentColor 14%,transparent);border-radius:16px;background:rgba(255,255,255,.13);font-size:14px}
+.one-project-folder>div{flex:1 1 210px;min-width:0}
+.one-project-folder [role=status],.one-project-folder small{display:block;margin-top:4px;font-size:13px;line-height:1.55;opacity:.82;overflow-wrap:anywhere}
+.one-project-folder small{font-size:12px}
+.one-project-folder button{display:inline-flex;gap:5px;align-items:center;border:1px solid color-mix(in srgb,currentColor 18%,transparent);border-radius:10px;padding:8px 11px;color:inherit;background:rgba(255,255,255,.26);font:inherit;cursor:pointer}
+.one-project-folder button:hover:not(:disabled){background:rgba(255,255,255,.5)}
+.one-project-folder button:disabled{opacity:.6;cursor:wait}
+
+.one-project-folder .project-folder-header{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;min-height:22px}
+.one-project-folder .project-folder-header small[role=status]{margin:0}
+.one-fluid-workspace .project-index .one-project-folder>button{border:1px solid var(--fluid-line,currentColor);background:color-mix(in srgb,var(--fluid-input) 66%,transparent);padding:8px 12px}

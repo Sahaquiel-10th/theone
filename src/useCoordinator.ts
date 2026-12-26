@@ -69,6 +69,7 @@ type Snapshot = {
   recentReportedReceiptIds?: string[];
 };
 type Job = {
+  skillNames?:string[];
   updatedAt?:string;
   failure?:import('./coordinatorRecovery').CoordinatorFailure;
   failureCode?:string;
@@ -497,11 +498,13 @@ export function useCoordinator(
     text: string,
     attachmentIds: string[] = [],
     outputDestination?: 'chat' | 'notion' | 'local',
+    featureIds:string[]=[],
+    expectedProjectId?:string|null,
   ) {
     assertCoordinatorInput(text);
     submissionError.current='';setError("");
-    const receiptKey = JSON.stringify([userId,workspaceId,id,text,attachmentIds,outputDestination]);
-    const featureApprovals=await approveFeaturePrices(boundedApi,[],id);
+    const receiptKey = JSON.stringify([userId,workspaceId,id,text,attachmentIds,outputDestination,...featureIds]);
+    const featureApprovals=await approveFeaturePrices(boundedApi,featureIds,id);
     if(!isCurrent())throw new ApiError('登录账号已切换，旧页面的操作已取消',undefined,409,'SESSION_CHANGED');
     const storageKey = `one-task-operation:${userId}:${encodeURIComponent(workspaceId)}:${id}`;
     let operationId = directReceipts.current.get(receiptKey);
@@ -522,7 +525,7 @@ export function useCoordinator(
     try{
       const result=await coordinatorRequest<{status?:string;failure?:unknown;message?:{content?:string};operationId?:string}>(api,`/api/coordinator/tasks/${encodeURIComponent(id)}/messages`, {
         method: "POST",
-        body: JSON.stringify({ operationId, text, attachmentIds, featureApprovals, outputDestination }),
+        body: JSON.stringify({ operationId, text, attachmentIds, featureApprovals, outputDestination, expectedProjectId, ...(featureIds.length?{featureIds,confirmedExternal:true}:{}) }),
       });
       if(!isCurrent())return;
       const failure=parseCoordinatorFailure(result?.failure);

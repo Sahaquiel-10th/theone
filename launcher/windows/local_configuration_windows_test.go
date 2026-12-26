@@ -243,3 +243,40 @@ func TestWindowsDisconnectedSettingsPickerCannotSaveLater(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+func TestWindowsProjectFolderKeepsDefaultAndRejectsAnotherProject(t *testing.T) {
+	t.Setenv("APPDATA", t.TempDir())
+	old, chosen := t.TempDir(), t.TempDir()
+	if err := saveWorkspace("key", old); err != nil {
+		t.Fatal(err)
+	}
+	choose := func() (string, error) { return chosen, nil }
+	authorize := func() error { return nil }
+	request := socketMessage{Type: "local_configuration", ProjectKey: strings.Repeat("a", 64)}
+	if before, err := projectLocalRequest("key", request, choose, authorize); err != nil || before["targetName"] != "" {
+		t.Fatal("inherited default", err)
+	}
+	request.Change = true
+	if result, err := projectLocalRequest("key", request, choose, authorize); err != nil || result["targetName"] != chosen {
+		t.Fatal("missing authorization", err)
+	}
+	if loadSavedWorkspace("key") != old {
+		t.Fatal("default root changed")
+	}
+	request.Type, request.Change, request.ExpectedRoot = "local_prepare", false, chosen
+	if result, err := projectLocalRequest("key", request, choose, authorize); err != nil || result["targetName"] != chosen || result["output"] != "files_only" {
+		t.Fatal("missing exact binding", err)
+	}
+	request.Type, request.Tool = "tool_request", "list_files"
+	if _, err := projectLocalRequest("key", request, choose, authorize); err != nil {
+		t.Fatal(err)
+	}
+	request.ExpectedRoot = old
+	if _, err := projectLocalRequest("key", request, choose, authorize); err == nil {
+		t.Fatal("different folder accepted")
+	}
+	request.ExpectedRoot, request.ProjectKey = chosen, strings.Repeat("b", 64)
+	if _, err := projectLocalRequest("key", request, choose, authorize); err == nil {
+		t.Fatal("different project accepted")
+	}
+}

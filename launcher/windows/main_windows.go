@@ -44,16 +44,18 @@ type deviceCredential struct {
 }
 
 type socketMessage struct {
-	Type        string              `json:"type"`
-	ChallengeID string              `json:"challengeId,omitempty"`
-	Nonce       string              `json:"nonce,omitempty"`
-	DeviceID    string              `json:"deviceId,omitempty"`
-	TaskID      string              `json:"taskId,omitempty"`
-	RequestID   string              `json:"requestId,omitempty"`
-	Tool        string              `json:"tool,omitempty"`
-	Arguments   map[string]any      `json:"arguments,omitempty"`
-	Change      bool                `json:"change,omitempty"`
-	Envelope    signedRuntimeUpdate `json:"envelope,omitempty"`
+	ProjectKey   string              `json:"projectKey,omitempty"`
+	ExpectedRoot string              `json:"expectedRoot,omitempty"`
+	Type         string              `json:"type"`
+	ChallengeID  string              `json:"challengeId,omitempty"`
+	Nonce        string              `json:"nonce,omitempty"`
+	DeviceID     string              `json:"deviceId,omitempty"`
+	TaskID       string              `json:"taskId,omitempty"`
+	RequestID    string              `json:"requestId,omitempty"`
+	Tool         string              `json:"tool,omitempty"`
+	Arguments    map[string]any      `json:"arguments,omitempty"`
+	Change       bool                `json:"change,omitempty"`
+	Envelope     signedRuntimeUpdate `json:"envelope,omitempty"`
 }
 
 type signedRuntimeUpdate struct {
@@ -640,10 +642,14 @@ func serveProofs(connection *websocket.Conn, credentialPath, deviceID string) (r
 }
 
 func serveProofsWithInstaller(connection *websocket.Conn, credentialPath, deviceID string, install func(runtimeUpdateArtifact, string, func(string)) error) (result error) {
-	return serveProofsWithWorkspaceChooser(connection, credentialPath, deviceID, install, chooseWorkspace)
+	return serveProofsWithWorkspaceChooser(connection, credentialPath, deviceID, install, chooseWorkspace, chooseProjectWorkspace)
 }
 
-func serveProofsWithWorkspaceChooser(connection *websocket.Conn, credentialPath, deviceID string, install func(runtimeUpdateArtifact, string, func(string)) error, choose func() (string, error)) (result error) {
+func serveProofsWithWorkspaceChooser(connection *websocket.Conn, credentialPath, deviceID string, install func(runtimeUpdateArtifact, string, func(string)) error, choose func() (string, error), projectChooser ...func() (string, error)) (result error) {
+	chooseProject := choose
+	if len(projectChooser) > 0 {
+		chooseProject = projectChooser[0]
+	}
 	defer connection.Close()
 	writer := &socketWriter{connection: connection}
 	executor := &localExecutor{commands: make(map[string]*exec.Cmd)}
@@ -708,6 +714,47 @@ func serveProofsWithWorkspaceChooser(connection *websocket.Conn, credentialPath,
 			default:
 				return err
 			}
+		}
+		if message.ProjectKey != "" && (message.Type == "local_configuration" || message.Type == "local_prepare" || message.Type == "tool_request") {
+			if message.Type == "local_configuration" {
+				message.TaskID = "device_settings"
+			}
+			if message.RequestID == "" || message.TaskID == "" {
+				continue
+			}
+			fail := func() {
+				_ = writer.json(map[string]any{"type": "local_error", "requestId": message.RequestID, "taskId": message.TaskID, "error": "本机正在更新或选择工作文件夹，请完成后再试"})
+			}
+			if update != nil {
+				fail()
+				continue
+			}
+			select {
+			case configuration <- struct{}{}:
+			default:
+				fail()
+				continue
+			}
+			// Confine each project operation to its own remembered folder.
+			// No shell commands or mutation of the default executor's root.
+			go func(request socketMessage) {
+				response, err := projectLocalRequest(deviceID, request, chooseProject, func() error {
+					select {
+					case <-active:
+						return errors.New("本机连接已断开")
+					default:
+					}
+					_, err := loadCredential(credentialPath, deviceID)
+					return err
+				})
+				if err != nil {
+					response = map[string]any{"type": "local_error", "error": err.Error()}
+				}
+				response["taskId"], response["requestId"] = request.TaskID, request.RequestID
+				<-configuration
+				_ = writer.json(response)
+			}(message)
+			continue
 		}
 		switch message.Type {
 		case "request_challenge":
@@ -1528,8 +1575,13 @@ func saveWorkspace(deviceID, workspace string) error {
 	return writeWorkFolderConfig(path, workspace, replaceRuntimeFile)
 }
 
-func chooseWorkspace() (string, error) {
+func chooseWorkspace() (string, error)        { return workspacePicker(false) }
+func chooseProjectWorkspace() (string, error) { return workspacePicker(true) }
+func workspacePicker(project bool) (string, error) {
 	script := `Add-Type -AssemblyName System.Windows.Forms; $owner = New-Object System.Windows.Forms.Form; $owner.TopMost = $true; $owner.ShowInTaskbar = $false; $owner.WindowState = 'Minimized'; $owner.Show(); $dialog = New-Object System.Windows.Forms.FolderBrowserDialog; $dialog.Description = '选择 ONE 工作文件夹。ONE 默认在这里读取和按要求创建、修改文件，以后可以在设置里更换。不代表全盘授权。'; $dialog.ShowNewFolderButton = $true; $result = $dialog.ShowDialog($owner); $owner.Close(); if ($result -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dialog.SelectedPath) }`
+	if project {
+		script = strings.Replace(script, "选择 ONE 工作文件夹。ONE 默认在这里读取和按要求创建、修改文件，以后可以在设置里更换。不代表全盘授权。", "为这个项目选择或新建文件夹。ONE 将按要求在这里读取、创建和修改文件。以后可以在项目里更换。", 1)
+	}
 	output, err := workspacePickerOutput(script)
 	selected := strings.TrimSpace(string(output))
 	if err != nil || selected == "" {
@@ -1639,4 +1691,43 @@ func showError(title, message string) {
 	titlePointer, _ := syscall.UTF16PtrFromString(title)
 	messagePointer, _ := syscall.UTF16PtrFromString(message)
 	messageBox.Call(0, uintptr(unsafe.Pointer(messagePointer)), uintptr(unsafe.Pointer(titlePointer)), 0x00050030)
+}
+
+func projectLocalRequest(deviceID string, request socketMessage, choose func() (string, error), authorize func() error) (map[string]any, error) {
+	storageID, err := projectWorkspaceID(deviceID, request.ProjectKey)
+	if err != nil {
+		return nil, err
+	}
+	if err = authorize(); err != nil {
+		return nil, err
+	}
+	saved := loadSavedWorkspace(storageID)
+	if request.ExpectedRoot != "" && saved != request.ExpectedRoot {
+		return nil, errors.New("原项目的工作文件夹已变化，请重新核对")
+	}
+	if request.Type == "tool_request" {
+		if saved == "" || request.ExpectedRoot != saved || !projectRootAvailable(saved) {
+			return nil, errors.New("项目工作文件夹不可用，未操作文件")
+		}
+		if request.Tool == "run_command" {
+			return nil, errors.New("项目文件工具不支持运行系统命令")
+		}
+		executor := localExecutor{root: saved}
+		output, err := executor.execute(request.TaskID, request.Tool, request.Arguments)
+		return map[string]any{"type": "tool_result", "output": output, "ok": err == nil}, err
+	}
+	change := request.Type == "local_configuration" && request.Change || request.Type == "local_prepare" && saved == ""
+	root, err := configureWorkFolder(saved, change, projectRootAvailable, choose, func(path string) error {
+		if err := authorize(); err != nil {
+			return err
+		}
+		return saveWorkspace(storageID, path)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if request.Type == "local_prepare" && root == "" {
+		return nil, errors.New("请先选择项目工作文件夹")
+	}
+	return map[string]any{"type": "local_ready", "targetName": root, "output": "files_only"}, nil
 }

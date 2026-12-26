@@ -54,8 +54,8 @@ export function NotionReceiptNotice({ api, taskId, receipt, sourceJobId, expecte
 type WritingSettings = { connected: boolean; writeAuthorized: boolean; ready: boolean; parentId: string; referenceIds: string[] };
 const url = (id: string) => id ? `https://www.notion.so/${id}` : '';
 
-export function DocumentDestinationPicker({ api, value, onChange, localDisabled, localDisabledHint, onSettings, onLocalSettings }: {
-  api: typeof Api; value: DocumentDestination; onChange: (value: DocumentDestination) => void; localDisabled: boolean; localDisabledHint?:string; onSettings: () => void; onLocalSettings?:()=>void;
+export function DocumentDestinationPicker({ api, hideLocal=false, value, onChange, localDisabled, localDisabledHint, onSettings, onLocalSettings }: {
+  api: typeof Api; hideLocal?:boolean; value: DocumentDestination; onChange: (value: DocumentDestination) => void; localDisabled: boolean; localDisabledHint?:string; onSettings: () => void; onLocalSettings?:()=>void;
 }) {
   const [writing, setWriting] = useState<WritingSettings>(), [checking, setChecking] = useState(true);
   const local=useLocalDeviceReadiness(api),localReady=local.canRequestExecution;
@@ -97,10 +97,10 @@ export function DocumentDestinationPicker({ api, value, onChange, localDisabled,
     {(value==='local'||!checking) && invalid ? <span className="destination-warning" role="status">{value==='local'?(localDisabled&&localDisabledHint?localDisabledHint:localStatus.description):'保存位置不可用，请重新选择'}</span> : null}
     {open ? <div className={`destination-menu ${above ? '' : 'opens-below'}`} aria-label="选择输出位置">
       <p className="destination-menu-title">这条消息的结果放在哪里？</p>
-      {options.map(({ id, label, description, Icon, disabled }) => <button type="button" className="destination-option" key={id} disabled={disabled} aria-pressed={value === id} onClick={() => { onChange(id); setOpen(false); trigger.current?.focus(); }}>
+      {options.filter(v=>!hideLocal||v.id!=='local').map(({ id, label, description, Icon, disabled }) => <button type="button" className="destination-option" key={id} disabled={disabled} aria-pressed={value === id} onClick={() => { onChange(id); setOpen(false); trigger.current?.focus(); }}>
         <Icon size={17} aria-hidden="true" /><span><strong>{label}</strong><small>{description}</small></span>{value === id ? <Check size={15} aria-hidden="true" /> : null}
       </button>)}
-      {(!localReady||localDisabled)&&onLocalSettings?<button type="button" className="destination-settings" onClick={()=>{setOpen(false);trigger.current?.focus();onLocalSettings();}}><Folder size={14} aria-hidden="true"/><span>检查本机设置</span><ChevronRight size={13} aria-hidden="true"/></button>:null}
+      {!hideLocal&&(!localReady||localDisabled)&&onLocalSettings?<button type="button" className="destination-settings" onClick={()=>{setOpen(false);trigger.current?.focus();onLocalSettings();}}><Folder size={14} aria-hidden="true"/><span>检查本机设置</span><ChevronRight size={13} aria-hidden="true"/></button>:null}
       <button type="button" className="destination-settings" onClick={() => { setOpen(false); trigger.current?.focus(); onSettings(); }}><Settings2 size={14} aria-hidden="true" /><span>{writing?.connected && !writing.ready ? '设置 Notion 保存位置' : '管理连接与保存位置'}</span><ChevronRight size={13} aria-hidden="true" /></button>
     </div> : null}
   </div>;

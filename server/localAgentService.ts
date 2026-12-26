@@ -159,7 +159,7 @@ export class LocalAgentService {
           (task.targetName ? win32.basename(task.targetName) === folder
             : this.presence.readinessMetadata(task.deviceId, task.installationId).platform === 'windows')) {
         const { workspaceId, userId, deviceId, installationId } = task;
-        const checked = await this.presence.localConfiguration({ workspaceId, userId, deviceId, installationId }, false, {timeoutMs:8000});
+        const checked = await this.presence.localConfiguration({ workspaceId, userId, deviceId, installationId, ...(task.projectId?{projectId:task.projectId}:{}) }, false, {timeoutMs:8000});
         if (!await this.active(task)) return;
         if (!checked.targetName || !win32.isAbsolute(checked.targetName) || win32.basename(checked.targetName) !== folder)
           throw new Error(folderChanged);

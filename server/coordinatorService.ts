@@ -1,3 +1,5 @@
+import {checkExpectedProject} from './projectFolder.js';
+import {nameNewProjectChat} from './projectChatTitle.js';
 import {selectedChatModel} from './chatModelPreference.js';
 import {guideChoice,qualityStage,qualityStatus,verifyGuideChoice} from './modelQuality.js';
 import {checkGoalPlan,goalGuidance} from './goalDispatch.js';
@@ -352,6 +354,7 @@ function assertPendingTurn(db: Database, s: WorkScope, operationId: string) {
 }
 function saveMessage(db: Database, s: WorkScope, c: Conversation, m: Message) {
   if (c.coordinatorMain && c.topicId) m.topicId = c.topicId;
+  if (m.role === 'user') nameNewProjectChat(c, m.content);
   c.messages.push(m);
   c.updatedAt = m.createdAt;
   db.messages.push({
@@ -782,6 +785,7 @@ export class CoordinatorService {
           verificationPending:!notionDeliveryConfirmed(o.workRun!.notionReceipt,o.id)&&(selectedNotionVerification(o)||o.status==='pending'&&o.workRun!.failureCode==='notion_verification_pending'),
           budget:o.workRun!.budget,
           kind:o.workRun!.kind,
+          skillNames:o.workRun!.skills?.map(skill=>skill.values.name),
           retryPower: o.workRun!.kind==='image'?(()=>{try{return welcomeRetryPower(o.workRun!,resolveImageTask(db,Boolean(this.deps.artifactDirectory)).billingModel.imagePowerPerCall!);}catch{return undefined;}})():undefined,
           error: o.workRun!.error,
           userReport:o.workRun!.userReport,
@@ -2124,6 +2128,9 @@ export class CoordinatorService {
       budget?: number;
       attachmentIds?: string[];
       featureApprovals?: FeatureApproval[];
+      featureIds?: string[];
+      confirmedExternal?: boolean;
+      expectedProjectId?:string|null;
       outputDestination?: 'chat' | 'notion' | 'local';
     },
     verifyKey: () => Promise<void>,
@@ -2135,9 +2142,16 @@ export class CoordinatorService {
     await verifyKey();
     const db = await this.store.read(),
       c = taskOf(db, s, taskId);
+    checkExpectedProject(c.folderId,input.expectedProjectId);
+    const directSkills=ids(input.featureIds,8);
+    if(directSkills.length){
+      if(input.confirmedExternal!==true)throw new CoordinatorError('请先确认使用所选 Skills',400);
+      if(input.outputDestination==='local')throw new CoordinatorError('请先单独使用 Skills，核对结果后再交给本机执行。',400);
+      for(const id of directSkills)availableFeature(db,s,id);
+    }
     const existingSubmission=db.chatOperations?.find(op=>own(op,s)&&op.operationId===input.operationId);
     const previousContinuation=db.chatOperations?.find(op=>own(op,s)&&op.operationId===input.operationId&&op.conversationId===taskId&&op.requestId.startsWith('continue_'));
-    if(!input.attachmentIds?.length&&input.outputDestination!=='local'&&(previousContinuation||selectNotionLinkRecovery(db,s,{text:input.text,boundTaskId:taskId}).kind!=='none'||selectConnectionRecovery(db,s,input.text,taskId).kind!=='none')){
+    if(!directSkills.length&&!input.attachmentIds?.length&&input.outputDestination!=='local'&&(previousContinuation||selectNotionLinkRecovery(db,s,{text:input.text,boundTaskId:taskId}).kind!=='none'||selectConnectionRecovery(db,s,input.text,taskId).kind!=='none')){
       const requestId=uid('continue'),scope={...s,operationId:input.operationId};
       const claim=await beginChatOperation(this.store,{...scope,conversationId:taskId,requestId,payload:{kind:'connection_continue',taskId,...input},beforeClaim:d=>{featureMember(d,s);taskOf(d,s,taskId);}});
       if(claim.kind==='completed')return {taskId,...getChatOperationResult(await this.store.read(),scope)};
@@ -2154,7 +2168,7 @@ export class CoordinatorService {
         return {taskId,...getChatOperationResult(await this.store.read(),scope)};
       }catch(error){await failChatOperation(this.store,scope,{failure:classifyCoordinatorFailure(error,{stage:'tool',outcome:'not_started'})});throw error;}
     }
-    if(taskStatusQuestion(assertCoordinatorInput(input.text))||existingTaskRecordReadRequested(input.text)){
+    if(!directSkills.length&&(taskStatusQuestion(assertCoordinatorInput(input.text))||existingTaskRecordReadRequested(input.text))){
       const claim=await beginChatOperation(this.store,{...s,operationId:input.operationId,conversationId:taskId,requestId:uid('status'),payload:{kind:'task_status',taskId,text:input.text},beforeClaim:d=>{featureMember(d,s);taskOf(d,s,taskId);}});
       if(claim.kind!=='completed')await this.store.mutate(d=>{
         featureMember(d,s);const task=taskOf(d,s,taskId),latest=(d.chatOperations??[]).filter(op=>own(op,s)&&op.conversationId===taskId&&op.workRun).at(-1)?.workRun;
@@ -2167,9 +2181,9 @@ export class CoordinatorService {
       return {taskId};
     }
     const oneSheet=input.attachmentIds?.length===1&&isSheetFile(db.attachments.find(f=>own(f,s)&&f.id===input.attachmentIds![0]));
-    if(oneSheet?input.outputDestination!=='notion'&&(localSheetRequested(input.text)||input.outputDestination==='local'&&isSheetAction(input.text))
+    if(!directSkills.length&&(oneSheet?input.outputDestination!=='notion'&&(localSheetRequested(input.text)||input.outputDestination==='local'&&isSheetAction(input.text))
        :input.outputDestination==='local'&&localActionRequested(input.text,taskId)||naturalLocalActionRequested(input.text,taskId)
-       ||input.outputDestination!=='notion'&&namedLocalProposal(input.text)){
+       ||input.outputDestination!=='notion'&&namedLocalProposal(input.text))){
       const result=await this.dispatch(s,{...input,topicId:currentTopicId(db,s),boundTaskId:taskId,outputDestination:'local'},verifyKey,undefined,executeLocal,undefined,inspectLocalReadiness,localDevice);
       return {taskId:result.taskId??taskId,status:result.failure?'failed' as const:'accepted' as const,
         failure:result.failure,message:result.message,operationId:input.operationId};
@@ -2192,13 +2206,13 @@ export class CoordinatorService {
           operationId: input.operationId,
           text: assertCoordinatorInput(input.text),
           instruction: input.text,
-          title: c.title,
+          title: c.projectAutoTitle ? '新对话' : c.title,
           taskId,
           executorId: c.executorProfileId || "general",
-          features: [],
+          features: directSkills,
           budget: budget(input.budget),
           webSearch: workflowWebSearchPermission(input.text,(db.chatOperations??[]).filter(o=>own(o,s)&&o.conversationId===taskId&&o.workRun).at(-1)?.workRun?.webSearch),
-          confirmedExternal: false,
+          confirmedExternal: directSkills.length>0,
           featureApprovals: input.featureApprovals,
           outputDestination: input.outputDestination==='local'?'chat':input.outputDestination,
           attachmentIds: ids(input.attachmentIds, 5),
@@ -2494,7 +2508,7 @@ export class CoordinatorService {
     try{return await this.store.mutate(d=>{
       check(d);
       const cid=uid('cnv'),mid=uid('msg'),time=at();
-      const c:Conversation={...s,id:cid,topicId:currentTopicId(d,s)||undefined,title:input.title??`作图 · ${input.prompt.slice(0,36)}`,modelId:model.id,archived:false,messages:[],createdAt:time,updatedAt:time};
+      const c:Conversation={...s,id:cid,projectChat:true,topicId:currentTopicId(d,s)||undefined,title:input.title??`作图 · ${input.prompt.slice(0,36)}`,modelId:model.id,archived:false,messages:[],createdAt:time,updatedAt:time};
       d.conversations.push(c);
       saveMessage(d,s,c,{id:mid,role:'user',content:input.text,createdAt:time});
       const op=d.chatOperations!.find(o=>o.id===claim.operation.id)!;
@@ -2623,7 +2637,7 @@ export class CoordinatorService {
     const plain = executorId === 'general' && !agent && !notionTarget && !input.retrySourceJobId && !input.onboardingPractice
       && !input.localExecution && !input.directVisual && input.expectedOutput !== 'image'
       && !input.features.length && !previous?.skills.length;
-    const selectedChatId = plain ? (existing ? previous?.modelId : input.selectedChatId) : undefined;
+    const selectedChatId = plain ? (existing ? previous?.modelId ?? (existing.projectChat ? existing.modelId : undefined) : input.selectedChatId) : undefined;
     const config = resolveExecutor(
       db,
       executorId,
@@ -2883,6 +2897,7 @@ export class CoordinatorService {
             id: uid("cnv"),
             ...s,
             title: input.title,
+            projectChat: true,
             topicId: currentTopicId(d, s) || undefined,
             modelId: config.model.id,
             executorProfileId: executorId,

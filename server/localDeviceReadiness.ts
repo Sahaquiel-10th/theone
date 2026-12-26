@@ -1,3 +1,4 @@
+import {projectFolderKey} from './projectFolder.js';
 import type {Database} from './types.js';
 import {activeMember} from './enterprisePolicy.js';
 import {localExecutionBlocker} from './executionService.js';
@@ -6,7 +7,7 @@ import {localDeviceReadinessReason,parseLocalDeviceReadiness,type LocalDeviceRea
 import type {Express,Request,RequestHandler} from 'express';
 import {asyncRoute} from './middleware.js';
 
-export type LocalDeviceReadinessScope={workspaceId:string;userId:string;deviceId:string;installationId?:string};
+export type LocalDeviceReadinessScope={workspaceId:string;userId:string;deviceId:string;installationId?:string;projectId?:string};
 export type ReadinessExecutorProbe={available:boolean;preparing?:boolean;installedVersion?:string;installedSource?:'existing'|'managed'|'builtin';error?:string};
 export type LocalDeviceReadinessDependencies={
   authorize:(scope:LocalDeviceReadinessScope)=>Promise<{busy:boolean}>;
@@ -21,6 +22,7 @@ export function assertLocalDeviceReadinessScope(db:Database,scope:LocalDeviceRea
   if(!validInstallationId(scope.installationId)||!db.users.some(u=>u.id===scope.userId&&u.enabled)
     ||!db.workspaces.some(w=>w.id===scope.workspaceId&&w.status==='active')||!activeMember(db,scope)
     ||!db.oneKeyDevices.some(d=>d.id===scope.deviceId&&d.status==='active'&&d.userId===scope.userId&&d.workspaceId===scope.workspaceId))throw new Error('无权检查这台电脑的本机状态');
+  projectFolderKey(db,scope);
   return{busy:!!localExecutionBlocker(db,scope)};
 }
 function failedFolder(error:unknown):LocalDeviceReadiness['folder'] {
@@ -46,9 +48,9 @@ export function createLocalDeviceReadiness(deps:LocalDeviceReadinessDependencies
   const empty=(connected:boolean):LocalDeviceReadiness=>({checkedAt:new Date(now()).toISOString(),connected,ready:false,folder:{state:'unknown'},executor:{state:'unknown'},reason:connected?'unknown':'offline'});
   const copy=(value:LocalDeviceReadiness)=>structuredClone(value);
   const response=(value:LocalDeviceReadiness,expires=now()+ttl,scope?:LocalDeviceReadinessScope)=>Object.assign(copy(value),{validForMs:Math.max(0,Math.min(10_000,expires-now())),...(scope&&deps.metadata?deps.metadata(scope):{platform:'unknown' as const,capabilities:{staticPreview:false,taskDirectoryBinding:false}})});
-  function invalidate(scope:LocalDeviceReadinessScope){const key=JSON.stringify([scope.workspaceId,scope.userId,scope.deviceId,scope.installationId]);cache.delete(key);const pending=inflight.get(key);if(pending)pending.generation.invalidated=true;}
+  function invalidate(scope:LocalDeviceReadinessScope){const key=JSON.stringify([scope.workspaceId,scope.userId,scope.deviceId,scope.installationId,scope.projectId]);cache.delete(key);const pending=inflight.get(key);if(pending)pending.generation.invalidated=true;}
   async function inspect(scope:LocalDeviceReadinessScope,options:{fresh?:boolean}={}):Promise<LocalDeviceReadiness> {
-    const key=JSON.stringify([scope.workspaceId,scope.userId,scope.deviceId,scope.installationId]);
+    const key=JSON.stringify([scope.workspaceId,scope.userId,scope.deviceId,scope.installationId,scope.projectId]);
     let access:{busy:boolean};
     try{access=await deps.authorize(scope);}catch(error){invalidate(scope);throw error;}
     const token=deps.connectionToken(scope);
@@ -93,8 +95,15 @@ export function createLocalDeviceReadiness(deps:LocalDeviceReadinessDependencies
 export function localDeviceReadinessScope(req:Request):LocalDeviceReadinessScope {
   return{workspaceId:req.workspaceId!,userId:req.user!.id,deviceId:req.oneKeyDeviceId!,installationId:req.oneKeyInstallationId};
 }
+export function folderRequestScope(req:Request):LocalDeviceReadinessScope {
+  const scope=localDeviceReadinessScope(req);
+  const {projectId}=req.query;
+  if(projectId===undefined)return scope;
+  if(typeof projectId!=='string'||!/^[a-zA-Z0-9_-]{1,96}$/.test(projectId))throw new Error('项目编号无效，请重新打开项目');
+  return {...scope,projectId};
+}
 export function installLocalDeviceReadinessRoute(app:Express,keyAuth:readonly RequestHandler[],checker:ReturnType<typeof createLocalDeviceReadiness>){
   // Include authentication failures: an offline response must not be cached either.
   app.get('/api/me/local-device/readiness',(_req,res,next)=>{res.setHeader('Cache-Control','no-store');next();},...keyAuth,
-    asyncRoute(async(req,res)=>res.json(await checker.inspect(localDeviceReadinessScope(req),{fresh:req.query.fresh==='1'}))));
+    asyncRoute(async(req,res)=>res.json(await checker.inspect(folderRequestScope(req),{fresh:req.query.fresh==='1'}))));
 }

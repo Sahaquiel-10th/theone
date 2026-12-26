@@ -6,7 +6,7 @@ export type User = {
   methodLibrary?:import('./personalMethods.js').StoredMethodLibrary; qualityPreferences?:import('./modelQuality.js').QualityPreference[]; industry?:import('./industryState.js').IndustryState; teaching?:import('./teachingTypes.js').TeachingState; contextPreferences?:import('./runtimeContext.js').ContextPreferences[]; attentionStates?:import('./attention.js').AttentionState[]; featureBudgetPolicies?: import('./featurePricing.js').FeatureBudgetPolicy[]; id: string; oneNumber?: string; username: string; passwordHash: string; role: Role; defaultWorkspaceId: string; profile?: import("./betaProfile.js").AccountProfile; preferredModelId?: string; enabled: boolean; createdAt: string; featureCredentials?: import("./featureCredentials.js").FeatureCredential[]; registrationOrigin?:'visitor'|'wechat'; visitorAuthVersion?:number;analyticsExcluded?:boolean };
 export type Workspace = { id: string; name: string; slug: string; kind?: "personal" | "company"; revision?: number; status: "active" | "suspended"; company?: { agreementRef: string; billing: "bank_transfer"; allowPublicSharing: boolean }; createdAt: string; updatedAt: string };
 export type WorkspaceMember = { id: string; workspaceId: string; userId: string; role: "owner" | "member"; status?: "active" | "disabled"; permissions?: { knowledgeConnectionIds: string[]; featureIds: string[]; powerLimitMicros?: number }; createdAt: string };
-export type ConversationFolder = { id: string; workspaceId: string; userId: string; name: string; createdAt: string };
+export type ConversationFolder = { pinned?: boolean; id: string; workspaceId: string; userId: string; name: string; createdAt: string };
 
 export type ModelConfig = {
   nativeSearchMode?: 'explicit';
@@ -43,6 +43,11 @@ export type MessageRecord = Required<Pick<Message, "id" | "role" | "content" | "
 };
 
 export type Conversation = {
+  /** Explicitly created under the project-aware UI, even outside a project. */
+  projectChat?: boolean;
+  projectAutoTitle?: boolean;
+  /** Reference to an explicitly copied text-only snapshot of an assistant topic. */
+  sourceTopic?: { mainId: string; topicId: string; latestMessageId: string };
   /** Active topic on ONE's main conversation, original topic on a delegated task. */
   topicId?: string;
   notionDocument?: { connectionId: string; grantId: string; parentId: string; pageId?: string; url?: string };
@@ -209,6 +214,8 @@ export type ConnectorAuthorizationSession = {
 
 export type ExecutionTaskStatus = "queued" | "selecting_target" | "running" | "completed" | "failed" | "cancelled";
 export type ExecutionTask = {
+  /** Server-side folder binding as of the original local execution. */
+  projectId?: string;
   proposal?: import('./localProposal.js').LocalProposal;
   batchBudget?: import('./executionBatchBudget.js').ExecutionBatchBudget;
   id: string; workspaceId: string; userId: string; conversationId: string; sourceMessageId: string;

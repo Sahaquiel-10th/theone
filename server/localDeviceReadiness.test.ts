@@ -89,13 +89,17 @@ test('invalidating changed settings prevents an old inflight probe from restorin
   f.checker.invalidate(scope);complete(folder);assert.equal((await work).reason,'unknown');
 });
 
-async function realReadOnlyDevice(t:test.TestContext){
+async function realReadOnlyDevice(t:test.TestContext, projects=false){
   const pair=crypto.generateKeyPairSync('ed25519'),db:any={users:[{id:scope.userId,enabled:true,defaultWorkspaceId:scope.workspaceId}],workspaces:[{id:scope.workspaceId,status:'active'}],workspaceMembers:[{userId:scope.userId,workspaceId:scope.workspaceId,status:'active'}],oneKeyDevices:[{id:scope.deviceId,userId:scope.userId,workspaceId:scope.workspaceId,status:'active',publicKey:pair.publicKey.export({type:'spki',format:'pem'}).toString()}],executionTasks:[],auditLogs:[]};
+  db.conversationFolders=[
+    {...scope,id:'mine'}, {...scope,id:'mine2'},
+    {...scope,id:'foreign',workspaceId:'other'}, {...scope,id:'other',userId:'other'},
+  ];
   const store:any={read:async()=>structuredClone(db),mutate:async(fn:any)=>fn(db)},presence=new OneKeyPresence(store),app=express(),server=createServer(app);
   presence.attach(server);server.listen(0,'127.0.0.1');await once(server,'listening');const origin=`http://127.0.0.1:${(server.address() as any).port}`;
   const socket=new WebSocket(`${origin.replace('http','ws')}/api/one-key/launcher?deviceId=${scope.deviceId}&installationId=${scope.installationId}`),challenge=JSON.parse((await once(socket,'message'))[0].toString());
   const sign=(nonce:string)=>crypto.sign(null,Buffer.from(nonce,'base64url'),pair.privateKey).toString('base64url');
-  const authenticated=once(socket,'message');socket.send(JSON.stringify({type:'auth_response',challengeId:challenge.challengeId,signature:sign(challenge.nonce),capabilities:['local_configuration_v1','managed_codex_v1'],platform:'macos',architecture:'arm64',launcherVersion:'0.4.27',updateProtocol:1}));await authenticated;
+  const authenticated=once(socket,'message');socket.send(JSON.stringify({type:'auth_response',challengeId:challenge.challengeId,signature:sign(challenge.nonce),capabilities:['local_configuration_v1','managed_codex_v1',...(projects?['project_folder_v1']:[])],platform:'macos',architecture:'arm64',launcherVersion:'0.4.27',updateProtocol:1}));await authenticated;
   const messages:any[]=[];let reply=true,proof=true;
   socket.on('message',raw=>{const m=JSON.parse(raw.toString());messages.push(m);if(m.type==='request_challenge'&&proof)socket.send(JSON.stringify({type:'proof_response',challengeId:m.challengeId,signature:sign(m.nonce)}));
     if(reply&&m.type==='local_configuration')socket.send(JSON.stringify({type:'local_ready',taskId:'device_settings',requestId:m.requestId,...folder}));
@@ -104,8 +108,9 @@ async function realReadOnlyDevice(t:test.TestContext){
   const checker=createLocalDeviceReadiness({authorize:async s=>assertLocalDeviceReadinessScope(await store.read(),s),connectionToken:s=>presence.readinessConnectionToken(s.deviceId,s.installationId),probeFolder:(s,signal)=>presence.localConfiguration(s,false,{signal,timeoutMs:100}),probeExecutor:(s,signal)=>presence.managedExecutor(s,catalog,false,true,{signal,timeoutMs:100}),timeoutMs:50});
   installLocalDeviceReadinessRoute(app,[auth('qa-secret',{store,oneKeyPresence:presence}),requireOneKeySession],checker);
   t.after(async()=>{socket.terminate();await presence.close();await new Promise<void>(resolve=>server.close(()=>resolve()));});
-  const request=(changes:object={})=>fetch(`${origin}/api/me/local-device/readiness`,{headers:{Authorization:`Bearer ${signToken({sub:scope.userId,...scope,...changes},'qa-secret')}`}});
-  return{checker,presence,messages,request,setReply(value:boolean){reply=value;},setProof(value:boolean){proof=value;},
+  app.use((_err:Error,_req:express.Request,res:express.Response,_next:express.NextFunction)=>res.status(409).json({error:"unavailable"}));
+  const request=(changes:object={},query="")=>fetch(`${origin}/api/me/local-device/readiness${query}`,{headers:{Authorization:`Bearer ${signToken({sub:scope.userId,...scope,...changes},'qa-secret')}`}});
+  return{checker,presence,messages,request,db,setReply(value:boolean){reply=value;},setProof(value:boolean){proof=value;},
     answerProof(m:any){socket.send(JSON.stringify({type:'proof_response',challengeId:m.challengeId,signature:sign(m.nonce)}));},
     async disconnect(){const closed=once(socket,'close');socket.close();await closed;for(let i=0;i<100&&presence.isConnected(scope.deviceId,scope.installationId);i++)await new Promise(resolve=>setTimeout(resolve,1));}};
 }
@@ -136,4 +141,30 @@ test('disconnect after a successful owner HTTP check cannot return cached ready 
   const f=await realReadOnlyDevice(t);assert.equal((await (await f.request()).json() as any).ready,true);await f.disconnect();
   assert.equal((await f.checker.inspect(scope)).reason,'offline');
   const response=await f.request();assert.equal(response.status,428);assert.equal(response.headers.get('cache-control'),'no-store');assert.doesNotMatch(await response.text(),/QA\/synthetic|"ready":true/);
+});
+
+test('project readiness routes scope native proofs to the exact membership and reauthorize on cached probes',async t=>{
+  const f=await realReadOnlyDevice(t,true);
+  const read=(id:string)=>f.request({},'?projectId='+id);
+  const frames=()=>f.messages.filter(m=>m.type==='local_configuration');
+  for(const id of ['foreign','other','missing','mine&projectId=mine2',''])assert.equal((await read(id)).ok,false);
+  assert.equal(frames().length,0);
+  for(const id of ['mine','mine2'])assert.equal((await read(id)).ok,true);
+  assert.equal(frames().length,2);
+  assert.notEqual(frames()[0].projectKey,frames()[1].projectKey);
+  for(const frame of frames()){
+    assert.equal(frame.change,false);
+    assert.match(frame.projectKey,/^[0-9a-f]{64}$/);
+  }
+  f.db.conversationFolders[0].userId='other';
+  assert.equal((await read('mine')).ok,false);
+  assert.equal(frames().length,2);
+});
+
+test('authenticated old launcher receives no Key-wide command for a project folder',async t=>{
+  const f=await realReadOnlyDevice(t);
+  const state=await (await f.request({},'?projectId=mine')).json() as any;
+  assert.equal(state.ready,false);
+  assert.equal(state.folder.state,'unknown');
+  assert.equal(f.messages.some(m=>m.type==='local_configuration'),false);
 });

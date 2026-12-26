@@ -79,6 +79,8 @@ struct SocketMessage: Decodable {
     let envelope: SignedRuntimeUpdate?
     let gateway: CodexGatewayConfiguration?
     let taskBinding: ExecutionTaskBinding?
+    let projectKey: String?
+    let expectedRoot: String?
     let previewPath: String?
     let proposalDigest: String?
     let owner: ExecutionOwner?
@@ -96,7 +98,7 @@ struct SocketAuthResponse: Encodable {
     let type: String
     let challengeId: String
     let signature: String
-    let capabilities = ["runtime_update_v1", "local_configuration_v1", "local_tools_v1", "codex_exec_v1", "execution_round_v1", "codex_gateway_v1", "managed_codex_v1", "static_preview_v1", "static_preview_status_v1", "proposal_review_v1", "execution_terminal_receipt_v1", "task_directory_binding_v1"]
+    let capabilities = ["runtime_update_v1", "project_folder_v1", "local_configuration_v1", "local_tools_v1", "codex_exec_v1", "execution_round_v1", "codex_gateway_v1", "managed_codex_v1", "static_preview_v1", "static_preview_status_v1", "proposal_review_v1", "execution_terminal_receipt_v1", "task_directory_binding_v1"]
     let platform = "macos"
     let architecture: String
     let launcherVersion: String
@@ -687,8 +689,8 @@ final class ExecutionProjectPicker {
 }
 
 @MainActor
-func executionProject(deviceId: String, change: Bool = false, attemptId: String? = nil) throws -> String? {
-  try MacWorkFolderConfiguration.resolve(defaults: oneDefaults(), deviceId: deviceId, change: change) {
+func executionProject(deviceId: String, projectKey: String? = nil, change: Bool = false, attemptId: String? = nil, valid: () -> Bool = { true }) throws -> String? {
+  try MacWorkFolderConfiguration.resolve(defaults: oneDefaults(), deviceId: deviceId, projectKey: projectKey, change: change) {
     let picker = ExecutionProjectPicker.shared, request = attemptId ?? "settings-\(UUID().uuidString)"
     guard picker.ownership.begin(request) else { throw LocalFileFailure.message("电脑上还有一个文件夹选择窗口。请先完成或取消该窗口，本轮尚未操作文件。") }
     defer { picker.panel = nil; picker.ownership.finish(request) }
@@ -697,11 +699,16 @@ func executionProject(deviceId: String, change: Bool = false, attemptId: String?
     picker.panel = panel
     panel.title = "选择 ONE 工作文件夹"
     panel.message = "ONE 默认在这里做文件，以后可以在设置中更换。选择后，ONE 的文件工具可以在这里读取和按要求创建、修改文件，不代表全盘授权；其他执行工具仍受各自权限限制。"
+    if projectKey != nil {
+        panel.title = "选择项目文件夹"
+        panel.message = "可新建文件夹，或选择已有文件夹。ONE 将在这里按要求读取、创建和修改本项目的文件。可以在项目里更换。"
+    }
+    panel.canCreateDirectories = true
     panel.prompt = "在这里工作"
     panel.canChooseDirectories = true
     panel.canChooseFiles = false
     panel.allowsMultipleSelection = false
-    guard panel.runModal() == .OK, let path = panel.url?.path else { return nil }
+    guard panel.runModal() == .OK, valid(), let path = panel.url?.path else { return nil }
     return path
   }
 }
@@ -894,7 +901,7 @@ final class CodexExecutionRunner: @unchecked Sendable {
         } catch { receiptDiagnostic(.acknowledgementRejected) }
     }
 
-    func start(taskId: String, instruction: String, resume: Bool, round: Int, attemptId: String, owner: ExecutionOwner, gateway: CodexGatewayConfiguration? = nil, taskBinding: ExecutionTaskBinding? = nil) {
+    func start(taskId: String, instruction: String, resume: Bool, round: Int, attemptId: String, owner: ExecutionOwner, gateway: CodexGatewayConfiguration? = nil, taskBinding: ExecutionTaskBinding? = nil, projectKey: String? = nil) {
         guard self.owner == owner else { receiptDiagnostic(.acknowledgementRejected); return }
         let identity = ExecutionReceiptIdentity(workspaceId: owner.workspaceId, userId: owner.userId, deviceId: deviceId, installationId: installationId(), attemptId: attemptId, taskId: taskId, round: round)
         do {
@@ -916,7 +923,7 @@ final class CodexExecutionRunner: @unchecked Sendable {
             Task { await send(taskId: taskId, kind: "error", text: "上一轮的本机进程或授权窗口尚未退出，请关闭窗口后再执行；本次未启动，也不会自动重跑。", status: "failed", identity: identity) }
             return
         }
-        Task { await self.run(taskId: taskId, instruction: instruction, resume: resume, gateway: gateway, identity: identity, taskBinding: taskBinding) }
+        Task { await self.run(taskId: taskId, instruction: instruction, resume: resume, gateway: gateway, identity: identity, taskBinding: taskBinding, projectKey: projectKey) }
     }
 
     func cancel(taskId: String, attemptId: String, round: Int) {
@@ -995,7 +1002,7 @@ final class CodexExecutionRunner: @unchecked Sendable {
             status: stopped ? "cancelled" : status, identity: identity)
     }
 
-    private func run(taskId: String, instruction: String, resume: Bool, gateway: CodexGatewayConfiguration?, identity: ExecutionReceiptIdentity, taskBinding: ExecutionTaskBinding?) async {
+    private func run(taskId: String, instruction: String, resume: Bool, gateway: CodexGatewayConfiguration?, identity: ExecutionReceiptIdentity, taskBinding: ExecutionTaskBinding?, projectKey: String?) async {
         func report(taskId: String, kind: String, text: String? = nil, providerThreadId: String? = nil, targetName: String? = nil, status: String? = nil, error: String? = nil) async {
             await send(taskId: taskId, kind: kind, text: text, providerThreadId: providerThreadId, targetName: targetName, status: status, identity: identity, error: error)
         }
@@ -1028,6 +1035,10 @@ final class CodexExecutionRunner: @unchecked Sendable {
             return
         }
         if let taskBinding {
+            guard taskBinding.projectKey == projectKey else {
+                await finishPreparation(identity: identity, text: "执行任务与项目授权不一致，本轮未操作文件。")
+                return
+            }
             do {
                 let restored = try taskBinding.authorizedRoot(defaults: oneDefaults(), workspaceId: owner.workspaceId,
                     userId: owner.userId, deviceId: deviceId, installationId: installationId(), taskId: taskId, requireThread: resume)
@@ -1039,18 +1050,18 @@ final class CodexExecutionRunner: @unchecked Sendable {
         }
         var projectPath = synchronized { projectPaths[taskId] }
         let configuredPath: String?
-        do { configuredPath = try MacWorkFolderConfiguration.configured(defaults: oneDefaults(), deviceId: deviceId) }
+        do { configuredPath = try MacWorkFolderConfiguration.configured(defaults: oneDefaults(), deviceId: deviceId, projectKey: projectKey) }
         catch {
             await finishPreparation(identity: identity, text: error.localizedDescription)
             return
         }
-        if let projectPath, let configuredPath, projectPath != configuredPath {
+        if let projectPath, projectPath != configuredPath {
             await finishPreparation(identity: identity, text: "ONE 工作文件夹已更换。请回到这件事继续，本轮不会在原文件夹里执行。")
             return
         }
         if projectPath == nil {
             await report(taskId: taskId, kind: "status", text: configuredPath == nil ? "请在电脑上选择工作文件夹" : "正在确认已选择的工作目录：\(configuredPath!)", status: "selecting_target")
-            do { projectPath = try await executionProject(deviceId: deviceId, attemptId: identity.attemptId) }
+            do { projectPath = try await executionProject(deviceId: deviceId, projectKey: projectKey, attemptId: identity.attemptId) }
             catch {
                 await finishPreparation(identity: identity, text: error.localizedDescription)
                 return
@@ -1502,22 +1513,25 @@ final class CodexExecutionRunner: @unchecked Sendable {
 
 @MainActor
 final class MacLocalExecutor {
-    private var roots = [String: String]()
+    private var roots = [String: (path: String, projectKey: String?)]()
     private var cancelled = Set<String>()
     private let deviceId: String
     private let credentialUrl: URL
     init(deviceId: String, credentialUrl: URL) { self.deviceId = deviceId; self.credentialUrl = credentialUrl }
     func cancel(_ taskId: String) { cancelled.insert(taskId) }
-    func prepare(_ taskId: String) throws -> String {
+    func prepare(_ taskId: String, projectKey: String?, expectedRoot: String?, valid: () -> Bool) throws -> String {
         cancelled.remove(taskId)
-        guard let path = try executionProject(deviceId: deviceId) else { throw LauncherError.message("已取消目录授权，尚未操作文件") }
-        roots[taskId] = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
-        return roots[taskId]!
+        guard let path = try executionProject(deviceId: deviceId, projectKey: projectKey, valid: valid) else { throw LauncherError.message("已取消目录授权，尚未操作文件") }
+        guard valid(), expectedRoot == nil || expectedRoot == path else { throw LauncherError.message("项目文件夹已变化，本轮未操作文件。") }
+        roots[taskId] = (path, projectKey)
+        return path
     }
-    func execute(_ taskId: String, tool: String, args: LocalFileArguments) throws -> String {
+    func execute(_ taskId: String, tool: String, args: LocalFileArguments, projectKey: String?, expectedRoot: String?) throws -> String {
         try args.validate(tool: tool)
         guard try loadCredential(credentialUrl).deviceId == deviceId else { throw LauncherError.message("ONE Key 已断开，未操作") }
-        guard !cancelled.contains(taskId), let root = roots[taskId], root == oneDefaults().string(forKey: "one.execution.project.\(deviceId)") else { throw LauncherError.message("执行已停止或授权目录已变化，未操作") }
+        guard !cancelled.contains(taskId), let entry = roots[taskId], entry.projectKey == projectKey,
+              let root = try MacWorkFolderConfiguration.configured(defaults: oneDefaults(), deviceId: deviceId, projectKey: projectKey),
+              entry.path == root, projectKey == nil || expectedRoot == root else { throw LauncherError.message("执行已停止或授权目录已变化，未操作") }
         let files = try MacLocalFiles(root: root), path = args.path ?? "."
         if tool == "write_file" || tool == "replace_in_file" {
             NSApplication.shared.activate(ignoringOtherApps: true)
@@ -1527,7 +1541,7 @@ final class MacLocalExecutor {
             if alert.runModal() != .alertFirstButtonReturn { throw LauncherError.message("用户拒绝文件操作，未修改") }
             if cancelled.contains(taskId) { throw LauncherError.message("执行已停止，未修改") }
             guard try loadCredential(credentialUrl).deviceId == deviceId else { throw LauncherError.message("ONE Key 已断开，未修改") }
-            guard root == oneDefaults().string(forKey: "one.execution.project.\(deviceId)") else { throw LauncherError.message("授权目录已变化，未修改") }
+            guard root == (try MacWorkFolderConfiguration.configured(defaults: oneDefaults(), deviceId: deviceId, projectKey: projectKey)) else { throw LauncherError.message("授权目录已变化，未修改") }
         }
         switch tool {
         case "list_files": return try files.list(path, depth: min(4, max(1, args.maxDepth ?? 2))).joined(separator: "\n")
@@ -1634,7 +1648,7 @@ func serveProofs(_ transport: LauncherLiveSocket, credentialUrl: URL, deviceId: 
             Task { @MainActor in
                 guard transport.active, !Task.isCancelled else { return }
                 do {
-                    let selected = message.change == true ? try executionProject(deviceId: deviceId, change: true) : try MacWorkFolderConfiguration.configured(defaults: oneDefaults(), deviceId: deviceId)
+                    let selected = message.change == true ? try executionProject(deviceId: deviceId, projectKey: message.projectKey, change: true, valid: { transport.active && !Task.isCancelled }) : try MacWorkFolderConfiguration.configured(defaults: oneDefaults(), deviceId: deviceId, projectKey: message.projectKey)
                     guard transport.active, !Task.isCancelled else { return }
                     let response = LocalConfigurationResponse(type: message.change == true && selected == nil ? "local_error" : "local_ready", taskId: "device_settings", requestId: requestId, targetName: selected, output: selected ?? "", error: message.change == true && selected == nil ? "已取消选择，原授权目录保持不变" : nil)
                     if let data = try? JSONEncoder().encode(response) { try? await transport.send(.string(String(decoding: data, as: UTF8.self))) }
@@ -1689,9 +1703,9 @@ func serveProofs(_ transport: LauncherLiveSocket, credentialUrl: URL, deviceId: 
                 }
             }
         } else if message.type == "execution_start", let taskId = message.taskId, let instruction = message.instruction, let round = message.round, let attemptId = message.attemptId, let owner = message.owner {
-            execution.start(taskId: taskId, instruction: instruction, resume: false, round: round, attemptId: attemptId, owner: owner, gateway: message.gateway, taskBinding: message.taskBinding)
+            execution.start(taskId: taskId, instruction: instruction, resume: false, round: round, attemptId: attemptId, owner: owner, gateway: message.gateway, taskBinding: message.taskBinding, projectKey: message.projectKey)
         } else if message.type == "execution_continue", let taskId = message.taskId, let instruction = message.instruction, let round = message.round, let attemptId = message.attemptId, let owner = message.owner {
-            execution.start(taskId: taskId, instruction: instruction, resume: true, round: round, attemptId: attemptId, owner: owner, gateway: message.gateway, taskBinding: message.taskBinding)
+            execution.start(taskId: taskId, instruction: instruction, resume: true, round: round, attemptId: attemptId, owner: owner, gateway: message.gateway, taskBinding: message.taskBinding, projectKey: message.projectKey)
         } else if message.type == "execution_cancel", let taskId = message.taskId, let attemptId = message.attemptId, let round = message.round {
             execution.cancel(taskId: taskId, attemptId: attemptId, round: round)
         } else if message.type == "execution_cancel", let taskId = message.taskId, message.attemptId == nil {
@@ -1703,7 +1717,7 @@ func serveProofs(_ transport: LauncherLiveSocket, credentialUrl: URL, deviceId: 
             Task { @MainActor in
                 guard transport.active, !Task.isCancelled else { return }
                 do {
-                    let root = try localExecutor.prepare(taskId)
+                    let root = try localExecutor.prepare(taskId, projectKey: message.projectKey, expectedRoot: message.expectedRoot, valid: { transport.active && !Task.isCancelled })
                     guard transport.active, !Task.isCancelled else { return }
                     let response = LocalConfigurationResponse(type: "local_ready", taskId: taskId, requestId: requestId, targetName: root, output: "files_only", error: nil)
                     try await transport.send(.string(String(decoding: JSONEncoder().encode(response), as: UTF8.self)))
@@ -1716,7 +1730,7 @@ func serveProofs(_ transport: LauncherLiveSocket, credentialUrl: URL, deviceId: 
             Task { @MainActor in
                 guard transport.active, !Task.isCancelled else { return }
                 do {
-                    let output = try localExecutor.execute(taskId, tool: tool, args: arguments)
+                    let output = try localExecutor.execute(taskId, tool: tool, args: arguments, projectKey: message.projectKey, expectedRoot: message.expectedRoot)
                     let response = LocalConfigurationResponse(type: "tool_result", taskId: taskId, requestId: requestId, targetName: nil, output: String(output.prefix(120000)), error: nil)
                     try await transport.send(.string(String(decoding: JSONEncoder().encode(response), as: UTF8.self)))
                 } catch {

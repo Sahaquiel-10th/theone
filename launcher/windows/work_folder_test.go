@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -149,5 +150,36 @@ func TestDeviceScopedSavedFoldersAreNotInferredFromAnotherDevice(t *testing.T) {
 	}, func(value string) error { byDevice["key-b"] = value; return nil })
 	if err != nil || root != "folder-b" || choices != 1 || byDevice["key-a"] != "folder-a" {
 		t.Fatal("another Key reused authorization", root, choices, err)
+	}
+}
+
+func TestProjectFolderScopeAndRedirects(t *testing.T) {
+	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	seen := map[string]bool{}
+	for _, entry := range [][2]string{{"key", a}, {"key", b}, {"other", a}} {
+		id, e := projectWorkspaceID(entry[0], entry[1])
+		if e != nil || seen[id] || id == "key" {
+			t.Fatal("project storage collision", id, e)
+		}
+		seen[id] = true
+	}
+	for _, invalid := range []string{"", a[1:], "../" + a, a[:63] + "X"} {
+		if _, e := projectWorkspaceID("key", invalid); e == nil {
+			t.Fatal("invalid project token accepted")
+		}
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !projectRootAvailable(root) {
+		t.Fatal("project directory unavailable")
+	}
+	denied := filepath.Join(root, ".codex")
+	if err := os.Mkdir(denied, 0700); err != nil || projectRootAvailable(denied) {
+		t.Fatal("protected directory accepted", err)
+	}
+	if link := filepath.Join(root, "redirect"); os.Symlink(root, link) == nil && projectRootAvailable(link) {
+		t.Fatal("redirected project accepted")
 	}
 }

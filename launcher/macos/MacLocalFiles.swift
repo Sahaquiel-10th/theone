@@ -57,8 +57,17 @@ func scheduleWorkFolderCancellation(_ cancel: @escaping @Sendable () -> Void) {
 enum MacWorkFolderConfiguration {
     static func key(_ deviceId: String) -> String { "one.execution.project.\(deviceId)" }
 
-    static func configured(defaults: UserDefaults, deviceId: String) throws -> String? {
-        guard let saved = defaults.string(forKey: key(deviceId)) else { return nil }
+    // The server derives projectKey from the exact member, installation,
+    // Key and project. A malformed key must never select the default folder.
+    static func storageKey(_ deviceId: String, _ projectKey: String?) throws -> String {
+        guard let projectKey else { return key(deviceId) }
+        guard projectKey.utf8.count == 64, projectKey.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+        else { throw LocalFileFailure.message("项目授权无效，请重新打开项目。") }
+        return "one.execution.folder.\(deviceId).\(projectKey)"
+    }
+
+    static func configured(defaults: UserDefaults, deviceId: String, projectKey: String? = nil) throws -> String? {
+        guard let saved = defaults.string(forKey: try storageKey(deviceId, projectKey)) else { return nil }
         let canonical = URL(fileURLWithPath: saved).resolvingSymlinksInPath().path
         guard canonical == URL(fileURLWithPath: saved).standardizedFileURL.path else {
             throw LocalFileFailure.message("已选的 ONE 工作文件夹位置发生变化。请在设置 → 本机执行中重新选择；本轮尚未操作文件。")
@@ -66,11 +75,12 @@ enum MacWorkFolderConfiguration {
         return try available(canonical)
     }
 
-    static func resolve(defaults: UserDefaults, deviceId: String, change: Bool = false, choose: () throws -> String?) throws -> String? {
-        if !change, let saved = try configured(defaults: defaults, deviceId: deviceId) { return saved }
+    static func resolve(defaults: UserDefaults, deviceId: String, projectKey: String? = nil, change: Bool = false, choose: () throws -> String?) throws -> String? {
+        let storageKey = try storageKey(deviceId, projectKey)
+        if !change, let saved = try configured(defaults: defaults, deviceId: deviceId, projectKey: projectKey) { return saved }
         guard let selected = try choose() else { return nil }
         let canonical = try available(URL(fileURLWithPath: selected).resolvingSymlinksInPath().path)
-        let storageKey = key(deviceId), previous = defaults.string(forKey: storageKey)
+        let previous = defaults.string(forKey: storageKey)
         defaults.set(canonical, forKey: storageKey)
         guard defaults.synchronize() else {
             if let previous { defaults.set(previous, forKey: storageKey) } else { defaults.removeObject(forKey: storageKey) }
@@ -103,6 +113,7 @@ struct ExecutionTaskBinding: Codable, Equatable {
     let taskId: String
     let targetName: String
     let providerThreadId: String?
+    var projectKey: String? = nil
 
     func authorizedRoot(defaults: UserDefaults, workspaceId: String, userId: String,
                         deviceId: String, installationId: String, taskId: String,
@@ -114,7 +125,7 @@ struct ExecutionTaskBinding: Codable, Equatable {
         }
         guard targetName.hasPrefix("/"), targetName.utf8.count <= 16_384,
               !targetName.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
-              let root = try MacWorkFolderConfiguration.configured(defaults: defaults, deviceId: deviceId),
+              let root = try MacWorkFolderConfiguration.configured(defaults: defaults, deviceId: deviceId, projectKey: projectKey),
               targetName == root else {
             throw LocalFileFailure.message("原任务的工作文件夹与当前授权不一致或暂时不可用。请在设置中明确恢复原文件夹后再继续或预览；不会改用当前文件夹。")
         }

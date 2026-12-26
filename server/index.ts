@@ -1,3 +1,5 @@
+import {checkExpectedProject,executionProjectKey,originalProjectTask} from './projectFolder.js';
+import {folderRequestScope} from './localDeviceReadiness.js';
 import {chatModelCatalogue, saveChatModel, selectedChatModel} from './chatModelPreference.js';
 import {qualityStatus,saveQuality} from './modelQuality.js';
 import {installStudentLearningRoutes} from './studentLearningRoutes.js';
@@ -82,6 +84,7 @@ import {classifyCoordinatorFailure} from './coordinatorFailures.js';
 import { prepareAttachmentContext, fullDocumentIntent } from "./attachmentRetrieval.js";
 import { beginChatOperation, bindChatOperationConversation, completeChatOperation, failChatOperationInMutation, getChatOperationResult, ChatOperationError } from "./chatOperations.js";
 import { setConversationArchive } from './taskActivity.js';
+import { checkLocalProjectChange, installProjectRoutes, moveProjectChat } from './projectRoutes.js';
 import { completeOnboardingOnChat, BetaInputError } from "./betaProfile.js";
 import {initializeCompanion,companionPrompt} from './oneCompanion.js';
 import { ownBetaFeedback, saveBetaFeedback, adminBetaFeedback } from "./betaFeedback.js";
@@ -104,7 +107,7 @@ import { installImaRoutes } from "./imaRoutes.js";
 import { installFeishuRoutes } from "./feishuRoutes.js";
 import { connectorRoutes } from "./connectorRoutes.js";
 import { AuthorizationSessionError, AuthorizationSessions, getNoteAuthorizationView, getNoteExpiredMessage } from "./connectors/authorizationSessions.js";
-import { appendExecutionEvent, buildExecutionCompilerMessages, executionHandoffs, saveExecutionInput, messagesThrough, publicExecutionTask, taskEvents, executionTrace, executionReceipts, saveExecutionReceipt, executionTerminal, assertLocalExecutionAvailable, assertContinuationRound, ExecutionRoundChangedError } from "./executionService.js";
+import { appendExecutionEvent, buildExecutionCompilerMessages, executionHandoffs, saveExecutionInput, saveExecutionFollowUp, messagesThrough, publicExecutionTask, taskEvents, executionTrace, executionReceipts, saveExecutionReceipt, executionTerminal, assertLocalExecutionAvailable, assertContinuationRound, ExecutionRoundChangedError } from "./executionService.js";
 import { buildDirectExecutionInstruction } from "./directExecutionInstruction.js";
 import {installExecutionReconciliationRoutes} from './executionReconciliationRoutes.js';
 import { adminUsageSummaries, adminUserUsageDetail } from "./adminUsage.js";
@@ -281,7 +284,17 @@ const localDeviceReadiness=createLocalDeviceReadiness({
   probeExecutor:(scope,signal)=>oneKeyPresence.managedExecutor(scope,runtime=>managedExecutorDistribution.release(runtime),false,codexGateway.enabled(),{signal,timeoutMs:5_000}),
 });
 installLocalDeviceReadinessRoute(app,keyAuth,localDeviceReadiness);
-const inspectLocalReadiness=(req:express.Request,options?:{fresh?:boolean})=>localDeviceReadiness.inspect(localDeviceReadinessScope(req),options);
+const inspectLocalReadiness=async(req:express.Request,options?:{fresh?:boolean})=>{
+  const scope=localDeviceReadinessScope(req);
+  const cid=req.params?.id??req.body?.boundTaskId;
+  if(typeof cid==='string'&&cid){
+    const db=await store.read();
+    const conversation=db.conversations.find(c=>c.id===cid&&c.workspaceId===scope.workspaceId&&c.userId===scope.userId);
+    if(!conversation)throw new CoordinatorLocalError('local_binding_changed',409);
+    scope.projectId=conversation.folderId;
+  }
+  return localDeviceReadiness.inspect(scope,options);
+};
 installTeachingRoutes(app, keyAuth, store, { verifyKey: confirmKeyBeforeModel, directory: uploadDir });
 installStudentLearningRoutes(app,keyAuth,store,{verifyKey:confirmKeyBeforeModel});
 installTeachingFileRoutes(app, keyAuth, store, uploadDir, attachmentService);
@@ -440,6 +453,7 @@ app.post("/api/me/recharge-orders", ...keyAuth, (_req, res) => {
 });
 app.get("/api/capabilities", ...keyAuth, asyncRoute(async (_req, res) => res.json({ attachments: { enabled: true, maxFiles: attachmentMaxFiles, maxBytes: attachmentMaxBytes, imageMaxBytes: ATTACHMENT_IMAGE_MAX_BYTES, extensions: ["png", "jpg", "jpeg", "webp", "gif", "pdf", "docx", "xls", "xlsx", "csv", "txt", "md", "json", "pptx"] }, webSearch: { enabled: publicWebSearch.enabled(await store.read()) }, knowledge: { providers: ["getnote", "notion", "yinxiang", "flowus", "flomo", "ima"] } })));
 
+installProjectRoutes(app, keyAuth, store);
 app.get("/api/folders", ...keyAuth, asyncRoute(async (req, res) => { const db = await store.read(); res.json({ folders: db.conversationFolders.filter((item) => item.workspaceId === req.workspaceId && item.userId === req.user!.id).sort((a, b) => a.createdAt.localeCompare(b.createdAt)) }); }));
 app.post("/api/folders", ...keyAuth, asyncRoute(async (req, res) => {
   const folder: ConversationFolder = { id: uid("fld"), workspaceId: req.workspaceId!, userId: req.user!.id, name: requiredString(req.body.name, "文件夹名称").slice(0, 48), createdAt: now() };
@@ -539,6 +553,13 @@ app.post("/api/chat", ...keyAuth, asyncRoute(async (req, res) => {
   let selectedSkill:LegacySkillSnapshot|undefined;
   let operation:Awaited<ReturnType<typeof beginChatOperation>>;
   const verifySelectedSkill=(db:Database)=>{if(selectedSkill)verifyLegacySkillSelection(db,scope,selectedSkill);};
+  const requestedFolder = (db: Database) => {
+    const id = req.body.folderId;
+    if (id == null || id === "") return undefined;
+    if (typeof id !== "string" || !db.conversationFolders.some(f => f.id === id && f.workspaceId === scope.workspaceId && f.userId === scope.userId))
+      throw new FeatureConfigError("找不到这个项目，请刷新后再试。", 404);
+    return id;
+  };
   try {
   skillInput=legacySkillSelectionInput(req.body);
   operation = await beginChatOperation(store, { ...scope, requestId: res.locals.requestId, conversationId,
@@ -550,6 +571,7 @@ app.post("/api/chat", ...keyAuth, asyncRoute(async (req, res) => {
       // The legacy endpoint assembles full history. Only the coordinator
       // understands topic boundaries and checks the submitting tab's topic.
       if(existing?.coordinatorMain&&existing.topicId)throw new BetaInputError('主对话已换过话题。请刷新工作台后，从主对话发送。',409,'TOPIC_CHANGED');
+      if(!conversationId)requestedFolder(current);
       if(!skillInput.featureIds.length)return;
       if(conversationId&&!existing)throw new BetaInputError('对话不存在',404,'NOT_FOUND');
       const model=current.models.find(item=>item.id===(existing?.modelId||modelId)&&item.enabled&&item.apiKey);
@@ -615,8 +637,8 @@ app.post("/api/chat", ...keyAuth, asyncRoute(async (req, res) => {
       return target;
     };
     if (existing) { const target = mutable.conversations.find((item) => item.id === existing.id && item.workspaceId === req.workspaceId && item.userId === req.user!.id); if (!target) throw new Error("对话已被删除"); target.messages.push(userMessage); target.updatedAt = userMessage.createdAt; mutable.messages.push(messageRecord(userMessage, { workspaceId: req.workspaceId!, userId: req.user!.id, conversationId: target.id })); return bind(target); }
-    const folderId = typeof req.body.folderId === "string" && mutable.conversationFolders.some((item) => item.id === req.body.folderId && item.workspaceId === req.workspaceId && item.userId === req.user!.id) ? req.body.folderId : undefined;
-    const created: Conversation = { id: uid("cnv"), workspaceId: req.workspaceId!, userId: req.user!.id, modelId: model.id, folderId, archived: false, title: titleFrom(content), messages: [userMessage], createdAt: userMessage.createdAt, updatedAt: userMessage.createdAt };
+    const folderId = requestedFolder(mutable);
+    const created: Conversation = { id: uid("cnv"), workspaceId: req.workspaceId!, userId: req.user!.id, modelId: model.id, folderId, projectChat: true, archived: false, title: titleFrom(content), messages: [userMessage], createdAt: userMessage.createdAt, updatedAt: userMessage.createdAt };
     mutable.conversations.push(created); mutable.messages.push(messageRecord(userMessage, { workspaceId: req.workspaceId!, userId: req.user!.id, conversationId: created.id })); return bind(created);
   });
 
@@ -757,13 +779,13 @@ app.patch("/api/conversations/:id", ...keyAuth, asyncRoute(async (req, res) => {
     const target = db.conversations.find((item) => item.id === req.params.id && item.workspaceId === req.workspaceId && item.userId === req.user!.id);
     if (!target) throw new Error("对话不存在");
     if (typeof req.body.archived === "boolean") setConversationArchive(db, target, req.body.archived);
-    if (typeof req.body.folderId === "string") target.folderId = req.body.folderId && db.conversationFolders.some((item) => item.id === req.body.folderId && item.workspaceId === req.workspaceId && item.userId === req.user!.id) ? req.body.folderId : undefined;
+    if (typeof req.body.folderId === "string") moveProjectChat(db, {workspaceId: req.workspaceId!, userId: req.user!.id}, target, req.body.folderId || null);
     target.updatedAt = now();
     return target;
   });
   res.json({ conversation });
 }));
-app.delete("/api/conversations/:id", ...keyAuth, asyncRoute(async (req, res) => { let paths: string[] = []; await store.mutate((db) => { const target = db.conversations.find((item) => item.id === req.params.id && item.workspaceId === req.workspaceId && item.userId === req.user!.id); if (!target) throw new Error("对话不存在"); paths = detachConversationAttachments(db,{workspaceId:req.workspaceId!,userId:req.user!.id,conversationId:target.id}); const taskIds = new Set(db.executionTasks.filter((item) => item.conversationId === target.id && item.workspaceId === req.workspaceId).map((item) => item.id)); db.conversations = db.conversations.filter((item) => item.id !== target.id); db.messages = db.messages.filter((item) => item.conversationId !== target.id || item.workspaceId !== req.workspaceId); db.retrievalLogs = db.retrievalLogs.filter((item) => item.conversationId !== target.id || item.workspaceId !== req.workspaceId); db.contextTraces = db.contextTraces.filter((item) => item.conversationId !== target.id || item.workspaceId !== req.workspaceId); db.executionTasks = db.executionTasks.filter((item) => !taskIds.has(item.id)); db.executionEvents = db.executionEvents.filter((item) => !taskIds.has(item.taskId)); }); await Promise.all(paths.map((item) => removeAttachmentFiles(item).catch(() => undefined))); res.json({ ok: true }); }));
+app.delete("/api/conversations/:id", ...keyAuth, asyncRoute(async (req, res) => { let paths: string[] = []; await store.mutate((db) => { const target = db.conversations.find((item) => item.id === req.params.id && item.workspaceId === req.workspaceId && item.userId === req.user!.id); if (!target) throw new Error("对话不存在"); checkLocalProjectChange(db, target, false); paths = detachConversationAttachments(db,{workspaceId:req.workspaceId!,userId:req.user!.id,conversationId:target.id}); const taskIds = new Set(db.executionTasks.filter((item) => item.conversationId === target.id && item.workspaceId === req.workspaceId).map((item) => item.id)); db.conversations = db.conversations.filter((item) => item.id !== target.id); db.messages = db.messages.filter((item) => item.conversationId !== target.id || item.workspaceId !== req.workspaceId); db.retrievalLogs = db.retrievalLogs.filter((item) => item.conversationId !== target.id || item.workspaceId !== req.workspaceId); db.contextTraces = db.contextTraces.filter((item) => item.conversationId !== target.id || item.workspaceId !== req.workspaceId); db.executionTasks = db.executionTasks.filter((item) => !taskIds.has(item.id)); db.executionEvents = db.executionEvents.filter((item) => !taskIds.has(item.taskId)); }); await Promise.all(paths.map((item) => removeAttachmentFiles(item).catch(() => undefined))); res.json({ ok: true }); }));
 
 app.get("/api/knowledge/connections/getnote", ...keyAuth, asyncRoute(async (req, res) => {
   const db = await store.read();
@@ -1110,15 +1132,17 @@ async function startLocalExecutionAttempt(req: express.Request, res: express.Res
   const db = await store.read();
   const conversation = db.conversations.find((item) => item.id === conversationId && item.workspaceId === req.workspaceId && item.userId === req.user!.id);
   if (!conversation) throw new Error("对话不存在");
+  checkExpectedProject(conversation.folderId,req.body?.expectedProjectId);
   const preparedOperation=db.chatOperations?.find(o=>o.workspaceId===req.workspaceId&&o.userId===req.user!.id&&o.conversationId===conversationId&&o.workRun?.inputMessageId===sourceMessageId);
   const prepared=preparedOperation?.workRun;
   const admissionRevision=prepared?.localExecution?.admissionRevision;
-  const admissionScope={workspaceId:req.workspaceId!,userId:req.user!.id,deviceId:req.oneKeyDeviceId,installationId:req.oneKeyInstallationId,conversationId,sourceMessageId};
+  const admissionScope={workspaceId:req.workspaceId!,userId:req.user!.id,deviceId:req.oneKeyDeviceId,installationId:req.oneKeyInstallationId,conversationId,sourceMessageId,projectId:conversation.folderId};
   const replay=operationId&&db.executionTasks.find(t=>t.dispatchOperationId===operationId&&t.workspaceId===req.workspaceId&&t.userId===req.user!.id);
   if(replay){
     if(replay.deviceId!==req.oneKeyDeviceId||replay.installationId!==req.oneKeyInstallationId||replay.conversationId!==conversationId||replay.sourceMessageId!==sourceMessageId)throw new CoordinatorLocalError('local_binding_changed',409);
     return{task:publicExecutionForRequest(req,replay,executionUsageForRequest(req,db,[replay])),events:taskEvents(db,replay)};
   }
+  executionProjectKey(db,admissionScope);
   const initialReadiness=await localDeviceReadiness.inspect(admissionScope,{fresh:true});
   assertLocalAdmission(db,admissionScope,initialReadiness);
   assertPreparedLocalExecutionActive(db,admissionScope);
@@ -1131,6 +1155,7 @@ async function startLocalExecutionAttempt(req: express.Request, res: express.Res
     payload: { kind: "local_execution", conversationId, sourceMessageId, deviceId: req.oneKeyDeviceId, installationId: req.oneKeyInstallationId },
     beforeClaim: d => {
       executionPreparationStops.assertActive(preparationScope);
+      executionProjectKey(d,admissionScope);
       assertLocalAdmissionRevision(d,admissionScope,admissionRevision);
       assertLocalExecutionAvailable(d, { workspaceId: req.workspaceId!, userId: req.user!.id, deviceId: req.oneKeyDeviceId!, installationId: req.oneKeyInstallationId });
       if (d.executionTasks.some(t => t.workspaceId === req.workspaceId && t.userId === req.user!.id && t.deviceId === req.oneKeyDeviceId && t.installationId === req.oneKeyInstallationId && ['queued','selecting_target','running'].includes(t.status)))
@@ -1196,13 +1221,14 @@ async function startLocalExecutionAttempt(req: express.Request, res: express.Res
   const timestamp = now();
   const useLocalAgent = executionProvider === "local_agent";
   const task: ExecutionTask = {
-    id: executionId, workspaceId: req.workspaceId!, userId: req.user!.id, conversationId: conversation.id,
+    id: executionId, workspaceId: req.workspaceId!, userId: req.user!.id, conversationId: conversation.id, projectId:admissionScope.projectId,
     sourceMessageId, ...(plan?{proposal:plan}:{}),dispatchOperationId: requestOperationId, provider: executionProvider, status: "queued", instruction, deviceId: req.oneKeyDeviceId, installationId: req.oneKeyInstallationId,
     createdAt: timestamp, updatedAt: timestamp, batchBudget,targetName:initialReadiness.folder.state==='ready'?initialReadiness.folder.targetName:undefined
   };
   // A slow compiler must not launch after the directory, device state or the
   // original prepared admission changed. This applies to historical buttons too.
   const finalSnapshot=await store.read();
+  executionProjectKey(finalSnapshot,admissionScope);
   const finalReadiness=await localDeviceReadiness.inspect(admissionScope,{fresh:true});
   assertLocalAdmission(finalSnapshot,admissionScope,finalReadiness);
   assertLocalDirectoryUnchanged(initialReadiness,finalReadiness);
@@ -1214,6 +1240,7 @@ async function startLocalExecutionAttempt(req: express.Request, res: express.Res
     assertLocalAdmissionRevision(mutable,admissionScope,admissionRevision);
     proposal?.assertCurrent(mutable);
     sheet?.assertCurrent(mutable);
+    executionProjectKey(mutable,task);
     mutable.executionTasks.push(task);
     const c = mutable.conversations.find(c => c.id === conversationId && c.workspaceId === req.workspaceId && c.userId === req.user!.id)!;
     const receipt = { id: uid("msg"), role: "assistant" as const, content: sheet
@@ -1256,12 +1283,18 @@ app.post("/api/executions/from-input", ...keyAuth, asyncRoute(async (req, res) =
   const content = requiredString(req.body.content, "执行要求");
   const operationId = requiredString(req.body.operationId, "执行编号");
   if (!/^[A-Za-z0-9_-]{16,100}$/.test(operationId)) throw new Error("执行编号无效");
-  const sourceMessageId = await store.mutate(d => saveExecutionInput(d, req.workspaceId!, req.user!.id, conversationId, operationId, content, now()));
+  const sourceMessageId = await store.mutate(d => {
+    const owner=d.conversations.find(c=>c.id===conversationId&&c.workspaceId===req.workspaceId&&c.userId===req.user!.id&&!c.archived&&!c.coordinatorMain);
+    if(!owner)throw new CoordinatorLocalError('local_binding_changed',409);
+    checkExpectedProject(owner.folderId,req.body.expectedProjectId);
+    return saveExecutionInput(d,req.workspaceId!,req.user!.id,conversationId,operationId,content,now());
+  });
   res.status(201).json(await startLocalExecution(req, res, conversationId, sourceMessageId, operationId, "direct_input"));
 }));
 
 app.get("/api/me/local-device", ...keyAuth, asyncRoute(async (req, res) => {
-  res.json(await oneKeyPresence.localConfiguration({ deviceId: req.oneKeyDeviceId!, installationId: req.oneKeyInstallationId, workspaceId: req.workspaceId!, userId: req.user!.id }, false));
+  res.setHeader("Cache-Control","no-store");
+  res.json(await oneKeyPresence.localConfiguration(folderRequestScope(req), false));
 }));
 app.post('/api/executions/:id/preview', ...keyAuth, asyncRoute(async (req, res) => {
   if (!['start','stop','status'].includes(req.body.action)) { res.status(400).json({error: '预览操作无效'}); return; }
@@ -1273,12 +1306,14 @@ for (const method of ['get', 'post'] as const) app[method]('/api/me/executor', .
   finally{if(method==='post')localDeviceReadiness.invalidate(localDeviceReadinessScope(req));}
 }));
 app.post("/api/me/local-device", ...keyAuth, asyncRoute(async (req, res) => {
-  try{res.json(await oneKeyPresence.localConfiguration({ deviceId: req.oneKeyDeviceId!, installationId: req.oneKeyInstallationId, workspaceId: req.workspaceId!, userId: req.user!.id }, true));}
-  finally{localDeviceReadiness.invalidate(localDeviceReadinessScope(req));}
+  const scope=folderRequestScope(req);
+  try{res.json(await oneKeyPresence.localConfiguration(scope, true));}
+  finally{localDeviceReadiness.invalidate(scope);}
 }));
 
 app.post("/api/executions/:id/messages", ...keyAuth, asyncRoute(async (req, res) => {
-  const content = requiredString(req.body.content, "执行消息").slice(0, 12_000);
+  const content = requiredString(req.body.content, "执行消息");
+  if(content.length>12000)throw new BetaInputError("本机续接一次最多输入 12,000 字符，请分段补充。",400,"MESSAGE_TOO_LONG");
   const preparationScope={workspaceId:req.workspaceId!,userId:req.user!.id,operationId:req.body.operationId??uid('execution')};
   if(!/^[A-Za-z0-9_-]{16,128}$/.test(preparationScope.operationId))throw new Error('执行编号无效');
   const deviceScope=localDeviceReadinessScope(req);
@@ -1286,6 +1321,7 @@ app.post("/api/executions/:id/messages", ...keyAuth, asyncRoute(async (req, res)
   if(!original)throw new CoordinatorLocalError('local_binding_changed',409);
   // A legacy client without a round can only address the initial result.
   const expectedRound=req.body.expectedRound===undefined?0:req.body.expectedRound;
+  deviceScope.projectId=originalProjectTask(current,original).projectId;
   assertContinuationRound(original,expectedRound,original.targetName);
   const readiness=await localDeviceReadiness.inspect(deviceScope,{fresh:true});
   if(!readiness.ready)throw new CoordinatorLocalError(readiness.reason==='busy'?'local_busy':!readiness.connected?'local_device_offline':'local_readiness_unknown');
@@ -1299,7 +1335,9 @@ app.post("/api/executions/:id/messages", ...keyAuth, asyncRoute(async (req, res)
     executionPreparationStops.assertActive(preparationScope);
     const target = database.executionTasks.find((item) => item.id === req.params.id && item.workspaceId === req.workspaceId && item.userId === req.user!.id && item.deviceId === req.oneKeyDeviceId && Boolean(item.installationId) && item.installationId === req.oneKeyInstallationId);
     if (!target) throw new Error("执行任务不存在");
+    if(originalProjectTask(database,target).projectId!==deviceScope.projectId)throw new CoordinatorLocalError('local_binding_changed',409);
     assertContinuationRound(target,expectedRound,readiness.folder.targetName);
+    if(deviceScope.projectId)target.projectId=deviceScope.projectId;
     proposal?.assertCurrent(database);
     if(plan)target.proposal=plan;
     assertLocalExecutionAvailable(database, { workspaceId: target.workspaceId, userId: target.userId, deviceId: target.deviceId, installationId: target.installationId });
@@ -1310,6 +1348,7 @@ app.post("/api/executions/:id/messages", ...keyAuth, asyncRoute(async (req, res)
     target.batchBudget=undefined;
     target.reportRound = (target.reportRound ?? 0) + 1; target.reportedToCoordinatorAt = undefined; target.finalResponse = undefined;
     target.deliveryAttempt = undefined; target.terminalReceipt = undefined; target.transportInterruption = undefined;
+    saveExecutionFollowUp(database,target,content,timestamp);
     appendExecutionEvent(database, { id: uid("exe"), workspaceId: target.workspaceId, userId: target.userId, taskId: target.id, kind: "user_message", text: content, createdAt: timestamp });
     return target;
   });

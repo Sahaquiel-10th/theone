@@ -113,6 +113,31 @@ import Foundation
         rejectedBinding(ExecutionTaskBinding(workspaceId: "workspace-a", userId: "user-a", deviceId: "key-a", installationId: "machine-a", taskId: "task-a", targetName: canonicalRoot, providerThreadId: nil))
         let anotherRoot = root.appendingPathComponent("another-authorized-folder")
         try FileManager.default.createDirectory(at: anotherRoot, withIntermediateDirectories: false)
+        let a = String(repeating: "a", count: 64), b = String(repeating: "b", count: 64)
+        let emptyProject = try MacWorkFolderConfiguration.configured(defaults: defaults, deviceId: "key-a", projectKey: a)
+        precondition(emptyProject == nil, "a new project never inherits a Key-wide folder")
+        let chosenProject = try MacWorkFolderConfiguration.resolve(defaults: defaults, deviceId: "key-a", projectKey: a) { anotherRoot.path }
+        let canonicalOther = anotherRoot.resolvingSymlinksInPath().path
+        precondition(chosenProject == canonicalOther)
+        var projectTask = ExecutionTaskBinding(workspaceId: "workspace-a", userId: "user-a", deviceId: "key-a", installationId: "machine-a", taskId: "task-a", targetName: canonicalOther, providerThreadId: "thread-a", projectKey: a)
+        let serialized = try JSONEncoder().encode(projectTask)
+        projectTask = try JSONDecoder().decode(ExecutionTaskBinding.self, from: serialized)
+        let projectRestored = try projectTask.authorizedRoot(defaults: relaunched, workspaceId: "workspace-a", userId: "user-a", deviceId: "key-a", installationId: "machine-a", taskId: "task-a", requireThread: true)
+        precondition(projectRestored == canonicalOther)
+        let keyWide = try MacWorkFolderConfiguration.configured(defaults: relaunched, deviceId: "key-a")
+        precondition(keyWide == canonicalRoot, "project choice cannot grant access to the whole Key")
+        for projectKey in [b, "", "../", String(repeating: "é", count: 32)] {
+            var other = projectTask
+            other.projectKey = projectKey
+            rejectedBinding(other)
+        }
+        let emptyOther = try MacWorkFolderConfiguration.configured(defaults: defaults, deviceId: "key-b", projectKey: a)
+        precondition(emptyOther == nil)
+        _ = try MacWorkFolderConfiguration.resolve(defaults: defaults, deviceId: "key-a", projectKey: a, change: true) { nil }
+        let afterProjectCancellation = try MacWorkFolderConfiguration.configured(defaults: relaunched, deviceId: "key-a", projectKey: a)
+        precondition(afterProjectCancellation == canonicalOther)
+        _ = try MacWorkFolderConfiguration.resolve(defaults: defaults, deviceId: "key-a", projectKey: a, change: true) { root.path }
+        rejectedBinding(projectTask)
         defaults.set(anotherRoot.path, forKey: MacWorkFolderConfiguration.key("key-a")); defaults.synchronize()
         rejectedBinding(binding, requireThread: false)
         precondition(defaults.string(forKey: MacWorkFolderConfiguration.key("key-a")) == anotherRoot.path, "old-task preview must neither read the new root nor restore old authorization implicitly")

@@ -54,14 +54,16 @@ export function ThingsPanel({
   availableContent,
   onReadAll,
   unreadCount = 0,
+  inline,
   fluid = false,
   onCloseDetail,
 }: {
+  inline?:{extras?:ReactNode;tools?:ReactNode;blocked:boolean;localLabel:string;empty?:ReactNode};
   one?: ReactNode;
   items: Thing[];
   selectedId: string;
   drafts: Record<string, string>;
-  onDraftChange: (id: string, text: string) => void;
+  onDraftChange: (id: string, text: string, expectedText?:string) => void;
   onSelect: (id: string) => void;
   onSend: (id: string, text: string) => void | Promise<void>;
   onWorkbench: (id: string) => void;
@@ -203,7 +205,7 @@ export function ThingsPanel({
   const thread = <section className="things-thread" aria-label="任务完整对话">
         {selected ? (
           <>
-            <header className="things-thread-header">
+            {!inline&&<header className="things-thread-header">
               <div className="things-thread-title"><h2 title={selected.title}>{selected.title}</h2></div>
               <div className="things-thread-actions">
               {fluid&&onCloseDetail?<button type="button" className="things-detail-return" aria-label="返回任务列表" title="收起任务详情" onClick={onCloseDetail}><ArrowLeft size={14} aria-hidden="true"/><span>任务列表</span></button>:null}
@@ -212,7 +214,7 @@ export function ThingsPanel({
               </button>:null}
               {onRemove?<ActionMenu label="更多任务操作"><MethodsButton target={methodTarget}/><button type="button" onClick={()=>{if(confirm('删除任务并停止待办？历史保留，可恢复；已发生的操作不会撤销。'))void onRemove(selected.id).catch(e=>setErrors(old=>({...old,[selected.id]:e.message})));}}>删除任务</button></ActionMenu>:null}
               </div>
-            </header>
+            </header>}
             {taskNotice ? <div className="things-task-notice">{taskNotice}</div> : null}
             <div className="things-thread-messages" ref={messagesRef} onScroll={onScroll}>
               {availableContent}
@@ -243,7 +245,7 @@ export function ThingsPanel({
                   );
                 })
               ) : !availableContent ? (
-                <p>此任务还没有消息。</p>
+                inline?.empty || <p>此任务还没有消息。</p>
               ) : null}
             </div>
             {executionContent}
@@ -258,13 +260,13 @@ export function ThingsPanel({
                     original = draft;
                   const inputError=coordinatorInputFeedback(original);
                   if(inputError){setErrors(old=>({...old,[id]:inputError}));return;}
-                  if(methods.handle?.(original,id,methodTarget))return;
+                  if(inline?.blocked||methods.handle?.(original,id,methodTarget))return;
                   inFlight.current.add(id);
                   setSending((old) => [...old, id]);
                   setErrors(old=>({...old,[id]:''}));
                   try {
                     await onSend(id, original);
-                    onDraftChange(id, "");
+                    onDraftChange(id, "", original);
                   } catch (e) {
                     setErrors(old=>({...old,[id]:e instanceof Error ? e.message : "发送未完成，草稿已保留"}));
                   } finally {
@@ -273,14 +275,15 @@ export function ThingsPanel({
                   }
                 }}
               >
+                {inline?.extras}
                 <textarea
                   ref={input}
                   rows={2}
                   data-multiline={draft.includes("\n")||undefined}
-                  aria-label="直接继续此任务"
+                  aria-label={inline?"给当前对话发消息":"直接继续此任务"}
                   aria-invalid={Boolean(coordinatorInputFeedback(draft))||undefined}
                   aria-describedby={coordinatorInputHint(draft)?'one-task-input-length':undefined}
-                  placeholder="继续此任务…"
+                  placeholder={inline?"告诉我，你想做什么":"继续此任务…"}
                   value={draft}
                   disabled={sending.includes(selected.id) || selected.messagesLoaded === false}
                   onChange={(event) =>
@@ -299,16 +302,16 @@ export function ThingsPanel({
                 />
                 {coordinatorInputHint(draft)?<small id="one-task-input-length" className="hint" role={coordinatorInputFeedback(draft)?'status':undefined}>{coordinatorInputHint(draft)}</small>:null}
                 <div className="things-compose-toolbar">
-                <div className="things-compose-destination">{destinationPicker}</div>
+                <div className="things-compose-destination">{inline?.tools}{destinationPicker}</div>
                 <div className="things-compose-actions">
                 <button
-                  id="one-things-send"
+                  id={inline?"one-project-send":"one-things-send"}
                   type="submit"
-                  disabled={!draft.trim() || sending.includes(selected.id) || selected.messagesLoaded === false}
+                  disabled={inline?.blocked || !draft.trim() || sending.includes(selected.id) || selected.messagesLoaded === false}
                 >
                   {sending.includes(selected.id) ? "正在发送…" : sendLabel}
                 </button>
-                {onExecuteDraft ? <button className="things-compose-execute" type="button" disabled={!draft.trim()||executionDisabled||executionPreparing||sending.includes(selected.id)||selected.messagesLoaded===false} onClick={event=>{const inputError=coordinatorInputFeedback(draft);if(inputError){setErrors(old=>({...old,[selected.id]:inputError}));return;}setErrors(old=>({...old,[selected.id]:''}));void onExecuteDraft(selected.id,draft,event.currentTarget).catch(e=>setErrors(old=>({...old,[selected.id]:e instanceof Error?e.message:'执行未确认，草稿已保留'})));}}><Zap size={14} aria-hidden="true"/><span>本机执行</span></button> : null}
+                {onExecuteDraft ? <button className="things-compose-execute" type="button" disabled={!draft.trim()||executionDisabled||executionPreparing||sending.includes(selected.id)||selected.messagesLoaded===false} onClick={event=>{const inputError=coordinatorInputFeedback(draft);if(inputError){setErrors(old=>({...old,[selected.id]:inputError}));return;}setErrors(old=>({...old,[selected.id]:''}));void onExecuteDraft(selected.id,draft,event.currentTarget).catch(e=>setErrors(old=>({...old,[selected.id]:e instanceof Error?e.message:'执行未确认，草稿已保留'})));}}><Zap size={14} aria-hidden="true"/><span>{inline?.localLabel||"本机执行"}</span></button> : null}
                 </div>
                 </div>
               </form>
@@ -318,6 +321,7 @@ export function ThingsPanel({
           <div className="things-thread-empty">选择一个任务，查看结果或继续聊。</div>
         )}
       </section>;
+  if(inline)return thread;
   return <section className={`things-browser things-density${fluid?' is-fluid':''}${selected?' has-selection':''}`} aria-label="任务列表与对话">
     {fluid?<FluidSplitWorkspace open={Boolean(selected)} detailKey={selectedId} primary={list} secondary={selected?thread:null} ratio={.34} primaryLabel="任务列表" secondaryLabel="任务详情" className="things-task-split"/>:<>{list}{thread}</>}
   </section>;

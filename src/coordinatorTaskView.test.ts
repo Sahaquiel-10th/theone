@@ -115,6 +115,12 @@ const mount = new Function('context', 'with(context){' + body + ';return { openL
 function historyFixture(api: (url: string, options: RequestInit) => Promise<unknown>) {
   const state = { feedback: null as { archived: boolean } | null, rows: [] as RecordRow[], selected: 'side-task', review: null as TaskLinkReview<RecordRow> | null, layer: 'history' };
   const context = {
+    fluidEnabled: true,
+    projects: {
+      enabled: true, index: { chats: new Map<string, RecordRow>() }, refreshes: 0,
+      open(id: string) { state.selected = id; state.layer = 'project'; },
+      refresh() { this.refreshes++; },
+    },
     api, historyOwner: owner, taskLinkRequest: { current: null }, historyPageRequest: { current: 0 },
     readTaskLink, rememberHistoryRecord, saveArchiveState, window: { setTimeout, clearTimeout },
     conversations: [task('cached')], demo: { enabled: false }, preview: { enabled: true }, industryPageRef: { current: { open: false } },
@@ -154,6 +160,17 @@ test('actual link handler opens an off-page ID, reads a stale active row as an a
   assert.equal(f.state.review, null);
   assert.deepEqual(f.state.rows.map(item => item.id), ['off-page', 'cached']);
   assert.deepEqual(reads, ['cached', 'missing', 'offline', 'off-page'].map(id => '/api/conversations/' + id));
+});
+
+test('a linked project chat opens in its own workspace and refreshes the directory after archive', async () => {
+  const f = historyFixture(async (_, options) => ({ conversation: task('in-project', options.method === 'PATCH') }));
+  f.context.projects.index.chats.set('in-project', task('in-project'));
+  assert.equal(await f.openLinkedTask('in-project'), true);
+  assert.equal(f.state.selected, 'in-project');
+  assert.equal(f.state.layer, 'project');
+  await f.archiveConversation(task('in-project'));
+  assert.equal(f.state.selected, '');
+  assert.equal(f.context.projects.refreshes, 1);
 });
 
 test('closing a slow read or opening a different task prevents late navigation', async () => {

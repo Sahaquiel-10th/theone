@@ -1,3 +1,4 @@
+import {executionProjectKey,originalProjectTask,projectFolderKey,projectStorageKey,projectFolderCapability} from './projectFolder.js';
 import crypto from "node:crypto";
 import {proposalMatches,proposalTask,currentCheck,type ProposalOwner} from './localProposal.js';
 import { activeMember, companyWorkspace } from "./enterprisePolicy.js";
@@ -56,11 +57,11 @@ export type RuntimeUpdateProgress = {
 };
 
 export type LocalToolName = "list_files" | "read_file" | "search_text" | "write_file" | "replace_in_file" | "run_command";
-export type ExecutionTaskBinding={workspaceId:string;userId:string;deviceId:string;installationId:string;taskId:string;targetName:string;providerThreadId?:string};
+export type ExecutionTaskBinding={workspaceId:string;userId:string;deviceId:string;installationId:string;taskId:string;targetName:string;providerThreadId?:string;projectKey?:string};
 export function executionTaskBinding(task:ExecutionTask,requireThread=false):ExecutionTaskBinding{
   if(!validInstallationId(task.installationId)||!task.targetName||task.targetName.length>4096||/[\x00-\x1f\x7f]/.test(task.targetName)
     ||requireThread&&!task.providerThreadId||task.providerThreadId&&(task.providerThreadId.length>1024||/[\x00-\x20\x7f]/.test(task.providerThreadId)))throw new OneKeyPresenceError('原任务的目录或会话绑定尚未确认，不会改用当前目录或新会话重跑。请核对原任务后明确重新开始。','LOCAL_TASK_BINDING_REQUIRED');
-  return{workspaceId:task.workspaceId,userId:task.userId,deviceId:task.deviceId,installationId:task.installationId,taskId:task.id,targetName:task.targetName,...(task.providerThreadId?{providerThreadId:task.providerThreadId}:{})};
+  return{workspaceId:task.workspaceId,userId:task.userId,deviceId:task.deviceId,installationId:task.installationId,taskId:task.id,targetName:task.targetName,...(task.projectId?{projectKey:projectStorageKey(task)}:{}),...(task.providerThreadId?{providerThreadId:task.providerThreadId}:{})};
 }
 
 type SocketState = {
@@ -336,20 +337,32 @@ export class OneKeyPresence {
     return this.localRequest(deviceId, taskId, requestId, { type: "local_prepare", taskId, requestId }, 120_000, installationId);
   }
 
-  async localConfiguration(scope: { deviceId: string; installationId?: string; workspaceId: string; userId: string }, change: boolean, options?:LocalReadOnlyProbeOptions) {
+  private requireProjectSupport(socket:WebSocket,projectKey?:string) {
+    if(projectKey&&!this.states.get(socket)?.capabilities.has(projectFolderCapability))
+      throw new OneKeyPresenceError('请先更新 ONE 启动器，再选择本项目的工作文件夹。','ONE_KEY_UPGRADE_REQUIRED');
+  }
+
+  async localConfiguration(scope: { deviceId: string; installationId?: string; workspaceId: string; userId: string; projectId?: string }, change: boolean, options?:LocalReadOnlyProbeOptions) {
     if(change&&options)throw new Error('只读探测不能更换工作文件夹');
     await this.requireProof({ ...scope, method: change ? "POST" : "GET", path: "/api/me/local-device" },options);
     const socket = await this.ownedSocket(scope), state = this.states.get(socket)!;
     if (!state.capabilities.has("local_configuration_v1")) throw new OneKeyPresenceError("此启动器尚不支持目录设置，请先升级 ONE");
     const db = await this.store.read();
+    const projectKey=projectFolderKey(db,scope);
+    this.requireProjectSupport(socket,projectKey);
     if (await this.ownedSocket(scope) !== socket || !state.authenticated) throw new OneKeyPresenceError('本机连接已变更，请重新检查');
     if (change && this.preserveUpdateTransport(state)) throw new OneKeyPresenceError('正在更新 ONE，请连接新版后再更换工作目录');
     if (change && db.executionTasks.some(t => t.deviceId === scope.deviceId && t.installationId === scope.installationId && !executionTerminal(t.status))) throw new OneKeyPresenceError("本机还有任务在执行，请停止或等结束后更换目录");
     if (change && [...this.pendingLocal.values()].some(p => p.socket === socket && p.configuration && p.change)) throw new OneKeyPresenceError('本机正在设置或准备工具，请完成后再更换目录');
     const requestId = uid("cfg");
     options?.signal?.throwIfAborted();
-    return this.configurationResult(requestId,{deviceId:scope.deviceId,socket,taskId:'device_settings',configuration:true,change,workspaceId:scope.workspaceId,userId:scope.userId},
-      {type:'local_configuration',taskId:'device_settings',requestId,change},options?.timeoutMs??120_000,'本机目录设置未返回，请检查电脑上的选择窗口',options?.signal);
+    const result=await this.configurationResult(requestId,{deviceId:scope.deviceId,socket,taskId:'device_settings',configuration:true,change,workspaceId:scope.workspaceId,userId:scope.userId},
+      {type:'local_configuration',taskId:'device_settings',requestId,change,projectKey},options?.timeoutMs??120_000,'本机目录设置未返回，请检查电脑上的选择窗口',options?.signal);
+    if(projectKey){
+      projectFolderKey(await this.store.read(),scope);
+      if(await this.ownedSocket(scope)!==socket)throw new OneKeyPresenceError('本机连接已变更，请重新检查');
+    }
+    return result;
   }
 
   private configurationResult(requestId:string,pending:Omit<PendingLocalRequest,'resolve'|'reject'|'timeout'>,message:Record<string,unknown>,timeoutMs:number,timeoutMessage:string,signal?:AbortSignal){
@@ -371,8 +384,11 @@ export class OneKeyPresence {
   async inspectProposal(scope:ProposalOwner,task:ExecutionTask,open:boolean) {
     await this.requireProof({...scope,method:'POST',path:`/api/executions/${task.id}/proposal`});
     const socket=await this.ownedSocket(scope), state=this.states.get(socket)!;
-    const latest=proposalTask(await this.store.read(),scope,task.id,task.reportRound??0);
+    const database=await this.store.read();
+    const latest=proposalTask(database,scope,task.id,task.reportRound??0);
     if(!latest?.proposal||!proposalMatches(task,latest))throw new Error('proposal_changed');
+    const bound=originalProjectTask(database,latest);
+    this.requireProjectSupport(socket,projectStorageKey(bound));
     if(!state.capabilities.has('proposal_review_v1')||!state.capabilities.has('task_directory_binding_v1'))
       throw new Error('proposal_upgrade');
     if([...this.pendingLocal.values()].some(p=>p.socket===socket&&(p.change||p.previewAction&&p.previewAction!=='status')))throw new Error('proposal_busy');
@@ -381,7 +397,7 @@ export class OneKeyPresence {
     const requestId=uid('prv');
     const response=await this.configurationResult(requestId,{deviceId:scope.deviceId,socket,taskId:task.id,configuration:true,
       previewAction:open?'start':'status',userId:scope.userId,workspaceId:scope.workspaceId},
-      {type:open?'proposal_open':'proposal_review',taskId:task.id,requestId,taskBinding:executionTaskBinding(latest),
+      {type:open?'proposal_open':'proposal_review',taskId:task.id,requestId,taskBinding:executionTaskBinding(bound),
         previewPath:latest.proposal.path,proposalDigest:open?check!.digest:undefined},
       35_000,'proposal_timeout');
     if(await this.ownedSocket(scope)!==socket)throw new Error('proposal_changed');
@@ -393,7 +409,8 @@ export class OneKeyPresence {
     await this.requireProof({ ...scope, method: 'POST', path: `/api/executions/${taskId}/preview` });
     if (!['start', 'stop', 'status'].includes(action)) throw new OneKeyPresenceError('无效预览操作');
     const socket = await this.ownedSocket(scope), state = this.states.get(socket)!;
-    const task = (await this.store.read()).executionTasks.find(t => t.id === taskId && t.workspaceId === scope.workspaceId && t.userId === scope.userId && t.deviceId === scope.deviceId && t.installationId === scope.installationId);
+    const database=await this.store.read();
+    const task = database.executionTasks.find(t => t.id === taskId && t.workspaceId === scope.workspaceId && t.userId === scope.userId && t.deviceId === scope.deviceId && t.installationId === scope.installationId);
     if (!task) throw new OneKeyPresenceError('执行任务不存在或不属于当前电脑');
     if (!executionTerminal(task.status)) throw new OneKeyPresenceError('请等本机任务结束后再打开预览');
     if (!state.capabilities.has('static_preview_v1')) throw new OneKeyPresenceError('请升级 ONE 启动器后使用静态网页预览');
@@ -402,7 +419,8 @@ export class OneKeyPresence {
     if (action === 'start' && (typeof path !== 'string' || path.length > 500 || path.startsWith('/') || path.includes('\\') || path.includes('\0') || path.split('/').some(p => !p || p.startsWith('.')) || !/\.html?$/i.test(path))) throw new OneKeyPresenceError('请输入授权目录内的 HTML 相对路径');
     if ([...this.pendingLocal.values()].some(p => p.socket === socket && p.configuration && p.change)) throw new OneKeyPresenceError('本机正在更换目录或准备工具');
     if ([...this.pendingLocal.values()].some(p => p.socket === socket && p.previewAction && p.previewAction !== 'status')) throw new OneKeyPresenceError('正在确认预览操作，请稍后再试');
-    const taskBinding=action==='start'?executionTaskBinding(task):undefined;
+    const taskBinding=action==='start'?executionTaskBinding(originalProjectTask(database,task)):undefined;
+    this.requireProjectSupport(socket,taskBinding?.projectKey);
     const requestId = uid('preview');
     const result = await new Promise<{targetName?: string; output?: string}>((resolve, reject) => {
       const timeout = setTimeout(() => { this.pendingLocal.delete(requestId); reject(new OneKeyPresenceError('预览请求未确认，请重试停止或重新连接')); }, 15_000);
@@ -829,6 +847,7 @@ export class OneKeyPresence {
     if (!device || !task || task.workspaceId !== device.workspaceId || task.userId !== device.userId) throw new OneKeyPresenceError("执行任务不属于当前 ONE Key 或这台电脑");
     const socket = this.sockets.get(deviceId);
     if (!socket || !this.isConnected(deviceId, installationId)) throw new OneKeyPresenceError("请将 ONE Key 插入任务原来的电脑");
+    this.requireProjectSupport(socket,executionProjectKey(db,task));
     if (this.preserveUpdateTransport(this.states.get(socket))) throw new OneKeyPresenceError('正在更新 ONE，请连接新版后再执行');
     if ([...this.pendingLocal.values()].some(p => p.socket === socket && p.configuration && p.change)) throw new OneKeyPresenceError("正在更换本机工作目录或准备执行工具，请完成后再执行");
     return socket;
@@ -849,6 +868,14 @@ export class OneKeyPresence {
     if(payload.type==='execution_start'||payload.type==='execution_continue'){
       const db=await this.store.read();const task=db.executionTasks.find(t=>t.id===taskId&&t.deviceId===deviceId&&t.installationId===installationId);
       if(!task||executionTerminal(task.status))throw new OneKeyPresenceError('执行已停止或结束，不再启动本机操作');
+      const projectKey=executionProjectKey(db,task);
+      this.requireProjectSupport(socket,projectKey);
+      const binding=payload.taskBinding as ExecutionTaskBinding|undefined;
+      if(binding&&(binding.projectKey!==projectKey||binding.targetName!==task.targetName))throw new OneKeyPresenceError('项目的工作文件夹已变化，请回到原对话核对。');
+      if(projectKey){
+        if(!binding&&task.targetName)throw new OneKeyPresenceError('项目的工作文件夹尚未确认。');
+        payload.projectKey=projectKey;
+      }
       // Legacy launchers do not enter the durable receipt transaction below.
       // They need the same final round check after asynchronous gateway setup.
       assertExecutionDispatchRound(task, payload.round);
@@ -861,6 +888,8 @@ export class OneKeyPresence {
           const device = database.oneKeyDevices.find(d => d.id === deviceId && d.status === 'active');
           if (!active || !device || active.workspaceId !== device.workspaceId || active.userId !== device.userId
             || executionTerminal(active.status) || (active.reportRound ?? 0) !== payload.round) throw new OneKeyPresenceError('执行已停止或轮次已变更');
+          if(executionProjectKey(database,active)!==projectKey||active.targetName!==task.targetName)
+            throw new OneKeyPresenceError('项目的工作文件夹已变化，请回到原对话核对。');
           // Only the wire payload receives this turn's limited source excerpts.
           // Revalidate ownership, round, permissions and material immediately
           // before recording the attempt; a denial leaves no in-flight receipt.
@@ -887,6 +916,16 @@ export class OneKeyPresence {
   private async localRequest(deviceId: string, taskId: string, requestId: string, payload: Record<string, unknown>, timeoutMs: number, installationId?: string) {
     const socket = await this.executionSocket(deviceId, taskId, installationId);
     if (this.sockets.get(deviceId) !== socket || !this.isConnected(deviceId, installationId)) throw new OneKeyPresenceError("本机执行连接已变更，请重试");
+    const db=await this.store.read();
+    const task=db.executionTasks.find(t=>t.id===taskId&&t.deviceId===deviceId&&t.installationId===installationId);
+    if(!task||executionTerminal(task.status))throw new OneKeyPresenceError('本机任务已停止或结束');
+    const projectKey=executionProjectKey(db,task);
+    this.requireProjectSupport(socket,projectKey);
+    if(projectKey){
+      payload.projectKey=projectKey;
+      payload.expectedRoot=task.targetName;
+    }
+    if(this.sockets.get(deviceId)!==socket||!this.isConnected(deviceId,installationId))throw new OneKeyPresenceError('本机连接已变更');
     if (!this.states.get(socket)?.capabilities.has("local_tools_v1")) throw new OneKeyPresenceError("当前 ONE Key 启动器不支持 Local Agent，请更新 U 盘程序");
     return new Promise<{ targetName?: string; output?: string }>((resolve, reject) => {
       const timeout = setTimeout(() => {

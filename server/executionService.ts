@@ -1,3 +1,4 @@
+import {nameNewProjectChat} from './projectChatTitle.js';
 import type { Database, ExecutionEvent, ExecutionTask, Message, MessageRecord } from "./types.js";
 import { createHash } from "node:crypto";
 import {proposalView} from './localProposal.js';
@@ -137,9 +138,27 @@ export function saveExecutionInput(database: Database, workspaceId: string, user
     if (!database.messages.some(m => m.id === message.id && m.conversationId === c.id && m.workspaceId === workspaceId && m.userId === userId)) database.messages.push({...message,id:message.id,attachmentIds:message.attachments?.map(a=>a.id),workspaceId,userId,conversationId});
   }
   const message = { id, role: 'user' as const, content:content.trim(), createdAt:timestamp };
+  nameNewProjectChat(c, message.content);
   c.messages.push(message);c.updatedAt=timestamp;
   database.messages.push({...message,workspaceId,userId,conversationId});
   return id;
+}
+
+// The native event stream is bounded and can expire. Keep the owner's follow-up
+// in the same conversation as the receipt, without changing its original input.
+export function saveExecutionFollowUp(db:Database,task:ExecutionTask,content:string,timestamp:string){
+  const conversation=db.conversations.find(c=>c.workspaceId===task.workspaceId&&c.userId===task.userId&&c.id===task.conversationId);
+  if(!conversation||conversation.archived||conversation.coordinatorMain)throw new Error('请先恢复并打开原对话。');
+  const id='execution_followup_'+task.id+'_'+task.reportRound;
+  const prior=conversation.messages.find(m=>m.id===id);
+  if(prior){
+    if(prior.content!==content||prior.role!=='user')throw new Error('本轮要求已提交，请刷新后核对。');
+    return;
+  }
+  const message:MessageRecord={id,role:'user',content,createdAt:timestamp,conversationId:conversation.id,workspaceId:task.workspaceId,userId:task.userId};
+  conversation.messages.push({id,role:'user',content,createdAt:timestamp});
+  conversation.updatedAt=timestamp;
+  db.messages.push(message);
 }
 
 export function executionTrace(database: Database, taskId: string, workspaceId: string, userId: string) {

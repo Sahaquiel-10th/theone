@@ -25,8 +25,12 @@ test('the explicit execute button still sends an intentional localExecution flag
 });
 test('an existing task with a local preference sends its explanatory follow-up to the coordinator, not directly to the computer',async()=>{
  const calls:unknown[]=[],task={id:'task',modelId:'model'};
- const continueThing=actual('async function continueThing(','useEffect(() => { if (demo.enabled)','continueThing',{demo:{enabled:false},conversations:[task],thingDestinations:{task:'local'},models:[{id:'model',kind:'chat'}],coordinator:{enabled:true,direct:async(...args:unknown[])=>{calls.push(args);}},executeDraft(){throw new Error('An explanatory follow-up must not execute locally.');}});
- await continueThing('task','为什么又让我选目录？');assert.deepEqual(calls,[['task','为什么又让我选目录？',[],'local']]);
+ const chats=new Map([['task',{folderId:'project-a'}]]);
+ const continueThing=actual('async function continueThing(','useEffect(() => { if (demo.enabled)','continueThing',{projects:{enabled:true,index:{chats}},demo:{enabled:false},conversations:[task],thingDestinations:{task:'local'},models:[{id:'model',kind:'chat'}],coordinator:{enabled:true,direct:async(...args:unknown[])=>{calls.push(args);}},executeDraft(){throw new Error('An explanatory follow-up must not execute locally.');}});
+ await continueThing('task','为什么又让我选目录？');assert.deepEqual(calls,[['task','为什么又让我选目录？',[],'local',[],'project-a']]);
+ chats.clear();
+ await assert.rejects(continueThing('task','处理文件'),/还没确认/);
+ assert.equal(calls.length,1);
 });
 test('first-time folder selection is allowed only after an explicit local action; an inaccessible old folder is blocked',async()=>{
  const base:LocalDeviceReadiness={checkedAt:new Date().toISOString(),ready:false,connected:true,folder:{state:'unselected'},executor:{state:'ready',installedVersion:'0.4.29'},reason:'folder_unselected'};
