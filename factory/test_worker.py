@@ -283,6 +283,22 @@ class TestStation(unittest.TestCase):
         self.session = w.Session(self.ledger, self.media, master(), self.gateway)
         return self.do("redeem", code=self.code.lower())
 
+    def test_reissue_marker_must_match_credential_and_confirmation(self):
+        _, original = self.activated()
+        self.reissue()
+        marker = self.credential.with_name("._" + w.CREDENTIAL)
+        marker.write_bytes(MARKER[:-1] + b"x")
+        with self.assertRaises(w.Stop):
+            self.do("scan")
+        marker.write_bytes(MARKER)
+        scan = self.do("scan")
+        self.assertEqual(scan["state"], "blank")
+        marker.write_bytes(MARKER[:155] + b"changed!" + MARKER[163:])
+        with self.assertRaises(w.Stop):
+            self.do("blank", stamp=scan["stamp"], initialize="yes", reissueSerial=original["serial"])
+        self.assertEqual(self.media.formats, 1)
+        self.assertTrue(self.credential.exists() and marker.exists())
+
     def test_activated_reissue_only_with_exact_confirmation_and_dual_preflight(self):
         receipt, old = self.activated()
         original = receipt.read_bytes()
@@ -735,6 +751,35 @@ class TestStation(unittest.TestCase):
             self.media.drive = original
             pending.write_bytes(raw)
         self.assertNotIn("release", [a for a, _ in self.gateway.calls])
+
+    def test_mac_pending_marker_is_checked_at_scan_and_commit_and_never_unlinked_separately(self):
+        pending = self.early_open()
+        marker = pending.with_name("._" + w.PENDING)
+        marker.write_bytes(MARKER[:-1] + b"x")
+        with self.assertRaises(w.Stop):
+            self.do("scan")
+        marker.write_bytes(MARKER)
+        fields = self.recovery_fields()
+        marker.write_bytes(MARKER[:155] + b"changed!" + MARKER[163:])
+        with self.assertRaises(w.Stop):
+            self.do("recover", **fields)
+        self.assertTrue(pending.exists() and marker.exists())
+        original = os.unlink
+        removed = []
+
+        def mac_fat_unlink(name, **kwargs):
+            removed.append(name)
+            original(name, **kwargs)
+            if name == w.PENDING:
+                original(marker)  # Native FAT driver also takes its own AppleDouble.
+
+        with patch.object(w.os, "unlink", mac_fat_unlink):
+            self.assertEqual(self.do("recover", **self.recovery_fields())["state"], "done")
+        self.assertEqual(removed, [w.PENDING])
+        marker.write_bytes(MARKER)
+        with self.assertRaises(w.Stop):
+            self.do("scan")
+        self.assertTrue(marker.exists())
 
     def test_recovery_network_loss_before_and_after_removal(self):
         pending = self.early_open()

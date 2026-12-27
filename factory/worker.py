@@ -390,14 +390,15 @@ INDEX_PATTERNS = {
 }
 
 
-def check_trash_marker(folder, name):
+def empty_appledouble(folder, name):
     # The factory's FAT32 test volume produces exactly this empty AppleDouble
     # template. Only the final 8 bytes of com.apple.provenance vary. A magic
     # header alone would also match arbitrary resource forks and Finder data.
     data = read(folder, name, 4096)
     require(len(data) == 4096 and sha(data[:155] + bytes(8) + data[163:]) ==
             "3979ba0116b46e9cee3f057878563a819a769802cd2e01dc84495293e7b45948",
-            "废纸篓的目录标记异常。请保留原盘检查。")
+            "系统生成的配套文件含有未知内容。请保留原盘检查。")
+    return sha(data)
 
 
 def check_mac_trash(folder, has_marker):
@@ -406,7 +407,7 @@ def check_mac_trash(folder, has_marker):
         node = os.stat(".Trashes", dir_fd=folder, follow_symlinks=False)
         require(stat.S_ISDIR(node.st_mode) and node.st_dev == os.fstat(folder).st_dev, message)
         if has_marker:
-            check_trash_marker(folder, "._.Trashes")
+            empty_appledouble(folder, "._.Trashes")
         with opened(".Trashes", folder) as sub:
             names = set(os.listdir(sub))
             directories = {n for n in names if re.fullmatch(r"[0-9]{1,10}", n)}
@@ -415,7 +416,7 @@ def check_mac_trash(folder, has_marker):
                 with opened(uid, sub) as trash:
                     require(not os.listdir(trash), message)
                 if "._" + uid in names:
-                    check_trash_marker(sub, "._" + uid)
+                    empty_appledouble(sub, "._" + uid)
     except PermissionError:
         raise TrashAccess() from None
 
@@ -655,6 +656,13 @@ def files(folder, tree, write=False, root=True):
 
 def validate_ticket(dot, receipt, reissue=False, pending=False):
     names = set(os.listdir(dot))
+    # A launcher write on FAT can also create a provenance-only AppleDouble.
+    # Only recognize the exact companion of the file required by this mode.
+    marker = None
+    paired = CREDENTIAL if reissue else PENDING if pending else None
+    if paired and paired in names and "._" + paired in names:
+        marker = empty_appledouble(dot, "._" + paired)
+        names.remove("._" + paired)
     if reissue:
         require(names == {TICKET, MEDIA, CREDENTIAL}, "返工盘的文件不完整或有额外内容，未格式化。")
     else:
@@ -668,6 +676,7 @@ def validate_ticket(dot, receipt, reissue=False, pending=False):
     token = parse(raw).get("ticket", "")
     require(re.fullmatch(r"[A-Za-z0-9_-]{43}", token) and ticket_bytes(token) == raw
             and sha(token.encode()) == receipt["digest"], "盘上凭证与本机回执不一致。")
+    return marker
 
 
 def pending_key_matches(seed, public):
@@ -678,7 +687,7 @@ def pending_key_matches(seed, public):
         raise Stop("无法核实临时记录。请重新打开完整的制作器，保留原盘。") from None
 
 
-def pending_proof(dot, r):
+def pending_proof(dot, r, marker):
     # Never serialize the seed, public key or proof into IPC, the ledger or a request.
     message = "临时激活记录与原盘不符或已损坏，未清理。请保留原盘核对。"
     before = file_identity(dot, PENDING)
@@ -698,7 +707,7 @@ def pending_proof(dot, r):
     require(field("ticketHash").hex() == r["digest"] and
             pending_key_matches(field("privateKeyRaw"), field("publicKeyRaw")), message)
     require(before == file_identity(dot, PENDING), message)
-    return sha(raw), before
+    return sha(raw), before, marker
 
 
 def file_identity(folder, name):
@@ -740,6 +749,7 @@ class Preparation:
     digest: str = ""
     device_id: str = ""
     credential_hash: str = ""
+    marker_hash: str = ""
 
 
 def drive_summary(d, plan):
@@ -850,7 +860,7 @@ class Station:
         files(folder, self.tree)
         self.media.signature(d)
         with opened(".one", folder) as dot:
-            validate_ticket(dot, original, reissue=True)
+            marker = validate_ticket(dot, original, reissue=True)
             check_or_add(dot, MEDIA, binding(original), False)
             data = read(dot, CREDENTIAL, 1024)
             c = parse(data)
@@ -863,7 +873,7 @@ class Station:
                     "原盘激活凭证状态异常，未格式化。")
         verified_bytes = len(self.tree[EXE]) + len(self.tree[APP]["Contents"]["MacOS"]["ONE"])
         return Preparation(d.volume, inspect_for_erase(folder, verified_bytes),
-                           original["digest"], c["deviceId"], sha(data))
+                           original["digest"], c["deviceId"], sha(data), marker or "")
 
     def preparation(self, folder, d, original=None):
         require(d.hardware_hash, "未读到可靠的 USB 硬件序列号，无法制作。请换用有独立序列号的盘。")
@@ -1054,9 +1064,9 @@ class Station:
 
     def verify(self, folder, d, r, pending=False):
         with opened(".one", folder) as dot:
-            validate_ticket(dot, r, pending=pending)
+            marker = validate_ticket(dot, r, pending=pending)
             check_or_add(dot, MEDIA, binding(r), False)
-            proof = pending_proof(dot, r) if pending else None
+            proof = pending_proof(dot, r, marker) if pending else None
         try:
             files(folder, self.payload(r))
         except TrashAccess as error:
@@ -1086,10 +1096,15 @@ class Station:
                 "未确认原编号仍待复检，未清理。请联系管理员核对。")
         require(self.verify(folder, d, r, pending=True) == proof and self.receipt(d) == r, message)
         with opened(".one", folder) as dot:
-            validate_ticket(dot, r, pending=True)
+            marker = validate_ticket(dot, r, pending=True)
             check_or_add(dot, MEDIA, binding(r), False)
-            require(file_identity(dot, PENDING) == proof[1] and sha(read(dot, PENDING, 1024)) == proof[0]
-                    and set(os.listdir(dot)) == {TICKET, MEDIA, PENDING}, message)
+            names = {TICKET, MEDIA, PENDING}
+            if marker:
+                names.add("._" + PENDING)
+            require(marker == proof[2] and file_identity(dot, PENDING) == proof[1]
+                    and sha(read(dot, PENDING, 1024)) == proof[0] and set(os.listdir(dot)) == names, message)
+            # macOS removes the paired marker on FAT. Never separately unlink
+            # any unpaired file, even when the name matches a known pattern.
             os.unlink(PENDING, dir_fd=dot)
             flush_folder(dot)
 
