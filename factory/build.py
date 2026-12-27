@@ -18,7 +18,7 @@ import worker
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 NAME = "ONE 制作器"
-BUILD = "0.4.35"
+BUILD = "0.4.36"
 
 
 def run(*args):

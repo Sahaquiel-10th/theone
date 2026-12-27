@@ -58,7 +58,7 @@ import { AttachmentService, ATTACHMENT_MAX_BYTES, ATTACHMENT_CHUNK_BYTES, ATTACH
 import { hashPassword, signToken, uid, verifyPassword } from "./security.js";
 import { addChatModel, checkChatModel, requireReplacementKey } from './adminModelChannels.js';
 import { adminAccount, adminModel, publicUser, publicUsageRecord, safeAdminAuditLog } from "./serializers.js";
-import { Database, Agent, Attachment, AttachmentSummary, Conversation, ConversationFolder, ExecutionTask, KnowledgeConnection, Message, MessageRecord, ModelConfig, User, Workspace } from "./types.js";
+import { Database, Agent, Attachment, AttachmentSummary, Conversation, ConversationFolder, ExecutionTask, KnowledgeConnection, Message, MessageRecord, ModelConfig } from "./types.js";
 import { buildSearchContext, createWorkspaceSearch } from "./webSearch.js";
 import type {SearchSource} from './types.js';
 import {runtimeContext,runtimeContextText,knowledgeRecallOptions,temporalKnowledgeResult} from './runtimeContext.js';
@@ -90,6 +90,7 @@ import {initializeCompanion,companionPrompt} from './oneCompanion.js';
 import { ownBetaFeedback, saveBetaFeedback, adminBetaFeedback } from "./betaFeedback.js";
 import { betaEngagementSummary } from "./betaEngagement.js";
 import { retireSignedPilot } from "./onePilotRetirement.js";
+import { installKeyManagement } from "./keyManagement.js";
 import { installFactoryRoutes, OneFactory } from "./oneFactory.js";
 import { OneActivation } from "./oneActivation.js";
 import { installActivationRoutes } from "./oneActivationRoutes.js";
@@ -257,7 +258,6 @@ async function endGetNoteAuthorization(params: { flowId: string; workspaceId: st
     });
   });
 }
-function workspaceSlug(username: string) { return `${username.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 20) || "one"}-${uid("ws").slice(-8)}`; }
 
 async function attachmentImageDataUrls(attachments: Attachment[]) {
   return Promise.all(attachments.filter((item) => item.kind === "image").map(async (item) => `data:${item.mimeType};base64,${(await fs.promises.readFile(item.storagePath)).toString("base64")}`));
@@ -1441,33 +1441,8 @@ app.get("/api/admin/users/:id/beta", ...admin, asyncRoute(async (req, res) => {
   const feedback = adminBetaFeedback(db, { workspaceId: req.workspaceId!, userId: req.user!.id }, userId, Number(req.query.limit || 20), Number(req.query.offset || 0));
   res.json({ engagement: betaEngagementSummary(db, userId), feedback });
 }));
-app.get("/api/admin/one-keys", ...admin, asyncRoute(async (_req, res) => {
-  const db = await store.read();
-  res.json({ devices: db.oneKeyDevices.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((device) => ({ id: device.id, serialNumber: device.serialNumber, workspaceId: device.workspaceId, userId: device.userId, username: db.users.find((user) => user.id === device.userId)?.username || "未知用户", status: device.status, createdAt: device.createdAt, lastUsedAt: device.lastUsedAt, revokedAt: device.revokedAt })) });
-}));
-app.post("/api/admin/one-keys", ...admin, asyncRoute(async (req, res) => {
-  const provisioned = await oneKeyService.provision({
-    workspaceId: requiredString(req.body.workspaceId, "Workspace ID"),
-    userId: requiredString(req.body.userId, "用户 ID"),
-    serialNumber: requiredString(req.body.serialNumber, "ONE Key 序列号")
-  });
-  await store.mutate((db) => db.auditLogs.push({ id: uid("aud"), workspaceId: provisioned.device.workspaceId, actorUserId: req.user!.id, action: "admin.one_key.provisioned", targetType: "one_key_device", targetId: provisioned.device.id, details: { serialNumber: provisioned.device.serialNumber, userId: provisioned.device.userId }, requestId: res.locals.requestId, createdAt: now() }));
-  res.json(provisioned);
-}));
-app.post("/api/admin/one-keys/:id/revoke", ...admin, asyncRoute(async (req, res) => {
-  const device = await oneKeyService.revoke(String(req.params.id));
-  await store.mutate((db) => db.auditLogs.push({ id: uid("aud"), actorUserId: req.user!.id, action: "admin.one_key.revoked", targetType: "one_key_device", targetId: device.id, requestId: res.locals.requestId, createdAt: now() }));
-  res.json({ device });
-}));
+installKeyManagement(app, admin, store);
 app.get("/api/admin/users", ...admin, asyncRoute(async (_req, res) => { const db = await store.read(); res.json({ users: db.users.map((user) => ({ ...adminAccount(user), balanceMicros: powerAccount(db, user.defaultWorkspaceId, user.id)?.balanceMicros ?? 0, totalChargedMicros: db.modelUsageRecords.filter((item) => item.workspaceId === user.defaultWorkspaceId && item.userId === user.id).reduce((sum, item) => sum + (item.chargedMicros ?? 0), 0) })) }); }));
-app.post("/api/admin/users", ...admin, asyncRoute(async (req, res) => {
-  const username = requiredString(req.body.username, "用户名");
-  if (req.body.role && req.body.role !== "user") throw new Error("内测开户只创建普通用户，不能在这里授予超管权限");
-  const role = "user";
-  const password = `${uid("key-only")}${uid("recovery")}`;
-  const createdAt = now();
-  const user = await store.mutate((db) => { if (db.users.some((item) => item.username === username)) throw new Error("用户名已存在"); const workspace: Workspace = { id: uid("wsp"), name: `${username}的 ONE`, slug: workspaceSlug(username), status: "active", createdAt, updatedAt: createdAt }; const created: User = { id: uid("usr"), username, passwordHash: hashPassword(password), role, defaultWorkspaceId: workspace.id, enabled: true, createdAt }; db.workspaces.push(workspace); db.workspaceMembers.push({ id: uid("wsm"), workspaceId: workspace.id, userId: created.id, role: "owner", createdAt }); db.users.push(created); db.powerAccounts.push({ id: uid("pwa"), workspaceId: workspace.id, userId: created.id, balanceMicros: 0, reservedMicros: 0, createdAt, updatedAt: createdAt }); db.auditLogs.push({ id: uid("aud"), actorUserId: req.user!.id, action: "admin.user.created", targetType: "user", targetId: created.id, details: { username, role: created.role }, requestId: res.locals.requestId, createdAt }); return created; }); res.json({ user: adminAccount(user) });
-}));
 app.patch("/api/admin/users/:id", ...admin, asyncRoute(async (req, res) => {
   const user = await store.mutate((db) => {
     const target = db.users.find((item) => item.id === req.params.id);

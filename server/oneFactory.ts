@@ -17,7 +17,9 @@ type Entry = Admin & {
 type Batch = Admin & {
   id:string; label:string; limit:number; codeHash:string;
   createdAt:string; expiresAt:string; revokedAt?:string;
+  updatedAt?:string; archivedAt?:string; deletedAt?:string;
 };
+type BatchAction = "update"|"archive"|"restore"|"delete"|"revoke";
 export type FactoryBook = { revision:number; entries:Entry[]; batches?:Batch[] };
 type Pair = { hash:string; sessionHash:string; displayCode:string; expires:number; attempts:number; admin?:Admin; batchId?:string };
 type Input = Record<string,unknown>;
@@ -81,7 +83,13 @@ function batchHash(code:unknown) {
   return hash("ONE-FACTORY-V1:"+digits);
 }
 function validBatch(batch:Batch|undefined,now:number):asserts batch is Batch {
-  guard(batch && !batch.revokedAt && Date.parse(batch.expiresAt)>now,"VOUCHER",403);
+  guard(batch && !batch.revokedAt && !batch.archivedAt && !batch.deletedAt &&
+    Date.parse(batch.expiresAt)>now,"VOUCHER",403);
+}
+function checkSpec(label:unknown,limit:unknown) {
+  guard(typeof label==="string" && label.trim().length>0 && label.length<=60 && !/[\p{C}\p{Zl}\p{Zp}]/u.test(label));
+  guard(typeof limit==="number" && Number.isSafeInteger(limit) && limit>0 && limit<=10000);
+  return {label:label.trim(),limit};
 }
 function sessionBatch(db:Database,pair:Pair,now:number) {
   if(!pair.batchId)return;
@@ -96,9 +104,15 @@ function balance(db:Database,batch:Batch) {
   const used=(db.factoryBook?.entries??[]).filter(e=>e.batchId===batch.id && own(batch,e)).length;
   return {batchId:batch.id,label:batch.label,limit:batch.limit,remaining:Math.max(0,batch.limit-used)};
 }
+function batchCounts(db:Database,records:Entry[]) {
+  const activated=new Set(db.oneKeyDevices.map(d=>d.serialNumber));
+  return {used:records.length,ready:records.filter(e=>e.readyAt).length,
+    activated:records.filter(e=>activated.has(e.serial)).length};
+}
 function batchInfo(b:Batch,counts={used:0,ready:0,activated:0}) {
   return {id:b.id,label:b.label,limit:b.limit,...counts,remaining:Math.max(0,b.limit-counts.used),
-    createdAt:b.createdAt,expiresAt:b.expiresAt,revokedAt:b.revokedAt};
+    createdAt:b.createdAt,expiresAt:b.expiresAt,revokedAt:b.revokedAt,
+    archivedAt:b.archivedAt,deletedAt:b.deletedAt,updatedAt:b.updatedAt};
 }
 
 // A station authorization lives in RAM only. Unfinished work belongs to the
@@ -160,9 +174,9 @@ export class OneFactory {
     pair.expires=this.now()+sessionTTL;
     return {status:"approved",expiresAt:new Date(pair.expires).toISOString()};
   }
-  async createCode({label,limit,validDays}:Input,a:Admin) {
-    guard(typeof label==="string" && label.trim().length>0 && label.length<=60 && !/[\p{C}\p{Zl}\p{Zp}]/u.test(label));
-    guard(typeof limit==="number" && Number.isSafeInteger(limit) && limit>0 && limit<=10000);
+  async createCode(input:Input,a:Admin) {
+    const {label,limit}=checkSpec(input.label,input.limit);
+    const {validDays}=input;
     guard(typeof validDays==="number" && Number.isSafeInteger(validDays) && validDays>0 && validDays<=365);
     const code="ONE-"+crypto.randomBytes(16).toString("hex").toUpperCase().match(/.{4}/g)!.join("-");
     const codeHash=batchHash(code);
@@ -170,7 +184,7 @@ export class OneFactory {
       authorize(db,a);
       const ts=this.now();
       const book=db.factoryBook??={revision:0,entries:[],batches:[]};
-      const batch:Batch={...a,id:crypto.randomUUID(),label:label.trim(),limit,codeHash,
+      const batch:Batch={...a,id:crypto.randomUUID(),label,limit,codeHash,
         createdAt:new Date(ts).toISOString(),expiresAt:new Date(ts+validDays*86400000).toISOString()};
       (book.batches??=[]).push(batch);
       book.revision++;
@@ -195,22 +209,54 @@ export class OneFactory {
     }
     return {items:(db.factoryBook?.batches??[]).filter(b=>own(a,b)).map(b=>batchInfo(b,counts.get(b.id))).reverse()};
   }
-  async revokeCode({id}:Input,a:Admin) {
+  revokeCode(body:Input,a:Admin) {return this.manageCode("revoke",body,a);}
+  async manageCode(action:BatchAction,body:Input,a:Admin) {
     return this.store.mutate(db=>{
       authorize(db,a);
       const book=db.factoryBook;
-      const b=book?.batches?.find(candidate=>candidate.id===id && own(a,candidate));
+      const b=book?.batches?.find(candidate=>candidate.id===body.id && own(a,candidate));
       guard(book && b,"FORBIDDEN",403);
-      if(!b.revokedAt) {
-        b.revokedAt=new Date(this.now()).toISOString();
-        book.revision++;
-        db.auditLogs.push({id:uid("aud"),actorUserId:a.userId,workspaceId:a.workspaceId,
-          targetType:"factory_batch",targetId:b.id,action:"one-key.factory.code.revoked",createdAt:b.revokedAt});
-      }
       const records=book.entries.filter(e=>e.batchId===b.id && own(a,e));
-      const activated=new Set(db.oneKeyDevices.map(d=>d.serialNumber));
-      return {item:batchInfo(b,{used:records.length,ready:records.filter(e=>e.readyAt).length,
-        activated:records.filter(e=>activated.has(e.serial)).length})};
+      const now=this.now();
+      const previous=b.updatedAt??b.createdAt;
+      // Two edits (including retries of a relative extension) cannot consume the same version.
+      const at=new Date(Math.max(now,Date.parse(previous)+1)).toISOString();
+      const before={limit:b.limit,expiresAt:b.expiresAt};
+      const visible=!b.deletedAt && !b.archivedAt;
+      if(action==="update") {
+        guard(visible && !b.revokedAt && body.expectedUpdatedAt===previous,"CONFLICT",409);
+        const {label,limit}=checkSpec(body.label,body.limit);
+        const {extendDays=0}=body;
+        guard(typeof extendDays==="number" && Number.isSafeInteger(extendDays) && extendDays>=0 && extendDays<=365);
+        guard(limit>=records.length,"QUOTA",409);
+        b.label=label;
+        b.limit=limit;
+        if(extendDays)b.expiresAt=new Date(Math.max(now,Date.parse(b.expiresAt))+extendDays*86400000).toISOString();
+      }else if(action==="archive") {
+        guard(visible && (b.revokedAt || Date.parse(b.expiresAt)<=now || records.length>=b.limit) &&
+          records.every(e=>e.readyAt),"CONFLICT",409);
+        b.archivedAt=at;
+      }else if(action==="delete") {
+        // Retain the tombstone and digest. Restoring a row must never reissue its voucher.
+        guard(!b.deletedAt && !records.length,"CONFLICT",409);
+        b.revokedAt??=at;
+        delete b.archivedAt;
+        b.deletedAt=at;
+      }else if(action==="restore") {
+        guard(b.archivedAt || b.deletedAt,"CONFLICT",409);
+        delete b.archivedAt;
+        delete b.deletedAt;
+      }else if(!b.revokedAt) {
+        guard(visible,"CONFLICT",409);
+        b.revokedAt=at;
+      }else return {item:batchInfo(b,batchCounts(db,records))};
+      b.updatedAt=at;
+      const actions={revoke:"revoked",archive:"archived",delete:"deleted",restore:"restored",update:"updated"};
+      book.revision++;
+      db.auditLogs.push({id:uid("aud"),actorUserId:a.userId,workspaceId:a.workspaceId,
+        targetType:"factory_batch",targetId:b.id,action:"one-key.factory.code."+actions[action],createdAt:at,
+        details:{used:records.length,oldLimit:before.limit,oldExpiresAt:before.expiresAt,limit:b.limit,expiresAt:b.expiresAt}});
+      return {item:batchInfo(b,batchCounts(db,records))};
     });
   }
   async redeem({code,sessionSecret}:Input) {
@@ -230,12 +276,13 @@ export class OneFactory {
     this.pairs.set(pairId,{hash:h,sessionHash:hash(pairId),displayCode:"",expires,attempts:0,admin,batchId:b.id});
     return {pairId,status:"approved",expiresAt:new Date(expires).toISOString(),...balance(db,b)};
   }
-  async inventory(a:Admin) {
+  async inventory(a:Admin,batchId?:unknown) {
     const db=await this.store.read();
     authorize(db,a);
     const devices=new Map(db.oneKeyDevices.map(d=>[d.serialNumber,d.status]));
     const names=new Map(db.factoryBook?.batches?.filter(b=>own(a,b)).map(b=>[b.id,b.label]));
-    return {items:(db.factoryBook?.entries??[]).filter(e=>own(a,e)).map(e=>({
+    if(batchId!==undefined)guard(typeof batchId==="string" && names.has(batchId),"FORBIDDEN",403);
+    return {items:(db.factoryBook?.entries??[]).filter(e=>own(a,e) && (batchId===undefined || e.batchId===batchId)).map(e=>({
       serial:e.serial,createdAt:e.createdAt,readyAt:e.readyAt,status:devices.get(e.serial)??receipt(e).status,
       profile:e.profile,batchId:e.batchId,batchLabel:e.batchId?names.get(e.batchId):undefined,
       hardwareRecorded:!!e.hardwareHash,gift:e.gift,giftGrantedAt:e.giftGrantedAt,
@@ -325,13 +372,14 @@ export function installFactoryRoutes(app:Express,admin:readonly RequestHandler[]
   };
   post("codes",r=>factory.codes(scope(r)),true);
   post("codes/create",r=>factory.createCode(r.body,confirm(r)),true);
-  post("codes/revoke",r=>factory.revokeCode(r.body,confirm(r)),true);
+  for(const action of ["revoke","update","archive","delete","restore"] as const)
+    post("codes/"+action,r=>factory.manageCode(action,r.body,confirm(r)),true);
   post("status",r=>factory.status(r.body));
   post("approve",r=>{
     guard(r.get("X-ONE-Factory-Confirm")==="yes","FORBIDDEN",403);
     return factory.approve(r.body,scope(r));
   },true);
-  post("inventory",r=>factory.inventory(scope(r)),true);
+  post("inventory",r=>factory.inventory(scope(r),r.body.batchId),true);
   for(const op of ["reserve","release"])post(op,r=>factory.write(
     /^Bearer ([A-Za-z0-9_-]{43})$/.exec(r.get("Authorization")??"")?.[1],r.body,op==="release"));
 }

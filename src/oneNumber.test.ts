@@ -4,7 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AccountKeys, PersonalKeyList, WechatBinding } from "./AccountKeys";
 import { OneKeysTab } from "./AdminKeys";
-import { accountScope, formatOneNumber, keyInventory, matchesAccount, matchesIssuedKey, type AdminKey } from "./oneNumber";
+import { accountScope, formatOneNumber, keyInventory, matchesAccount, type AdminKey } from "./oneNumber";
 
 const alice = { id: "alice", defaultWorkspaceId: "personal", enabled: true, username: "alice", profile: { displayName: "小林" }, oneNumber: "123456789" };
 const bob = { ...alice, id: "bob", username: "bob", oneNumber: "987654321" };
@@ -41,19 +41,11 @@ test("inventory counts and filters join by user and workspace, never name or dis
   assert.notEqual(accountScope(alice), accountScope(alice, "company"));
 });
 
-test("download requires the confirmed account, space, serial and exactly the issued credential", () => {
-  assert.equal(matchesIssuedKey(alice, key.serialNumber, key, key.id), true);
-  assert.equal(matchesIssuedKey(bob, key.serialNumber, key, key.id), false);
-  assert.equal(matchesIssuedKey(alice, key.serialNumber, { ...key, workspaceId: "company" }, key.id), false);
-  assert.equal(matchesIssuedKey(alice, "different", key, key.id), false);
-  assert.equal(matchesIssuedKey(alice, key.serialNumber, key, "another"), false);
-  assert.equal(matchesIssuedKey(alice, key.serialNumber, { ...key, status: "revoked" }, key.id), false);
-});
-
-test("no default provisioning target, no revoke on unknown owner, no fallback if scope changes", () => {
+test("scan-only devices, no revoke on unknown owner, no fallback if scope changes", () => {
   const all = renderKeys();
-  assert.match(all, /绑定用户：请选择/);
-  assert.match(all, /disabled="">生成并下载凭证/);
+  assert.match(all, /设备管理/);
+  assert.match(all, /供应商制盘码/);
+  assert.doesNotMatch(all, /绑定用户|凭证|初始化 ONE Key|factory-secret|生成制盘码/);
   assert.match(all, /账号与空间待核对/);
   assert.equal((all.match(/>挂失<\/button>/g) ?? []).length, 3);
   const scoped = renderKeys(accountScope(alice));
@@ -63,7 +55,7 @@ test("no default provisioning target, no revoke on unknown owner, no fallback if
   const stale = renderKeys(accountScope(alice, "stale"));
   assert.match(stale, /账号或空间已变更/);
   assert.doesNotMatch(stale, /ONE-0001|>挂失<\/button>/);
-  assert.match(stale, /disabled="">生成并下载凭证/);
+  assert.doesNotMatch(stale, /凭证/);
 });
 
 test("personal settings load only on demand and require confirmed personal Key access for devices", () => {

@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Usb } from "lucide-react";
-import { FactoryAdmin } from "./FactoryAdmin";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeft, ChevronDown, Ticket, Usb } from "lucide-react";
+import {
+  batchState, batchTitle, deadline, FactoryAdmin, FactoryRecord, factoryState, normalized,
+  Refresh, shortBatchId, time, useFactoryList, type Batch, type MadeKey
+} from "./FactoryAdmin";
 import { confirmAction } from "./ConfirmAction";
-import { Pagination, SearchPicker } from "./SettingsControls";
-import { adminOwnerLabel, formatOneNumber, matchesAccount, matchesIssuedKey, type AdminKey, type keyInventory, type OneAccount } from "./oneNumber";
-import type { api } from "./oneApi";
+import { Pagination } from "./SettingsControls";
+import { adminOwnerLabel, formatOneNumber, keyNumber, type AdminKey, type keyInventory, type OneAccount } from "./oneNumber";
+import { KEY_LOST_EVENT, SESSION_EVENT, type api } from "./oneApi";
 
-type Credential = { version: 1; deviceId: string; privateKeyRaw: string; publicKeyRaw: string };
 type Props = {
   inventory: ReturnType<typeof keyInventory>;
   initialScope: string;
@@ -14,145 +16,229 @@ type Props = {
   request: typeof api;
   reload: () => Promise<void>;
 };
+type Bound = Props["inventory"]["rows"][number];
+const pageSize = 12;
+const sources = { legacy: "历史设备", scan: "扫码激活", supplier: "供应商制盘", self: "自行制盘", factory: "制作器" };
+type Device = {
+  serial: string; status: MadeKey["status"]; source?: keyof typeof sources;
+  bound?: Bound; made?: MadeKey;
+};
 
-function downloadCredential(credential: Credential, serial: string) {
-  const { version, deviceId, privateKeyRaw, publicKeyRaw } = credential;
-  const value = { version, deviceId, privateKeyRaw, publicKeyRaw, serverBaseUrl: window.location.origin };
-  const blob = new Blob([JSON.stringify(value, null, 2)], { type: "application/json" });
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(blob);
-  link.download = `${serial}.one-key.json`;
-  try { link.click(); } finally { URL.revokeObjectURL(link.href); }
+// The factory ledger is scoped to the operator. Only an exact issuance serial can
+// connect a binding to that ledger. A batch never falls back to the full directory.
+export function deviceRows(inventory: Props["inventory"], made: MadeKey[], batchId?: string) {
+  const bySerial = new Map(inventory.rows.map(row => [row.device.serialNumber, row]));
+  const result: Device[] = [];
+  for (const item of made) {
+    if (batchId !== undefined && item.batchId !== batchId) continue;
+    const binding = bySerial.get(item.serial);
+    const bound = binding?.device.source === "factory" && (item.status === "active" || item.status === "revoked") ? binding : undefined;
+    if (bound) bySerial.delete(item.serial);
+    result.push({
+      serial: item.serial, made: item, bound, source: item.batchId ? "supplier" : "self",
+      status: item.status === "revoked" ? item.status : bound?.device.status ?? item.status
+    });
+  }
+  if (batchId === undefined) {
+    for (const bound of bySerial.values()) {
+      const { serialNumber: serial, status, source } = bound.device;
+      result.push({ serial, status, source, bound });
+    }
+  }
+  return result.sort((a, b) => (b.bound?.device.createdAt ?? b.made!.createdAt).localeCompare(a.bound?.device.createdAt ?? a.made!.createdAt));
 }
 
-export function OneKeysTab({ inventory, initialScope, initialDeviceId, request, reload }: Props) {
+function sourceName(row: Device) {
+  const origin = row.source ? sources[row.source] : "来源待核对";
+  return row.made?.batchId ? (row.made.batchLabel ? "供应商 · " + row.made.batchLabel : origin) + " · " + shortBatchId(row.made.batchId) : origin;
+}
+
+export function matchDevices(rows: Device[], inventory: Props["inventory"], query: string) {
+  const term = normalized(query);
+  if (!term) return rows;
+  const lookup = inventory.search(term);
+  const accountNumber = /^(?:one)?\d{9}$/.test(term.replace(/\s/g, ""));
+  const exactSerial = !accountNumber && rows.some(row => normalized(row.serial) === term);
+  return rows.filter(row => {
+    if (lookup.exact) return row.bound === lookup.exact;
+    if (exactSerial) return normalized(row.serial) === term;
+    return (row.bound && lookup.matchesKey(row.bound)) ||
+      (!accountNumber && [row.serial, sourceName(row)].some(field => normalized(field).includes(term)));
+  });
+}
+
+export function batchEmptyMessage(batch: Batch, now: number) {
+  if (batch.used) return "这批已领号，但暂时没有读到对应设备。请刷新核对，避免重复制盘。";
+  const state = batchState(batch, now);
+  if (state === "已停用") return "这批制盘码已停用，没有领号记录。";
+  if (state === "已过期") return "这批制盘码已过期，没有领号记录。";
+  return "这批制盘码还没有领号。供应商用此码制作后，设备会显示在这里。";
+}
+
+export function OneKeysTab(props: Props) {
+  const [codes, setCodes] = useState(false);
+  useEffect(() => {
+    // Drop any freshly issued, single-view code on logout, navigation or loss of Key.
+    const clear = () => setCodes(false);
+    window.addEventListener(SESSION_EVENT, clear);
+    window.addEventListener(KEY_LOST_EVENT, clear);
+    window.addEventListener("pagehide", clear);
+    return () => {
+      window.removeEventListener(SESSION_EVENT, clear);
+      window.removeEventListener(KEY_LOST_EVENT, clear);
+      window.removeEventListener("pagehide", clear);
+    };
+  }, []);
+  return <section className="one-key-admin" aria-label="ONE Key 管理">
+    <div className="key-switch" role="group" aria-label="管理范围">
+      <button type="button" aria-pressed={!codes} onClick={() => setCodes(false)}><Usb size={16}/>设备管理</button>
+      <button type="button" aria-pressed={codes} onClick={() => setCodes(true)}><Ticket size={16}/>供应商制盘码</button>
+    </div>
+    {codes ? <FactoryAdmin request={props.request} devices={(batch, back) =>
+      <DeviceList key={batch.id} {...props} initialScope="" initialDeviceId={undefined} batch={batch} back={back} />
+    }/> : <DeviceList {...props} />}
+  </section>;
+}
+
+function DeviceList({ inventory, initialScope, initialDeviceId, request, reload, batch, back }: Props & { batch?: Batch; back?: () => void }) {
   const [scope, setScope] = useState(initialScope);
   const [deviceId, setDeviceId] = useState(initialDeviceId);
-  const [serialNumber, setSerialNumber] = useState("");
   const [notice, setNotice] = useState("");
-  const [revokeNotice, setRevokeNotice] = useState("");
   const [search, setSearch] = useState("");
-  const [status, setStatus] = useState(initialScope ? "all" : "active");
+  const [status, setStatus] = useState("");
+  const [source, setSource] = useState("");
   const [page, setPage] = useState(1);
   const [busy, setBusy] = useState(false);
+  const [invalid, setInvalid] = useState(false);
   const lifetime = useRef<AbortController | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     lifetime.current = controller;
     return () => controller.abort();
   }, []);
+  const { rows, loading, error, refresh } = useFactoryList<MadeKey>(request, "inventory", batch?.id);
   const owner = inventory.owners.get(scope);
-  const selected = deviceId ? undefined : owner;
-  const lookup = inventory.search(search);
-  const matches = inventory.rows.filter(row =>
-    (!scope || scope === row.scope) && (!deviceId || (owner && row.device.id === deviceId)) && lookup.matchesKey(row));
-  const matching = matches.filter(row => status === "all" || row.device.status === status);
-
-  // Search and explicit assignment are mutually exclusive. Never silently
-  // choose the first account, even after a refresh removes the selection.
-  function selectOwner(next: string, query = "") {
-    if (busy) return;
-    if (scope !== next) setSerialNumber("");
-    setScope(next);
-    setDeviceId(undefined);
-    setSearch(query);
-    if (next) setStatus("all");
-    setPage(1);
-    setNotice("");
-    setRevokeNotice("");
+  const devices = useMemo(() => deviceRows(inventory, rows, batch?.id), [inventory, rows, batch?.id]);
+  const scoped = devices.filter(row => (!scope || (owner && scope === row.bound?.scope)) && (!deviceId || (owner && row.bound?.device.id === deviceId)));
+  const matching = matchDevices(scoped, inventory, search).filter(row =>
+    (!status || row.status === status) && (!source || (source === "factory" ? row.made || row.source === "factory" : row.source === source)));
+  const filtered = !!(search || status || source);
+  function clearFilters() {
+    setSearch(""); setStatus(""); setSource(""); setPage(1);
   }
 
-  async function provision(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const serial = serialNumber.trim();
-    const signal = lifetime.current?.signal;
-    if (busy || !selected?.enabled || search || !serial || !signal || event.currentTarget.querySelector("dialog[open]")) return;
-    setBusy(true);
-    try {
-      if (!await confirmAction({ title: "初始化 ONE Key", message: adminOwnerLabel(selected), details: [`设备编号 ${serial}`, "凭证只下载一次，请确认账号和设备。"], confirmLabel: "确认并下载" }, signal)) return;
-      setNotice("");
-      const { device, deviceConfig } = await request<{ device: Omit<AdminKey, "username">; deviceConfig: Credential }>("/api/admin/one-keys", {
-        method: "POST", body: JSON.stringify({ workspaceId: selected.defaultWorkspaceId, userId: selected.id, serialNumber: serial })
-      });
-      setSerialNumber("");
-      if (!matchesIssuedKey(selected, serial, device, deviceConfig?.deviceId)) {
-        setNotice("设备信息与绑定请求不符，已停止下载。请核对设备列表。");
-      } else {
-        try {
-          downloadCredential(deviceConfig, serial);
-          setNotice("凭证已生成，请确认下载后放入 U 盘 .one 文件夹。");
-        } catch { setNotice("凭证已生成，但下载失败。请先挂失这把 Key，再用新序列号生成凭证。"); }
-      }
-      setPage(1);
-      setStatus("all");
-      await reload().catch(() => setNotice(previous => previous + " 列表刷新失败，请刷新页面。"));
-    } catch (error) { setNotice(error instanceof Error ? error.message : "初始化失败"); }
-    finally { setBusy(false); }
+  async function reloadDevices() {
+    refresh();
+    await reload().then(() => setInvalid(false)).catch(() => setInvalid(true));
   }
 
   async function revoke(device: AdminKey, owner: OneAccount) {
     const signal = lifetime.current?.signal;
-    if (busy || !signal || device.status !== "active" || device.userId !== owner.id || device.workspaceId !== owner.defaultWorkspaceId) return;
+    if (busy || invalid || !signal || device.isCurrent || device.status !== "active" || device.userId !== owner.id || device.workspaceId !== owner.defaultWorkspaceId) return;
+    const number = keyNumber(device);
     setBusy(true);
     try {
       if (!await confirmAction({
-        title: "挂失这把 ONE Key？", message: `设备编号 ${device.serialNumber}`,
+        title: "挂失这把 ONE Key？", message: "设备编号 " + number,
         details: [
+          ...(number !== device.serialNumber ? ["原号 " + device.serialNumber] : []),
           adminOwnerLabel(owner),
-          `绑定于 ${new Date(device.createdAt).toLocaleDateString("zh-CN")} · ${device.lastUsedAt ? "最近使用 " + new Date(device.lastUsedAt).toLocaleString("zh-CN") : "尚未使用"}`,
+          "绑定于 " + time(device.createdAt) + " · " + (device.lastUsedAt ? "最近使用 " + time(device.lastUsedAt) : "尚未使用"),
           "请核对 ONE 号和设备编号。挂失后仅这把 Key 无法登录，其他 Key 仍可使用。"
         ], confirmLabel: "确认挂失", danger: true
-      }, signal)) return;
-      setRevokeNotice(`正在挂失 ${device.serialNumber}…`);
-      const result = await request<{ device: Pick<AdminKey, "id" | "status"> }>(`/api/admin/one-keys/${encodeURIComponent(device.id)}/revoke`, { method: "POST" });
-      if (result?.device?.id !== device.id || result.device.status !== "revoked") {
-        setRevokeNotice(`暂未确认 ${device.serialNumber} 的挂失结果，请刷新后核对设备状态。`);
-        return;
-      }
-      setRevokeNotice(`${device.serialNumber} 已挂失`);
-      await reload().catch(() => setRevokeNotice(`${device.serialNumber} 已挂失，列表刷新失败，请刷新页面。`));
-    } catch (error) { setRevokeNotice(`${error instanceof Error ? error.message : "暂未确认挂失结果"}。请刷新后核对 ${device.serialNumber} 的状态。`); }
-    finally { setBusy(false); }
+      }, signal) || signal.aborted) return;
+      setNotice("正在挂失 " + number + "…");
+      const result = await request<{ device: Pick<AdminKey, "id" | "status"> }>("/api/admin/one-keys/" + encodeURIComponent(device.id) + "/revoke", {
+        method: "POST", signal: deadline(signal)
+      });
+      if (signal.aborted) return;
+      if (result?.device?.id !== device.id || result.device.status !== "revoked") throw new Error();
+      setNotice(number + " 已挂失");
+      await reloadDevices();
+    } catch {
+      if (signal.aborted) return;
+      setNotice("未确认 " + number + " 的挂失结果，请先核对最新状态。");
+      await reloadDevices();
+    } finally { if (!signal.aborted) setBusy(false); }
   }
 
-  return <div className="admin-grid one-key-admin">
-    {!scope && <FactoryAdmin request={request} />}
-    <form className="admin-form" onSubmit={provision}>
-      <h3><Usb size={17} />初始化 ONE Key</h3>
-      <div>绑定用户<SearchPicker label="绑定用户" value={selected ? scope : ""} onChange={value => selectOwner(value)}
-        options={Array.from(inventory.owners, ([value, user]) => ({
-          value, label: user.profile?.displayName || user.username,
-          hint: [formatOneNumber(user.oneNumber), user.profile?.displayName && `登录名 ${user.username}`, !user.enabled && "停用"].filter(Boolean).join(" · "),
-          matches: query => matchesAccount(user, query)
-        }))} />
-      </div>
-      {selected && <p className="hint">{adminOwnerLabel(selected)}{!selected.enabled && " · 已停用，无法绑定新设备"}</p>}
-      <label>设备编号<input maxLength={80} placeholder="输入未使用过的设备编号" disabled={busy || !selected?.enabled} value={serialNumber} onChange={event => setSerialNumber(event.target.value)} /></label>
-      <p className="hint">私钥只下载一次，服务端仅存公钥。普通 U 盘可复制，不等同于安全芯片。</p>
-      <button className="primary" disabled={busy || !selected?.enabled || !serialNumber.trim()}>生成并下载凭证</button>
-      {notice && <div role="status" className="notice">{notice}</div>}
-    </form>
-    <div className="table">
-      {revokeNotice && <div role="status" className="notice">{revokeNotice}</div>}
-      {scope && <div className="key-owner-filter"><strong>{owner ? adminOwnerLabel(owner) : "账号或空间已变更，请重新选择"}</strong>
-        {deviceId && owner && <button className="secondary" disabled={busy} onClick={() => selectOwner(scope)}>该账号全部 Key</button>}
-        <button className="secondary" disabled={busy} onClick={() => selectOwner("")}>全部账号</button></div>}
-      <div className="ops-list-toolbar">
-        <label>搜索账号或设备<input type="search" disabled={busy} value={search} placeholder="昵称、登录名、ONE 号或设备编号" onChange={event => selectOwner("", event.target.value)} /></label>
-        <label>Key 状态<select value={status} disabled={busy} onChange={event => { setStatus(event.target.value); setPage(1); }}>
-          <option value="active">正常使用</option><option value="revoked">已挂失 / 归档</option><option value="all">全部</option>
-        </select></label>
-        <span>{matching.length} 把</span>
-      </div>
-      {matching.slice((page - 1) * 20, page * 20).map(({ device, owner }) => <div className="table-row" key={device.id}>
-        <span><strong>{device.serialNumber}</strong><small>{owner ? adminOwnerLabel(owner) : "账号与空间待核对"}</small></span>
-        <span>{device.status === "active" ? "正常" : "已挂失 / 归档"}<small>绑定于 {new Date(device.createdAt).toLocaleDateString("zh-CN")}</small><small>{device.lastUsedAt ? `最近使用 ${new Date(device.lastUsedAt).toLocaleString("zh-CN")}` : "尚未使用"}</small></span>
-        {owner && device.status === "active" && <button className="danger" aria-label={`挂失 ${device.serialNumber}`} disabled={busy} onClick={() => revoke(device, owner)}>挂失</button>}
-      </div>)}
-      <Pagination page={page} size={20} total={matching.length} onChange={setPage} />
-      {!matching.length && (matches.length
-        ? <p className="hint">有 {matches.length} 把 Key 被状态筛选隐藏。<button type="button" className="secondary" onClick={() => { setStatus("all"); setPage(1); }}>显示全部状态</button></p>
-        : <p className="hint">{deviceId ? "设备或归属已变更，请重新核对账号。" : "没有符合条件的 Key"}</p>)}
+  return <section className="factory-view" aria-label={batch ? "本批次设备" : "设备管理"}>
+    {batch && <div className="key-breadcrumb">
+      <button type="button" autoFocus onClick={back}><ArrowLeft size={14} />返回制盘码</button>
+      <span aria-hidden="true">/</span><strong>{batchTitle(batch)}</strong>
+    </div>}
+    {scope && <div className="key-breadcrumb"><strong>{owner ? adminOwnerLabel(owner) : "账号或空间已变更，请重新选择"}</strong>
+      {deviceId && owner && <button type="button" disabled={busy} onClick={() => { setDeviceId(undefined); clearFilters(); }}>该账号全部 Key</button>}
+      <button type="button" disabled={busy} onClick={() => { setScope(""); setDeviceId(undefined); clearFilters(); }}>全部账号</button></div>}
+    <div className="factory-filter">
+      <input aria-label="搜索账号或设备" type="search" disabled={busy} value={search} placeholder="设备编号、原号、ONE 号、昵称或登录名"
+        onChange={event => { setSearch(event.target.value); setPage(1); }} />
+      {!batch && <select aria-label="设备来源" disabled={busy} value={source} onChange={event => { setSource(event.target.value); setPage(1); }}>
+        <option value="">全部来源</option>
+        {Object.entries(sources).map(([id, text]) => <option key={id} value={id}>{id === "factory" ? "所有制盘记录" : text}</option>)}
+      </select>}
+      <select aria-label="设备状态" value={status} disabled={busy} onChange={event => { setStatus(event.target.value); setPage(1); }}>
+        <option value="">全部状态</option>
+        {Object.entries(factoryState).map(([id, text]) => <option key={id} value={id}>{text}</option>)}
+      </select>
+      <Refresh loading={loading} disabled={busy} refresh={async () => {
+        setBusy(true); setNotice(""); await reloadDevices(); setBusy(false);
+      }} />
     </div>
-  </div>;
+    {notice && <p role="status" className="key-message">{notice}</p>}
+    {invalid && <p role="alert">绑定状态未能更新，已暂停挂失。请点刷新重试。</p>}
+    {error && <p role="alert">{batch ? "未能读取本批次设备。" : "制盘记录读取失败，目前只显示已绑定设备。"}请确认管理员 Key 已连接，点刷新重试。</p>}
+    {!(batch && (error || loading)) && <>
+      <div className="key-result-count" role="status">
+        <span>{batch ? "仅本批次" : scope ? "当前账号" : error ? "已绑定设备" : "全部设备"} · {filtered && matching.length + " / "}{scoped.length} 把</span>
+        {filtered && <button type="button" onClick={clearFilters}>清除筛选</button>}
+      </div>
+      {batch && scoped.length > 0 && scoped.length < batch.used &&
+        <p role="alert">这批已领 {batch.used} 把，设备记录不完整，请刷新核对。</p>}
+      {matching.slice((page - 1) * pageSize, page * pageSize).map(row =>
+        <DeviceRow key={row.bound?.device.id ?? row.serial} row={row} disabled={busy || invalid} revoke={revoke} />)}
+      <Pagination page={page} size={pageSize} total={matching.length} onChange={setPage} />
+      {!loading && !matching.length && <p className="key-empty">{filtered ? "没有匹配的设备，试试清除筛选。" :
+        batch ? batchEmptyMessage(batch, Date.now()) :
+          deviceId ? "设备或归属已变更，请重新核对账号。" : "暂无设备记录。"}</p>}
+    </>}
+    {batch && loading && <p role="status">正在读取本批次设备…</p>}
+  </section>;
+}
+
+function DeviceRow({ row, disabled, revoke }: {
+  row: Device; disabled: boolean; revoke: (device: AdminKey, owner: OneAccount) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const { made, bound, status } = row;
+  const { device, owner } = bound ?? {};
+  const number = device ? keyNumber(device) : row.serial;
+  const boundStatus = status === "active" || status === "revoked";
+  return <article className="key-item">
+    <div className="key-item-line">
+      <button type="button" className="key-disclosure key-device-summary" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <ChevronDown size={15} />
+        <span><strong>{number}</strong>{number !== row.serial && <small>原号 {row.serial}</small>}<small>{sourceName(row)}</small></span>
+        <span>{owner ? <>
+          {owner.profile?.displayName || owner.username} {formatOneNumber(owner.oneNumber)}
+          {owner.profile?.displayName && <small>登录名 {owner.username}</small>}
+        </> : boundStatus ? "账号与空间待核对" : "尚未绑定"}</span>
+        <span><strong>{factoryState[status]}</strong>
+          {device?.isCurrent && <small>请换另一把管理员 Key 挂失</small>}
+          {device ? <small>绑定于 {time(device.createdAt)}</small>
+          : made && <small>领号于 {time(made.createdAt)}</small>}</span>
+      </button>
+      {device?.isCurrent && <small className="key-current">本机使用中</small>}
+      {owner && device && !device.isCurrent && status === "active" && <button type="button" className="danger" aria-label={"挂失 " + number}
+        disabled={disabled} onClick={() => revoke(device, owner)}>挂失</button>}
+    </div>
+    {open && <div className="key-expanded">
+      <div>
+        {device && <span>{device.lastUsedAt ? "最近使用 " + time(device.lastUsedAt) : "尚未使用"}</span>}
+        {device?.revokedAt && <small>{time(device.revokedAt)} 已挂失</small>}
+        {!made && <small>{row.source === "legacy" ? "历史设备沿用原绑定，管理编号和原号都可搜索。" : "暂无制盘详情"}</small>}
+      </div>
+      {made && <FactoryRecord row={made} />}
+    </div>}
+  </article>;
 }

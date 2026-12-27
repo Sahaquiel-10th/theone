@@ -158,6 +158,11 @@ class TestTransport(unittest.TestCase):
             self.assertNotIn(secret, str(caught.exception))
         self.assertEqual(client.request.call_count, 7)
         self.assertEqual(client.close.call_count, 7)
+        response.status = 409
+        response.read.return_value = w.encode({"code": "CONFLICT", "error": secret})
+        with self.assertRaisesRegex(w.Stop, "卷标识") as conflict:
+            w.post("status", {"volumeUUID": str(uuid.uuid4())})
+        self.assertNotIn(secret, str(conflict.exception))
         response.status = 429
         response.read.return_value = w.encode({"code": "LIMIT", "error": secret})
         with self.assertRaises(w.AuthRequired):
@@ -383,6 +388,174 @@ class TestStation(unittest.TestCase):
         capacity.start()
         self.addCleanup(capacity.stop)
         return self.media.drive
+
+    def denied_open(self, denied):
+        real_open = os.open
+
+        def checked_open(name, *args, **kw):
+            if name in denied:
+                raise PermissionError("private-contents")
+            return real_open(name, *args, **kw)
+
+        return patch.object(w.os, "open", checked_open)
+
+    def test_offline_probe_has_no_authorization_write_or_automatic_followup(self):
+        disk = self.writable_blank()
+        (self.original / ".Spotlight-V100").mkdir()
+        self.gateway.calls.clear()
+        with patch.object(w, "create", side_effect=AssertionError), self.denied_open({".Spotlight-V100"}):
+            result = self.do("probe")
+            self.assertEqual(result, {"state": "probe", "initialize": "no", "protectedIndex": "yes",
+                                      "capacity": "256 MB", "volume": disk.volume, "label": self.original.name,
+                                      "disk": "disk2"})
+            with self.assertRaisesRegex(w.Stop, "授权"):
+                self.do("blank", stamp=w.stamp(disk))
+            with self.assertRaisesRegex(w.Stop, "授权"):
+                self.do("scan")
+            (self.original / "personal").mkdir()
+            with self.assertRaisesRegex(w.Stop, "已有文件"):
+                self.do("probe")
+            (self.records / (disk.volume + ".json")).write_bytes(b"do-not-read")
+            with patch.object(w, "read", side_effect=AssertionError), self.assertRaisesRegex(w.Stop, "原授权"):
+                self.do("probe")
+        self.assertEqual(self.gateway.calls, [])
+        self.assertEqual((self.media.formats, self.media.renames, self.media.ejects), (0, 0, 0))
+        self.assertEqual(set(os.listdir(self.original)), {".Spotlight-V100", "personal"})
+
+    def test_protected_index_no_erase_dual_preflight_and_replug(self):
+        disk = self.writable_blank()
+        self.do("redeem", code="d" * 32)
+        index = self.original / ".Spotlight-V100"
+        index.mkdir()
+        (index / "VolumeConfiguration.plist").write_bytes(b"untouched")
+        (self.original / ".fseventsd").mkdir()
+        with self.denied_open({".Spotlight-V100", ".fseventsd"}):
+            info = self.do("scan")
+            self.assertEqual((info["state"], info["initialize"], info["protectedIndex"]), ("blank", "no", "yes"))
+            with self.assertRaisesRegex(w.Stop, "制作方式"):
+                self.do("blank", stamp=info["stamp"], initialize="yes")
+            self.assertIsNone(self.gateway.request)
+            self.assertFalse(os.listdir(self.records))
+            self.gateway.profile = None
+            with self.assertRaisesRegex(w.Stop, "新版"):
+                self.do("blank", stamp=info["stamp"])
+            self.assertEqual(self.media.renames, 0)
+            self.gateway.profile = w.PROFILE
+            status = self.do("blank", stamp=info["stamp"])
+            self.assertEqual(status["state"], "replug")
+            query = [q for a, q in self.gateway.calls if a == "status" and "preflight" in q][-1]
+            for record in (query, self.gateway.request):
+                self.assertEqual((record["hardwareHash"], record["volumeUUID"]), (disk.hardware_hash, disk.volume))
+            self.media.replug()
+            self.assertEqual(self.step("verify")["state"], "done")
+            self.assertEqual(self.media.formats, 0)
+        self.assertEqual((self.final / index.name / "VolumeConfiguration.plist").read_bytes(), b"untouched")
+        self.assertEqual(os.listdir(self.records), [disk.volume + ".json"])
+
+    def test_deep_index_access_changes_never_switch_confirmed_mode(self):
+        self.writable_blank()
+        (self.original / ".Spotlight-V100" / "Store-V2").mkdir(parents=True)
+        info = self.do("scan")
+        self.assertEqual(info["initialize"], "yes")
+        with self.denied_open({"Store-V2"}):
+            with self.assertRaisesRegex(w.Stop, "制作方式"):
+                self.do("blank", stamp=info["stamp"], initialize="yes")
+            info = self.do("scan")
+            self.assertEqual((info["initialize"], info["protectedIndex"]), ("no", "yes"))
+            with w.opened(self.original) as folder, self.assertRaisesRegex(w.Stop, "未格式化"):
+                w.check_format_root(folder)
+        with self.assertRaisesRegex(w.Stop, "制作方式"):
+            self.do("blank", stamp=info["stamp"])
+        self.assertEqual((self.media.renames, self.media.formats), (0, 0))
+        self.assertFalse(os.listdir(self.records))
+
+    def test_index_denial_at_last_gate_does_not_leave_a_false_erase_intent(self):
+        disk = self.writable_blank()
+        info = self.do("scan")
+        intent = self.records / ("init-" + disk.hardware_hash + ".json")
+
+        def last_gate(d, temporary):
+            self.assertTrue(intent.exists())
+            (self.original / ".Spotlight-V100").mkdir()
+            with self.denied_open({".Spotlight-V100"}):
+                return w.MacUSB.initialize(self.media, d, temporary)
+
+        with patch.object(self.media, "initialize", last_gate), patch.object(w, "run") as system:
+            with self.assertRaises(w.IndexProtectedBeforeErase):
+                self.do("blank", stamp=info["stamp"], initialize="yes")
+            system.assert_not_called()
+        self.assertFalse(intent.exists())
+        with self.denied_open({".Spotlight-V100"}):
+            self.assertEqual(self.do("scan")["protectedIndex"], "yes")
+        self.assertEqual((self.media.renames, self.media.formats), (0, 0))
+
+        # Even an apparently unchanged UUID must retain an uncertain intent.
+        with patch.object(self.media, "initialize", side_effect=w.Stop("unknown")):
+            with self.assertRaisesRegex(w.Stop, "unknown"):
+                self.do("blank", stamp=info["stamp"], initialize="yes")
+        self.assertTrue(intent.exists())
+        with self.assertRaisesRegex(w.Stop, "未能确认"):
+            self.do("scan")
+
+    def test_private_index_does_not_amnesty_unknown_files_trash_or_excess_usage(self):
+        self.writable_blank()
+        (self.original / ".Spotlight-V100").mkdir()
+        with self.denied_open({".Spotlight-V100"}):
+            scan = self.do("scan")
+            for name in ("unknown", ".one", ".Trashes/501/family.jpg", "System Volume Information/unknown"):
+                target = self.original / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b"preserve")
+                with self.assertRaises(w.Stop):
+                    self.do("scan")
+                with self.assertRaises(w.Stop):
+                    self.do("blank", stamp=scan["stamp"])
+                self.assertEqual(target.read_bytes(), b"preserve")
+                target.unlink()
+            full = SimpleNamespace(f_blocks=62500, f_bfree=48000, f_bavail=48000, f_frsize=4096)
+            with patch.object(w.os, "fstatvfs", return_value=full), self.assertRaisesRegex(w.Stop, "使用量"):
+                self.do("scan")
+        self.assertEqual((self.media.renames, self.media.formats), (0, 0))
+        self.assertFalse(os.listdir(self.records))
+
+    def test_private_names_must_be_real_directories(self):
+        self.writable_blank()
+        for name in (".Spotlight-V100", ".fseventsd"):
+            target = self.original / name
+            target.write_bytes(b"file")
+            with self.assertRaisesRegex(w.Stop, "普通目录"):
+                self.do("scan")
+            target.unlink()
+            target.symlink_to(self.records, target_is_directory=True)
+            with self.assertRaisesRegex(w.Stop, "普通目录"):
+                self.do("scan")
+            target.unlink()
+        self.assertFalse(os.listdir(self.records))
+
+    def test_root_access_is_distinct_and_permission_errors_never_echo_details(self):
+        disk = self.writable_blank()
+        request = w.encode({"action": "scan"})
+        with self.denied_open({disk.mount}):
+            result = w.respond(self.session, request)
+            self.assertEqual((result["state"], result["mount"]), ("rootAccess", disk.mount))
+            self.assertNotIn("private-contents", str(result))
+        with patch.object(w.os, "access", return_value=False):
+            self.assertEqual(w.respond(self.session, request)["state"], "rootAccess")
+        for name in (".Trashes", "System Volume Information"):
+            (self.original / name).mkdir()
+            with self.denied_open({name}):
+                result = w.respond(self.session, request)
+                self.assertEqual(result["state"], "error")
+                self.assertNotIn("private-contents", str(result))
+                self.assertNotIn("根目录", result["message"])
+        with patch.object(self.session, "command", side_effect=PermissionError("do-not-echo")):
+            for action, stage in (("scan", "读取"), ("blank", "制作中"), ("verify", "复检")):
+                result = w.respond(self.session, w.encode({"action": action}))
+                self.assertEqual(result["state"], "error")
+                self.assertIn(stage, result["message"])
+                self.assertNotIn("do-not-echo", str(result))
+        self.assertEqual((self.media.renames, self.media.formats), (0, 0))
+        self.assertFalse(os.listdir(self.records))
 
     def test_hardware_uses_device_not_hub_or_storage_nub(self):
         disk = {"BSD Name": "disk8", "IORegistryEntryID": 23}

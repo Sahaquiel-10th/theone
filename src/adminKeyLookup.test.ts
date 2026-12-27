@@ -51,12 +51,31 @@ test("opening a device from accounts isolates that Key and never auto-assigns a 
     inventory, initialScope: accountScope(first), initialDeviceId, request, reload: request
   }));
   const html = render("d1");
-  for (const text of [serial, adminOwnerLabel(first), "绑定用户：请选择", "该账号全部 Key", "绑定于"]) assert.ok(html.includes(text));
+  for (const text of [serial, adminOwnerLabel(first), "该账号全部 Key", "绑定于"]) assert.ok(html.includes(text));
   assert.equal(html.match(/>挂失<\/button>/g)?.length, 1);
-  assert.match(html, /disabled="">生成并下载凭证/);
+  assert.doesNotMatch(html, /初始化|生成并下载凭证|绑定用户/);
   assert.doesNotMatch(html, /ANOTHER|ARCHIVED|PREVIOUS|stale|one_xyz/);
   assert.match(render("d3"), /ARCHIVED/);
   for (const id of ["d3", "d4", "d5", "unknown"]) {
     assert.doesNotMatch(render(id), /ANOTHER|PREVIOUS|>挂失<\/button>/);
   }
+});
+
+test("stable management number and legacy serial resolve the same device, never an alias from another account", () => {
+  const managementNumber = "ONE-USB-L1122334455667788";
+  const users = [first, { ...second, profile: { displayName: managementNumber } }];
+  const keys = keyInventory(users, [{ ...device, managementNumber, source: "legacy", isCurrent: true }, devices[4]]);
+  for (const query of [managementNumber.toLowerCase(), serial, "L1122334455667788"]) {
+    const lookup = keys.search(query);
+    assert.equal(lookup.matchesKey(keys.rows[0]), true);
+    if (query.startsWith("L")) continue;
+    assert.deepEqual(users.filter(lookup.matchesUser), [first]);
+    assert.equal(lookup.exact?.device.id, device.id);
+  }
+  const request = async () => { throw new Error("render must be read-only"); };
+  const html = renderToStaticMarkup(createElement(OneKeysTab, {
+    inventory: keys, initialScope: accountScope(first), request, reload: request
+  }));
+  for (const text of [managementNumber, "原号 " + serial, "历史设备", "换另一把管理员 Key"]) assert.ok(html.includes(text));
+  assert.doesNotMatch(html, />挂失<\/button>/);
 });

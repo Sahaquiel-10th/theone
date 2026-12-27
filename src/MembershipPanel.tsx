@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { api as apiType } from './oneApi';
 import type { MembershipCatalog, MembershipProduct } from '../server/memberships';
 import './membership.css';
-import { SettingsDialog } from './SettingsControls';
+import { Pagination, SettingsDialog } from './SettingsControls';
 import { InfoHint } from './InfoHint';
 import { allowanceRules, monthlyAllowanceComparison, purchaseAction, purchaseTiming } from './noviceUx';
 type Summary={keyGifts?:{startsAt:string;endsAt:string}[];permanentPowerMicros:number;withdrawablePowerMicros:number;withdrawalsEnabled:false;welcomeGift?:{months:number;startsAt:string}|null;enabled:boolean;annualDiscountPercent:number;products:MembershipProduct[];active:{tier:string;remainingPercent:number;resetsAt:string}|null;purchasedBalanceCny:number;pendingKeys:{id:string;label:string;ready:boolean}[];scheduled:{tier:string;startsAt:string;endsAt:string}[]};
@@ -32,6 +32,11 @@ export function MembershipPanel({api,revision,onPurchase,onChanged}:{api:typeof 
 }
 export function MembershipAdminPanel({api,users}:{api:typeof apiType;users:{id:string;username:string;defaultWorkspaceId:string}[]}) {
   const [data,setData]=useState<{config:MembershipCatalog;products:MembershipProduct[];orders:any[];rollout?:{giftedUsers:number;activatedAt:string}|null;accounts?:any[]}|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
+  const [accountQuery, setAccountQuery] = useState("");
+  const [accountPage, setAccountPage] = useState(1);
+  const [orderQuery, setOrderQuery] = useState("");
+  const [orderPage, setOrderPage] = useState(1);
+  const [pendingOnly, setPendingOnly] = useState(false);
   const [saleUser,setSaleUser]=useState(''),[saleProduct,setSaleProduct]=useState('standard-key'),[receipt,setReceipt]=useState('');
   const saleOperation=useRef<string|null>(null);
   const [deviceIds,setDeviceIds]=useState<Record<string,string>>({});
@@ -42,12 +47,59 @@ export function MembershipAdminPanel({api,users}:{api:typeof apiType;users:{id:s
   async function recordSale(){const user=users.find(u=>u.id===saleUser);if(!user)return;setBusy(true);setError('');saleOperation.current??=crypto.randomUUID();try{await api('/api/admin/membership/key-sales',{method:'POST',body:JSON.stringify({operationId:saleOperation.current,userId:user.id,workspaceId:user.defaultWorkspaceId,productId:saleProduct,paymentReference:receipt})});saleOperation.current=null;setReceipt('');await load();setMessage('首购订单已记录；交付启动器后，用户首次登录自动激活附赠会员。');}catch(e){setError(e instanceof Error?e.message:'记录失败');}finally{setBusy(false);}}
   const fields:[keyof MembershipCatalog,string,number][]=[['standardMonthlyFen','普通月付（元）',100],['premiumMonthlyFen','高级月付（元）',100],['standardMonthlyMicros','普通月额度（后台电力）',1e6],['premiumMonthlyMicros','高级月额度（后台电力）',1e6],['annualDiscountBps','年付优惠（% OFF）',100],['standardKeyFen','普通启动器套餐（元）',100],['premiumKeyFen','高级启动器套餐（元）',100],['includedMonths','启动器附赠月数',1]];
   if(!data)return <p>{error||'正在加载会员配置…'}</p>;
-  return <section className="membership-panel"><h3>会员与启动器套餐</h3><p>原有余额保留。会员额度按激活日每月更新，不累计；年付分 12 次发放。仅保留会员及启动器套餐购买。旧账户余额为不限期额外额度，新充值已关闭；消耗沿用模型定价中的倍率，避免再次打折。</p>{data.rollout?<p role="status">老用户赠送已执行：{data.rollout.giftedUsers} 人，各 3 个月普通会员。赠送时长接在已购会员之后。</p>:null}<label className="membership-toggle"><input type="checkbox" checked={data.config.enabled} onChange={e=>setData({...data,config:{...data.config,enabled:e.target.checked}})}/>开放会员购买（保存后生效）</label>
+  const accounts = (data.accounts ?? []).filter(a => a.username.toLowerCase().includes(accountQuery.trim().toLowerCase()));
+  const orders = data.orders.map(order => ({
+    ...order, username: users.find(u => u.id === order.userId && u.defaultWorkspaceId === order.workspaceId)?.username
+  })).filter(order => (!pendingOnly || (order.product.kind === "key" && order.status === "paid" && !order.fulfilled)) &&
+    [order.username, order.userId, order.id, order.product.label, order.fulfilledDeviceId]
+      .some(value => value?.toLowerCase().includes(orderQuery.trim().toLowerCase())));
+  return <section className="membership-panel">
+    <h3>会员与启动器</h3>
+    {message && <p role="status">{message}</p>}
+    {error && <p role="alert" className="settings-inline-error">{error}</p>}
+    <details><summary>套餐配置与价格</summary><p>原有余额保留。会员额度按激活日每月更新，不累计；年付分 12 次发放。仅保留会员及启动器套餐购买。旧账户余额为不限期额外额度，新充值已关闭；消耗沿用模型定价中的倍率，避免再次打折。</p>{data.rollout?<p role="status">老用户赠送已执行：{data.rollout.giftedUsers} 人，各 3 个月普通会员。赠送时长接在已购会员之后。</p>:null}<label className="membership-toggle"><input type="checkbox" checked={data.config.enabled} onChange={e=>setData({...data,config:{...data.config,enabled:e.target.checked}})}/>开放会员购买（保存后生效）</label>
     <div className="membership-fields">{fields.map(([k,label,scale])=><label key={k}>{label}<input type="number" min="0" step={scale===100?'0.01':scale===1e6?'0.000001':'1'} value={Number(data.config[k])/scale} onChange={e=>setData({...data,config:{...data.config,[k]:Math.round(Number(e.target.value)*scale)}})}/></label>)}</div>
-    <button className="primary" disabled={busy} onClick={()=>void save()}>保存会员配置</button>{message?<p role="status">{message}</p>:null}{error?<p role="alert" className="settings-inline-error">{error}</p>:null}
+    <button className="primary" disabled={busy} onClick={()=>void save()}>保存会员配置</button>
     <table><thead><tr><th>套餐</th><th>实付</th><th>月额度</th><th>发放次数</th></tr></thead><tbody>{data.products.map(p=><tr key={p.id}><td>{p.label}</td><td>¥{(p.amountFen/100).toFixed(2)}</td><td>{p.monthlyMicros/1e6}</td><td>{p.months}</td></tr>)}</tbody></table>
-    <details><summary>记录已收款的启动器首购</summary><p>先创建账号并绑定启动器。这里只记录已核验到账的线下首购，不会再次扣款；价格使用当前套餐配置。</p><label>账号<select value={saleUser} disabled={!!saleOperation.current} onChange={e=>setSaleUser(e.target.value)}><option value="">选择账号</option>{users.map(u=><option key={u.id} value={u.id}>{u.username}</option>)}</select></label><label>首购套餐<select value={saleProduct} disabled={!!saleOperation.current} onChange={e=>setSaleProduct(e.target.value)}>{data.products.filter(p=>p.kind==='key').map(p=><option key={p.id} value={p.id}>{p.label} · ¥{p.amountFen/100}</option>)}</select></label><label>已到账收款凭据<input value={receipt} disabled={!!saleOperation.current} onChange={e=>setReceipt(e.target.value)} placeholder="真实收款订单号或银行流水号"/></label><button disabled={busy||!saleUser||receipt.trim().length<6||!data.config.enabled} onClick={()=>void recordSale()}>记录首购</button>{saleOperation.current?<button disabled={busy} onClick={()=>{saleOperation.current=null;setMessage('重试已取消；再次提交前请核对订单列表是否已入账。');}}>取消重试</button>:null}</details>
-    <h4>会员状态</h4>{data.accounts?.length?<table><thead><tr><th>账号</th><th>当前档位</th><th>剩余月额度</th><th>更新日期</th></tr></thead><tbody>{data.accounts.map(a=><tr key={a.workspaceId+':'+a.userId}><td>{a.username}</td><td>{a.active?a.active.tier==='premium'?'高级会员':'普通会员':'已到期 / 待生效'}</td><td>{a.active?`${a.active.remainingPercent}%`:'—'}</td><td>{a.active?new Date(a.active.resetsAt).toLocaleDateString('zh-CN'):'—'}</td></tr>)}</tbody></table>:<p>暂无会员账号</p>}
-    <h4>套餐订单与交付</h4>{!data.orders.length?<p>暂无套餐订单</p>:data.orders.map(o=><article key={o.id}><p><strong>{o.product.label}</strong> · ¥{o.amountCny} · {o.status==='paid'?'已支付':'待支付'}</p><p>账号 {o.userId} · 空间 {o.workspaceId}</p>{o.product.kind==='key'&&o.status==='paid'?o.fulfilled?<p>已交付 {o.fulfilledDeviceId} · {o.membershipActivatedAt?'会员已激活':'等待用户激活'}</p>:<label>已绑定此账号的设备编号<input value={deviceIds[o.id]??''} onChange={e=>setDeviceIds({...deviceIds,[o.id]:e.target.value})}/><button disabled={busy||!deviceIds[o.id]} onClick={()=>void fulfill(o.id)}>确认交付</button></label>:null}</article>)}
+    </details>
+    <details><summary>记录已收款的启动器首购</summary><p>仅补录已核实收款的线下首购。请核对已有账号和套餐，提交后按当前价格记录，不会再次扣款。</p><label>账号<select value={saleUser} disabled={!!saleOperation.current} onChange={e=>setSaleUser(e.target.value)}><option value="">选择账号</option>{users.map(u=><option key={u.id} value={u.id}>{u.username}</option>)}</select></label><label>首购套餐<select value={saleProduct} disabled={!!saleOperation.current} onChange={e=>setSaleProduct(e.target.value)}>{data.products.filter(p=>p.kind==='key').map(p=><option key={p.id} value={p.id}>{p.label} · ¥{p.amountFen/100}</option>)}</select></label><label>已到账收款凭据<input value={receipt} disabled={!!saleOperation.current} onChange={e=>setReceipt(e.target.value)} placeholder="真实收款订单号或银行流水号"/></label><button disabled={busy||!saleUser||receipt.trim().length<6||!data.config.enabled} onClick={()=>void recordSale()}>记录首购</button>{saleOperation.current?<button disabled={busy} onClick={()=>{saleOperation.current=null;setMessage('重试已取消；再次提交前请核对订单列表是否已入账。');}}>取消重试</button>:null}</details>
+    <details open>
+      <summary>会员状态 · {data.accounts?.length ?? 0} 人</summary>
+      <input type="search" placeholder="搜索会员登录名" aria-label="搜索会员登录名" value={accountQuery}
+        onChange={e => { setAccountQuery(e.target.value); setAccountPage(1); }}/>
+      {accounts.length ? <table>
+        <thead><tr><th>账号</th><th>当前档位</th><th>剩余月额度</th><th>更新日期</th></tr></thead>
+        <tbody>{accounts.slice((accountPage - 1) * 10, accountPage * 10).map(a =>
+          <tr key={a.workspaceId + ':' + a.userId}>
+            <td>{a.username}</td><td>{a.active ? a.active.tier === 'premium' ? '高级会员' : '普通会员' : '已到期 / 待生效'}</td>
+            <td>{a.active ? a.active.remainingPercent + '%' : '—'}</td>
+            <td>{a.active ? new Date(a.active.resetsAt).toLocaleDateString('zh-CN') : '—'}</td>
+          </tr>)}</tbody>
+      </table> : <p>{accountQuery ? '没有匹配的会员' : '暂无会员账号'}</p>}
+      <Pagination total={accounts.length} page={accountPage} onChange={setAccountPage}/>
+    </details>
+    <details>
+      <summary>套餐订单与交付 · 最近 {data.orders.length} 笔</summary>
+      <div className="ops-list-toolbar">
+        <label>搜索订单<input type="search" placeholder="账号、订单号、套餐或设备编号" value={orderQuery}
+          onChange={e => { setOrderQuery(e.target.value); setOrderPage(1); }}/></label>
+        <label>交付状态<select value={pendingOnly ? "pending" : "all"}
+          onChange={e => { setPendingOnly(e.target.value === "pending"); setOrderPage(1); }}>
+          <option value="all">全部订单</option><option value="pending">已付款待交付</option>
+        </select></label>
+      </div>
+      {!orders.length && <p>{data.orders.length ? '没有匹配的订单' : '暂无套餐订单'}</p>}
+      {orders.slice((orderPage - 1) * 10, orderPage * 10).map(o =>
+        <article key={o.id}>
+          <p><strong>{o.product.label}</strong> · ¥{o.amountCny} · {o.status === 'paid' ? '已支付' : o.status === 'cancelled' ? '已取消' : '待支付'}</p>
+          <p>账号 {o.username || o.userId} · 订单 {o.id}</p>
+          <small>用户 {o.userId} · 空间 {o.workspaceId}</small>
+          {o.product.kind === 'key' && o.status === 'paid' && (o.fulfilled
+            ? <p>已交付 {o.fulfilledDeviceId} · {o.membershipActivatedAt ? '会员已激活' : '等待用户激活'}</p>
+            : <label>已绑定此账号的设备编号<input value={deviceIds[o.id] ?? ''} onChange={e => setDeviceIds({...deviceIds, [o.id]:e.target.value})}/>
+              <button type="button" disabled={busy || !deviceIds[o.id]} onClick={() => void fulfill(o.id)}>确认交付</button></label>)}
+        </article>)}
+      <Pagination total={orders.length} page={orderPage} onChange={setOrderPage}/>
+    </details>
   </section>;
 }

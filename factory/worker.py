@@ -47,6 +47,23 @@ class Stop(Exception):
     pass
 
 
+class RootAccess(Stop):
+    """Only an access check on the exact diskutil mount can trigger the chooser."""
+
+    def __init__(self, mount):
+        super().__init__("无法访问这只盘的根目录。请选择这只盘本身，不要进入子文件夹。")
+        self.mount = mount
+
+
+@contextlib.contextmanager
+def permission_hint(message):
+    try:
+        yield
+    except PermissionError:
+        # Never include a raw path or a system error in a worker reply.
+        raise Stop(message) from None
+
+
 def require(ok, message):
     if not ok:
         raise Stop(message)
@@ -168,7 +185,17 @@ def run(*args):
     result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, check=False, timeout=25,
                             env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"})
-    require(result.returncode == 0, "系统检查或弹出失败。检查实际挂载状态，勿强拔。")
+    if result.returncode:
+        command = args[1] if args[0] in ("/usr/sbin/diskutil", "/usr/bin/xcrun") else args[0]
+        raise Stop({
+            "eraseVolume": "初始化未完成。请保留原盘与本机回执，检查盘是否被其他应用占用，勿重复格式化。",
+            "renameVolume": "修改卷名未成功。请关闭正在使用这只盘的文件，检查卷名冲突后重新检测。",
+            "eject": "暂时无法弹出。请关闭正在使用这只盘的文件，重新检查后安全弹出，勿强拔。",
+            "/usr/bin/chflags": "无法设置图标文件属性。请核对原盘写权限后继续制作。",
+            "SetFile": "无法设置卷图标。请检查原盘写权限和 Mac 命令行工具后继续制作。",
+            "GetFileInfo": "无法读取卷图标属性。请检查 Mac 命令行工具后重新检测。",
+            "/usr/bin/codesign": "Mac 启动器签名校验未通过。请保留原盘，暂停交付。",
+        }.get(command, "系统检查失败。请保留原盘并核对连接后重新检查。"))
     return result.stdout
 
 
@@ -286,8 +313,12 @@ class MacUSB:
             raise NoDrive("请等待 U 盘挂载。")
         validate_info(whole, physical, part)
         mount = part["MountPoint"]
-        require(os.path.ismount(mount) and not os.path.islink(mount), "挂载点异常。")
-        fsid = os.stat(mount).st_dev
+        try:
+            node = os.lstat(mount)
+        except PermissionError:
+            raise RootAccess(mount) from None
+        require(stat.S_ISDIR(node.st_mode) and os.path.ismount(mount), "挂载点异常。")
+        fsid = node.st_dev
         dev = os.stat("/dev/" + whole + "s1")
         require(stat.S_ISBLK(dev.st_mode) and fsid == dev.st_rdev, "挂载的设备与分区不符。")
         # IOMedia 的注册号按设备接入周期生成，重新 mount 同一次连接不能代替拔插。
@@ -335,20 +366,37 @@ class MacUSB:
         run("/usr/sbin/diskutil", "eject", drive.whole)
 
 
+PRIVATE_INDEXES = {".Spotlight-V100", ".fseventsd"}
+INDEX_PATTERNS = {
+    "System Volume Information": r"(?:IndexerVolumeGuid|WPSettings\.dat)",
+    ".fseventsd": r"(?:fseventsd-uuid|[0-9a-fA-F]{8,32}|no_log)",
+    ".Spotlight-V100": r"(?:VolumeConfiguration\.plist|Store-V[12]|\.store\.db|\.Spotlight-V100)",
+}
+
+
 def check_root(folder, allowed):
     others = set(os.listdir(folder)) - allowed
-    # 仅跳过系统保留的根目录元数据，不在此处寻找或写入任何业务文件。
-    for name in others & {".fseventsd", ".Spotlight-V100", "System Volume Information"}:
-        with opened(name, folder):
-            pass
+    # A private index may be listable at the root but deny open(2). For a
+    # non-destructive write verify its type and device without entering it.
+    for name in others & PRIVATE_INDEXES:
+        with permission_hint("无法核实系统索引的目录类型，请保留原盘并检查挂载状态。"):
+            node = os.stat(name, dir_fd=folder, follow_symlinks=False)
+        require(stat.S_ISDIR(node.st_mode) and node.st_dev == os.fstat(folder).st_dev,
+                "系统索引不是本卷上的普通目录，请保留原盘检查。")
         others.remove(name)
+    if "System Volume Information" in others:
+        with permission_hint("无法核对 Windows 系统目录，请保留原盘并检查文件权限。"):
+            with opened("System Volume Information", folder):
+                pass
+        others.remove("System Volume Information")
     for name in others & {".Trashes", "$RECYCLE.BIN"}:
-        with opened(name, folder) as sub:
-            for uid in os.listdir(sub):
-                # Finder can create an empty per-user trash folder on insertion.
-                require(name == ".Trashes" and re.fullmatch(r"[0-9]{1,10}", uid), "废纸篓不为空，隔离此盘。")
-                with opened(uid, sub) as trash:
-                    require(not os.listdir(trash), "废纸篓不为空，隔离此盘。")
+        with permission_hint("无法确认废纸篓是否为空。请先在原电脑核对废纸篓，或换一只空白盘。"):
+            with opened(name, folder) as sub:
+                for uid in os.listdir(sub):
+                    # Finder can create an empty per-user trash folder on insertion.
+                    require(name == ".Trashes" and re.fullmatch(r"[0-9]{1,10}", uid), "废纸篓不为空，隔离此盘。")
+                    with opened(uid, sub) as trash:
+                        require(not os.listdir(trash), "废纸篓不为空，隔离此盘。")
         others.remove(name)
     if ".DS_Store" in others:
         require(read(folder, ".DS_Store", 4 * 1024 * 1024).startswith(b"\x00\x00\x00\x01Bud1"),
@@ -362,31 +410,48 @@ def check_root(folder, allowed):
     require(not others, "发现已有文件，未覆盖。请保留原盘，换一只空白盘。")
 
 
-def check_format_root(folder):
-    # Stricter than the non-destructive, write-only path. An empty root with
-    # unrecognized files inside a system directory must not be auto-formatted.
+def inspect_index(folder, name):
+    with opened(name, folder) as meta:
+        items = os.listdir(meta)
+        require(all(re.fullmatch(INDEX_PATTERNS[name], item) for item in items),
+                "系统目录内有未知内容，未格式化。请检查原盘。")
+        for item in items:
+            if item in ("Store-V1", "Store-V2"):
+                with opened(item, meta) as store:
+                    for identifier in os.listdir(store):
+                        require(valid_uuid(identifier.upper()), "索引目录异常，未格式化。")
+                        with opened(identifier, store) as index:
+                            check_index(index)
+            else:
+                require(stat.S_ISREG(os.stat(item, dir_fd=meta, follow_symlinks=False).st_mode),
+                        "系统目录中有未知子目录，未格式化。")
+
+
+def format_allowed(folder):
+    # An access denial within *only* these private Mac indexes rules out
+    # erasure. Other directories, disk usage and the root are still checked.
     check_root(folder, set())
-    patterns = {
-        "System Volume Information": r"(?:IndexerVolumeGuid|WPSettings\.dat)",
-        ".fseventsd": r"(?:fseventsd-uuid|[0-9a-fA-F]{8,32}|no_log)",
-        ".Spotlight-V100": r"(?:VolumeConfiguration\.plist|Store-V[12]|\.store\.db|\.Spotlight-V100)",
-    }
-    for name in set(os.listdir(folder)) & patterns.keys():
-        with opened(name, folder) as meta:
-            for item in os.listdir(meta):
-                require(re.fullmatch(patterns[name], item), "系统目录内有未知内容，未格式化。请检查原盘。")
-                if item in ("Store-V1", "Store-V2"):
-                    with opened(item, meta) as store:
-                        for identifier in os.listdir(store):
-                            require(valid_uuid(identifier.upper()), "索引目录异常，未格式化。")
-                            with opened(identifier, store) as index:
-                                check_index(index)
-                else:
-                    require(stat.S_ISREG(os.stat(item, dir_fd=meta, follow_symlinks=False).st_mode),
-                            "系统目录中有未知子目录，未格式化。")
+    protected = False
+    for name in set(os.listdir(folder)) & INDEX_PATTERNS.keys():
+        try:
+            inspect_index(folder, name)
+        except PermissionError:
+            if name not in PRIVATE_INDEXES:
+                raise Stop("无法核对 Windows 系统目录，未格式化。请保留原盘检查。") from None
+            protected = True
     space = os.fstatvfs(folder)
     require(0 <= (space.f_blocks - space.f_bfree) * space.f_frsize <= 16 * 1024 * 1024,
             "当前盘使用量超出空白盘范围，未格式化。请检查原盘。")
+    return not protected
+
+
+class IndexProtectedBeforeErase(Stop):
+    """Only the last safety gate before diskutil may raise this exception."""
+
+
+def check_format_root(folder):
+    if not format_allowed(folder):
+        raise IndexProtectedBeforeErase("系统索引受保护，未格式化。请重新检测并核对制作方式。")
 
 
 def check_index(index):
@@ -456,6 +521,8 @@ def post(action, body, secret=None):
                 raise AuthRequired("本次授权已用满，请重新授权。")
             if result.get("code") == "HARDWARE":
                 raise Stop("这只 USB 盘已有制盘记录。请勿重复制作，联系管理员核对原编号。")
+            if action == "status" and result.get("code") == "CONFLICT" and "volumeUUID" in body:
+                raise Stop("这只盘的卷标识已有制盘记录，未写入启动器。请保留原盘，联系管理员核对。")
             if result.get("code") == "QUOTA":
                 raise Stop("兑换码额度已用完。仍可复检已领号的盘。制作新盘请更换兑换码。")
             if action == "redeem" and res.status not in (429,):
@@ -564,10 +631,22 @@ def stamp(drive):
     return sha(encode(asdict(drive)))
 
 
+def drive_summary(d, mode):
+    return {"label": os.path.basename(d.mount), "volume": d.volume,
+            "initialize": "yes" if mode == "initialize" else "no",
+            "protectedIndex": "yes" if mode == "preserve" else "no",
+            "disk": d.whole, "capacity": f"{d.physical_bytes / 1e6:.0f} MB"}
+
+
 @contextlib.contextmanager
 def mounted(drive):
-    with opened(drive.mount) as folder:
-        require(os.fstat(folder).st_dev == drive.fsid, "目标盘在操作中发生变化。")
+    with contextlib.ExitStack() as stack:
+        try:
+            folder = stack.enter_context(opened(drive.mount))
+            require(os.fstat(folder).st_dev == drive.fsid, "目标盘在操作中发生变化。")
+            os.listdir(folder)
+        except PermissionError:
+            raise RootAccess(drive.mount) from None
         yield folder
 
 
@@ -638,6 +717,36 @@ class Station:
             return False
         return can_initialize(d)
 
+    def blank_mode(self, folder, d):
+        if self.should_initialize(d):
+            mode = "initialize" if format_allowed(folder) else "preserve"
+        else:
+            check_root(folder, set())
+            mode = "write"
+        space = os.fstatvfs(folder)
+        require(space.f_bavail * space.f_frsize >= len(self.tree[EXE]) +
+                len(self.tree[APP]["Contents"]["MacOS"]["ONE"]) + 4 * 1024 * 1024,
+                "盘上空间不足，请换容量更大的空白盘。")
+        if not os.access(".", os.W_OK | os.X_OK, dir_fd=folder):
+            raise RootAccess(d.mount)
+        return mode
+
+    def probe(self):
+        # Local access test only. No network, pending recovery, credential
+        # reads, confirmation token, writes, ejection or automatic release.
+        try:
+            d = self.media.scan()
+        except NoDrive:
+            raise Stop("请插入一只空白盘，等待挂载后重新检测。") from None
+        records = os.listdir(self.ledger)
+        require(d.volume + ".json" not in records and
+                (not d.hardware_hash or "init-" + d.hardware_hash + ".json" not in records),
+                "本机已有这只盘的制作记录。请用原授权继续制作或复检。")
+        with mounted(d) as folder:
+            mode = self.blank_mode(folder, d)
+        still_same(self.media, d)
+        return {"state": "probe", **drive_summary(d, mode)}
+
     def inspect(self, expected=None):
         try:
             d = self.media.scan()
@@ -646,17 +755,12 @@ class Station:
         if expected:
             require(d.volume == expected, "请拔下其他盘，重新插入刚制作的那只 ONE。")
         r = self.receipt(d)
+        mode = None
         with mounted(d) as folder:
             if r is None:
                 require(not expected, "缺少本机回执，请回到原制作电脑。")
-                check_root(folder, set())
-                space = os.fstatvfs(folder)
-                require(space.f_bavail * space.f_frsize >= len(self.tree[EXE]) +
-                        len(self.tree[APP]["Contents"]["MacOS"]["ONE"]) + 4 * 1024 * 1024,
-                        "盘上空间不足，请换容量更大的空白盘。")
+                mode = self.blank_mode(folder, d)
                 state = "blank"
-                if self.should_initialize(d):
-                    check_format_root(folder)
             elif r["stage"] == "starting" and ".one" not in os.listdir(folder):
                 check_root(folder, set())
                 state = "resume"
@@ -667,26 +771,32 @@ class Station:
                 state = {"written": "verify" if r["connection"] != d.connection else "eject",
                          "ready": "finished"}.get(r["stage"], "resume")
         still_same(self.media, d)
-        return {"state": state, "label": os.path.basename(d.mount), "volume": d.volume,
-                "initialize": "yes" if state == "blank" and self.should_initialize(d) else "no",
-                "disk": d.whole, "capacity": f"{d.physical_bytes / 1e6:.0f} MB",
+        return {"state": state, **drive_summary(d, mode),
                 "stamp": stamp(d), "serial": (r or {}).get("serial", "")}
 
     def start(self, d, initialize):
-        require(initialize == self.should_initialize(d), "请重新检测并确认空盘初始化方式。")
         with mounted(d) as folder:
-            check_root(folder, set())
-            if initialize:
-                check_format_root(folder)
+            mode = self.blank_mode(folder, d)
+            require(initialize == (mode == "initialize"), "空盘状态有变化。请重新检测并确认制作方式。")
         still_same(self.media, d)
         if initialize:
             temporary = "ONE" + secrets.token_hex(4).upper()
             self.media.check_initialize(d, temporary)
-            create(self.ledger, "init-" + d.hardware_hash + ".json",
-                   encode({"batchId": self.batch_id, "temporary": temporary,
-                           "volumeUUID": d.volume, "hardwareHash": d.hardware_hash,
-                           "physical": d.physical_bytes, "partition": d.partition_bytes}))
-            fresh = self.media.initialize(d, temporary)
+            intent = "init-" + d.hardware_hash + ".json"
+            raw = encode({"batchId": self.batch_id, "temporary": temporary,
+                          "volumeUUID": d.volume, "hardwareHash": d.hardware_hash,
+                          "physical": d.physical_bytes, "partition": d.partition_bytes})
+            create(self.ledger, intent, raw)
+            try:
+                fresh = self.media.initialize(d, temporary)
+            except IndexProtectedBeforeErase:
+                # The final index check refused before eraseVolume was called.
+                # Forget only our own unattempted intent. All ambiguous errors
+                # must retain it to prevent a second attempt after a crash.
+                if read(self.ledger, intent, private=True) == raw:
+                    os.unlink(intent, dir_fd=self.ledger)
+                    flush_folder(self.ledger)
+                raise
             require(fresh.volume != d.volume and can_initialize(fresh)
                     and os.path.basename(fresh.mount) == temporary
                     and (fresh.connection, fresh.whole, fresh.hardware_hash, fresh.physical_bytes, fresh.partition_bytes)
@@ -877,12 +987,15 @@ class Session:
 
     def command(self, req):
         action = req["action"]
-        if action in ("pair", "redeem"):
+        if action in ("pair", "redeem", "probe"):
             self.active = False
             self.batch = {}
             self.station.batch_id = None
-            self.secret = random_token()
+            self.secret = None
             self.pair_id = None
+            if action == "probe":
+                return self.station.probe()
+            self.secret = random_token()
             if action == "redeem":
                 code = re.sub(r"[-\s]", "", req.get("code", "")).upper()
                 require(re.fullmatch(r"(?:ONE)?[A-F0-9]{32}", code), "请核对完整的制作兑换码。")
@@ -917,6 +1030,34 @@ class Session:
         return {**self.station.process(action, req["stamp"], initialize), **self.batch}
 
 
+def respond(session, line):
+    action = ""
+    try:
+        request = parse(line)
+        action = request.get("action", "")
+        return session.command(request)
+    except AuthRequired as error:
+        return {"state": "auth", "message": str(error)}
+    except RootAccess as error:
+        return {"state": "rootAccess", "mount": error.mount, "message": str(error)}
+    except Stop as error:
+        return {"state": "error", "message": str(error)}
+    except PermissionError:
+        if action in ("scan", "probe"):
+            message = "未能读取盘内文件或本机回执。请在原制作电脑核对文件权限，保留原盘。"
+        elif action in ("blank", "resume"):
+            message = "制作中读写被拒绝。请核对原盘和本机回执目录的写权限，再插入原盘继续。"
+        elif action in ("verify", "finished", "eject"):
+            message = "复检或弹出时访问被拒绝。请关闭占用原盘的文件，再重新检查，勿强拔。"
+        else:
+            message = "本机系统操作被拒绝。请检查制作器的运行权限。"
+    except (OSError, subprocess.SubprocessError):
+        message = "读写或系统检查未完成。请保留原盘，核对连接后重试。"
+    except Exception:
+        message = "回执或设备信息不完整，请保留原盘和本机记录。"
+    return {"state": "error", "message": message}
+
+
 def serve():
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
@@ -935,18 +1076,7 @@ def serve():
         session = Session(ledger, media, load_master(Path(__file__).resolve().parent), post)
         print('{"state":"hello"}', flush=True)
         for line in sys.stdin.buffer:
-            try:
-                response = session.command(parse(line))
-            except AuthRequired as error:
-                response = {"state": "auth", "message": str(error)}
-            except Stop as error:
-                response = {"state": "error", "message": str(error)}
-            except PermissionError:
-                response = {"state": "error", "message": "请在系统设置「隐私与安全性 → 文件与文件夹」允许访问可移除宗卷。"}
-            except (OSError, subprocess.SubprocessError):
-                response = {"state": "error", "message": "读写或系统检查未完成。请保留原盘，核对连接后重试。"}
-            except Exception:
-                response = {"state": "error", "message": "回执或设备信息不完整，请保留原盘和本机记录。"}
+            response = respond(session, line)
             print(encode(response).decode().rstrip(), flush=True)
 
 

@@ -69,15 +69,24 @@ Launcher 声明设备与 installationId 后完成签名认证。每次受保护�
 
 ### `GET /api/admin/one-keys`
 
-超管查看已签发 ONE Key 的绑定、状态和最后使用时间；不返回私钥。
+平台管理员须使用本人默认空间的完整管理员 Key。返回已绑定设备、原始序列号、稳定管理号、来源、当前使用标记、状态与时间。历史管理号仅供查询，不替换签名或绑定使用的设备标识。响应不含密钥、可信电脑列表或卷标识。
 
-### `POST /api/admin/one-keys`
+### 个人手动开户与签发已停用
 
-运营初始化一枚 Key 并绑定目标 Workspace。首版只允许平台管理员。响应中的私钥只返回一次，必须直接写入目标 Key，不得进入日志或工单。
+旧版 `POST /api/admin/one-keys` 和 `POST /api/admin/users` 在管理员鉴权后返回 410 和 `SCAN_ACTIVATION_REQUIRED`。首次微信扫码建立或关联个人账号。企业独立管理接口不在本次变更范围。
 
 ### `POST /api/admin/one-keys/:id/revoke`
 
-挂失设备并使未完成的 challenge、一次性登录码失效；每次请求重新验证 Key 状态，旧 Session 不能绕过挂失。列表通过正常/归档筛选分开，设备记录不物理删除。
+挂失同时使未完成的挑战、一次性登录码失效。不能挂失当前使用的管理员 Key。重复请求保留第一次时间，设备记录不物理删除。
+
+### 制盘码和设备查询
+
+以下均为 POST。服务端验证完整管理员 Key、所属账号和个人空间，管理操作须附加 `X-ONE-Factory-Confirm: yes`。不接受请求体覆盖授权范围。
+
+- `/api/factory/inventory` 传空对象查本管理员制盘记录，传 `batchId` 只查该批次。空批次返回空列表，批次不存在或不属于当前操作者则拒绝。
+- `/api/factory/codes` 列出自己的批次与计数，包含归档和回收站。只有 `codes/create` 返回一次明文制盘码。
+- `codes/update` 传 id、label、limit、expectedUpdatedAt（取 updatedAt 或初始 createdAt）及可选 extendDays。用量由已领号记录计算，改名和续期不会重置。过期后从当前时间起算延期。
+- `codes/revoke` 永久停用。已结束且没有待复检记录时可 `codes/archive`。仅未领号的批次允许 `codes/delete`，同时停用。用 `codes/restore` 恢复归档或回收站记录，不能复活已停用的码。以上操作均按 id 定位并记录审计。
 
 ## 账号资料与内测反馈（本轮）
 

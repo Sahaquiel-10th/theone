@@ -269,6 +269,22 @@ test("factory supplier HTTP: a code authorizes only production on its batch and 
     const auth={Authorization:"Bearer "+sessionSecret};
     for(const path of ["codes","codes/create","codes/revoke","inventory","approve"])
       assert.equal((await post(path,{id:item.id},auth)).status,403);
+    for(const action of ["update","archive","delete","restore"]){
+      assert.equal((await post("codes/"+action,{id:item.id},auth)).status,403);
+      assert.equal((await post("codes/"+action,{id:item.id},who)).status,403);
+    }
+    assert.equal((await post("inventory",{batchId:null},who)).status,403);
+    const unused=await (await post("codes/create",voucherSpec,adminHeaders)).json();
+    const target={id:unused.item.id};
+    const update={...target,label:"备用工位",limit:12,extendDays:3,expectedUpdatedAt:unused.item.createdAt};
+    const changed=await post("codes/update",update,adminHeaders);
+    assert.equal(changed.status,200);
+    assert.equal((await changed.json()).item.limit,12);
+    assert.equal((await post("codes/update",update,adminHeaders)).status,409);
+    assert.equal((await post("codes/delete",target,adminHeaders)).status,200);
+    assert.equal((await post("codes/restore",target,adminHeaders)).status,200);
+    assert.equal((await post("codes/archive",target,adminHeaders)).status,200);
+    assert.equal((await post("redeem",{code:unused.code,sessionSecret:secret()})).status,403);
     const pre=await post("status",{pairId:approval.pairId,sessionSecret,preflight:"the-one-v1"});
     assert.equal((await pre.json()).profile,"the-one-v1");
     const d=freshMedia();
@@ -276,7 +292,9 @@ test("factory supplier HTTP: a code authorizes only production on its batch and 
     assert.equal(remaining,0);
     assert.equal((await (await post("release",{...d,serial},auth)).json()).status,"ready");
     const list=await (await post("codes",{},who)).json();
-    assert.equal(list.items[0].ready,1);
+    assert.equal(list.items.find((r:{id:string})=>r.id===item.id).ready,1);
+    assert.deepEqual(await (await post("inventory",{batchId:unused.item.id},who)).json(),{items:[]});
+    assert.equal((await (await post("inventory",{batchId:item.id},who)).json()).items[0].serial,serial);
     assert.doesNotMatch(JSON.stringify(list),/codeHash|ONE-/);
     assert.equal((await post("codes/revoke",{id:item.id},who)).status,403);
     assert.equal((await post("codes/revoke",{id:item.id},adminHeaders)).status,200);
@@ -284,4 +302,82 @@ test("factory supplier HTTP: a code authorizes only production on its batch and 
     assert.equal((await post("redeem",{code,sessionSecret:secret()})).status,403);
     assert.ok(db.factoryBook!.entries[0].readyAt);
   }finally{server.close();}
+});
+
+test("identically named batches have isolated drill-downs including the empty state",async()=>{
+  const {admin,other,service,pair,data,db}=fixture();
+  const first=await service.createCode(voucherSpec,admin);
+  const empty=await service.createCode(voucherSpec,admin);
+  const sessionSecret=secret();
+  await service.redeem({code:first.code,sessionSecret});
+  await service.write(await pair(),data,false);
+  const {serial}=await service.write(sessionSecret,freshMedia(),false);
+  assert.equal((await service.inventory(admin)).items.length,2);
+  assert.deepEqual((await service.inventory(admin,first.item.id)).items.map(e=>e.serial),[serial]);
+  assert.deepEqual(await service.inventory(admin,empty.item.id),{items:[]});
+  for(const id of ["",null,[],{},123,crypto.randomUUID()]) {
+    await assert.rejects(service.inventory(admin,id),{code:"FORBIDDEN"});
+  }
+  await assert.rejects(service.inventory(other,first.item.id),{code:"FORBIDDEN"});
+  for(const action of ["update","delete","archive","restore","revoke"] as const) {
+    await assert.rejects(service.manageCode(action,{id:empty.item.id},other),{code:"FORBIDDEN"});
+    await assert.rejects(service.manageCode(action,{id:empty.item.id},{...admin,workspaceId:other.workspaceId}),{code:"FORBIDDEN"});
+  }
+  db.oneKeyDevices[0].accessScope="personal";
+  await assert.rejects(service.inventory(admin,empty.item.id),{code:"FORBIDDEN"});
+  await assert.rejects(service.manageCode("delete",{id:empty.item.id},admin),{code:"FORBIDDEN"});
+});
+
+test("editing a voucher preserves its code, counts and owner, enforces limits, expiry and stale edit protection",async()=>{
+  const {admin,service,db,tick,create}=fixture();
+  const {item,code}=await service.createCode(voucherSpec,admin);
+  const sessionSecret=secret(),{pairId}=await service.redeem({code,sessionSecret});
+  const body={id:item.id,label:"第二工位",limit:2,expectedUpdatedAt:item.createdAt,extendDays:1};
+  for(const replace of [{extendDays:-1},{extendDays:366},{extendDays:1.2},{label:" "},{label:"换\n行"},{limit:1.1},{limit:0},{limit:10001}])
+    await assert.rejects(service.manageCode("update",{...body,...replace},admin),{code:"INVALID"});
+  const result=await service.manageCode("update",{...body,workspaceId:"w2",codeHash:"overwrite"},admin);
+  assert.equal(Date.parse(result.item.expiresAt),Date.parse(item.expiresAt)+86400000);
+  assert.equal(result.item.label,body.label);
+  await assert.rejects(service.manageCode("update",body,admin),{code:"CONFLICT"});
+  const status=await service.status({pairId,sessionSecret});
+  assert.ok("remaining" in status && status.remaining===2);
+  for(let i=0;i<2;i++)await service.write(sessionSecret,freshMedia(),false);
+  await assert.rejects(service.manageCode("update",{...body,limit:1,expectedUpdatedAt:result.item.updatedAt},admin),{code:"QUOTA"});
+  assert.equal((await create().redeem({code,sessionSecret:secret()})).remaining,0);
+  tick(40*86400000);
+  const renewed=await service.manageCode("update",{...body,expectedUpdatedAt:result.item.updatedAt},admin);
+  assert.equal(Date.parse(renewed.item.expiresAt),Date.parse(item.createdAt)+41*86400000);
+  assert.equal(renewed.item.used,2);
+  assert.equal(db.factoryBook!.revision,5);
+  assert.equal(db.factoryBook!.batches![0].workspaceId,admin.workspaceId);
+  assert.ok(!JSON.stringify(db.auditLogs).includes(code));
+});
+
+test("no archiving pending media or deleting used vouchers; trash recovery restores records only",async()=>{
+  const {admin,service,db,create}=fixture();
+  const {item,code}=await service.createCode(voucherSpec,admin);
+  const id=item.id,sessionSecret=secret(),disk=freshMedia();
+  await service.redeem({code,sessionSecret});
+  await assert.rejects(service.manageCode("archive",{id},admin),{code:"CONFLICT"});
+  const {serial}=await service.write(sessionSecret,disk,false);
+  await assert.rejects(service.manageCode("archive",{id},admin),{code:"CONFLICT"});
+  await service.write(sessionSecret,{...disk,serial},true);
+  assert.ok((await service.manageCode("archive",{id},admin)).item.archivedAt);
+  await assert.rejects(service.manageCode("delete",{id},admin),{code:"CONFLICT"});
+  await assert.rejects(service.redeem({code,sessionSecret:secret()}),{code:"VOUCHER"});
+  assert.equal((await create().inventory(admin,id)).items[0].serial,serial);
+  assert.equal((await service.manageCode("restore",{id},admin)).item.ready,1);
+  assert.equal((await service.redeem({code,sessionSecret:secret()})).remaining,0);
+  const empty=await service.createCode(voucherSpec,admin),auth=secret();
+  await service.redeem({code:empty.code,sessionSecret:auth});
+  const record={id:empty.item.id};
+  const removed=(await service.manageCode("delete",record,admin)).item;
+  assert.ok(removed.deletedAt && removed.revokedAt);
+  await assert.rejects(service.write(auth,freshMedia(),false),{code:"VOUCHER"});
+  const restored=(await create().manageCode("restore",record,admin)).item;
+  assert.ok(!restored.deletedAt && restored.revokedAt);
+  await assert.rejects(service.manageCode("update",{...record,expectedUpdatedAt:restored.updatedAt,label:"a",limit:2},admin),{code:"CONFLICT"});
+  await assert.rejects(service.redeem({code:empty.code,sessionSecret:secret()}),{code:"VOUCHER"});
+  assert.ok((await service.manageCode("archive",record,admin)).item.archivedAt);
+  assert.equal(db.factoryBook!.entries.length,1);
 });

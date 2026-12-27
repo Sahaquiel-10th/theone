@@ -135,7 +135,6 @@ import {
   Sparkles,
   ArrowUp,
   ArrowUpRight,
-  Bot,
   ChevronDown,
   ChevronUp,
   ChevronLeft,
@@ -164,7 +163,6 @@ import {
   Paperclip,
   Plus,
   RotateCcw,
-  ReceiptText,
   Search,
   Save,
   Send,
@@ -174,10 +172,7 @@ import {
   Trash2,
   Square,
   UserRound,
-  UserPlus,
   Users,
-  Usb,
-  Wallet,
   X,
   Zap
 } from "lucide-react";
@@ -216,9 +211,12 @@ import './workspace-startup.css';
 import './IndustryWorkspaces.css';
 import './account-keys.css';
 import './salesDesk.css';
+import './admin-console.css';
+import { adminRead } from './adminRead';
+import { AdminDirectory, AdminShortcuts, type AdminRoute } from './AdminDirectory';
 import { AccountKeys } from "./AccountKeys";
 import { OneKeysTab } from "./AdminKeys";
-import { accountScope, formatOneNumber, keyInventory, type AdminKey } from "./oneNumber";
+import { accountScope, formatOneNumber, keyInventory, keyNumber, type AdminKey } from "./oneNumber";
 import { Pagination, SearchPicker, SettingsDialog } from "./SettingsControls";
 import { BetaUserInsights } from "./BetaUserInsights";
 import { mergeTaskSnapshots, recoverTaskDraft } from "./oneStudioState";
@@ -3927,8 +3925,9 @@ function AccountPage({ user, onLogout, profile, onSaveProfile, onOpenGuide, intr
 
 function AdminPanel({ actorId, refreshModels, onOpenSidebar }: { actorId: string; refreshModels: () => Promise<void>; onOpenSidebar: () => void }) {
   const api = useContext(PrivateApiContext);
-  const [billingSection, setBillingSection] = useState("pricing");
-  const [tab, setTab] = useState<"overview" | "sales" | "users" | "keys" | "models" | "billing" | "usage" | "contexts" | "logs" | "ai-tasks" | "official-features" | "companies">("overview");
+  const [tab, setTab] = useState<AdminRoute>("overview");
+  const [reviewOnly, setReviewOnly] = useState(false);
+  const body = useRef<HTMLDivElement>(null);
   const [users, setUsers] = useState<User[]>([]);
   const [models, setModels] = useState<Model[]>([]);
   const [devices, setDevices] = useState<AdminKey[]>([]);
@@ -3936,69 +3935,88 @@ function AdminPanel({ actorId, refreshModels, onOpenSidebar }: { actorId: string
   const inventory = useMemo(() => keyInventory(users, devices), [users, devices]);
   const [contextTraces, setContextTraces] = useState<ContextTraceSummary[]>([]);
   const [operations, setOperations] = useState<{ health?: OperationsHealth; pendingOrders: RechargeOrder[]; usage: UsageRecord[]; userUsage: UserUsageSummary[]; ledger: PowerLedgerEntry[]; logs: AuditItem[]; settings: { rechargeCnyPerPower: number }; summary: { reviewCalls?: number; unknownCostCalls?: number; users: number; balanceMicros: number; chargedMicros: number; costMicros: number } } | null>(null);
-  const [notice, setNotice] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [missing, setMissing] = useState<string[]>([]);
+  const revision = useRef(0);
 
   async function load() {
-    const [userResult, modelResult, deviceResult, operationResult, contextResult] = await Promise.all([
-      api<{ users: User[] }>("/api/admin/users"),
-      api<{ models: Model[] }>("/api/admin/models"),
-      api<{ devices: AdminKey[] }>("/api/admin/one-keys"),
-      api<typeof operations>("/api/admin/operations"),
-      api<{ traces: ContextTraceSummary[] }>("/api/admin/context-traces")
+    const attempt = ++revision.current;
+    setLoading(true);
+    const results = await Promise.allSettled([
+      adminRead(signal => api<{ users: User[] }>("/api/admin/users", { signal })),
+      adminRead(signal => api<{ models: Model[] }>("/api/admin/models", { signal })),
+      adminRead(signal => api<{ devices: AdminKey[] }>("/api/admin/one-keys", { signal })),
+      adminRead(signal => api<NonNullable<typeof operations>>("/api/admin/operations", { signal })),
+      adminRead(signal => api<{ traces: ContextTraceSummary[] }>("/api/admin/context-traces", { signal }))
     ]);
-    setUsers(userResult.users);
-    setModels(modelResult.models);
-    setDevices(deviceResult.devices);
-    setOperations(operationResult);
-    setContextTraces(contextResult.traces);
+    if (attempt !== revision.current) return;
+    const [accounts, catalog, keys, stats, contexts] = results;
+    if (accounts.status === "fulfilled") setUsers(accounts.value.users);
+    if (catalog.status === "fulfilled") setModels(catalog.value.models);
+    if (keys.status === "fulfilled") setDevices(keys.value.devices);
+    if (stats.status === "fulfilled") setOperations(stats.value);
+    if (contexts.status === "fulfilled") setContextTraces(contexts.value.traces);
+    const names = ["账号", "模型", "设备", "账务与用量", "上下文记录"];
+    setMissing(results.flatMap((result, index) => result.status === "rejected" ? [names[index]] : []));
+    setLoading(false);
   }
 
-  useEffect(() => {
-    load().catch((err) => setNotice(err.message));
-  }, []);
+  useEffect(() => { void load(); }, []);
 
+  function navigate(next: AdminRoute, fromShortcut = false, target: typeof keyTarget = { scope: "" }) {
+    if (next === "keys") setKeyTarget(target);
+    setReviewOnly(fromShortcut && next === "usage");
+    setTab(next);
+    const panel = body.current;
+    panel?.closest(".settings-dialog-body, .studio-surface")?.scrollTo(0, 0);
+    panel?.focus({ preventScroll: true });
+  }
+
+  // Never present an unavailable inventory as an empty list. Independent tools
+  // remain usable even if an unrelated endpoint (e.g. context traces) is down.
+  const unavailable = missing.some(source =>
+    (source === "账号" && ["users", "keys", "accounts", "membership"].includes(tab)) ||
+    (source === "设备" && ["users", "keys"].includes(tab)) ||
+    (source === "模型" && ["models", "billing", "ai-tasks"].includes(tab)) ||
+    (source === "账务与用量" && ["accounts", "usage", "logs"].includes(tab)) ||
+    (source === "上下文记录" && tab === "contexts"));
   return (
-      <section className="admin-page">
+      <section className="admin-page admin-console">
         <header className="admin-header">
-          <button className="mobile-menu" title="打开导航" onClick={onOpenSidebar}>
-            <Menu size={20} />
-          </button>
-          <div><h2>ONE 超管</h2></div>
+          <button className="mobile-menu" title="打开导航" onClick={onOpenSidebar}><Menu size={20}/></button>
+          <div><h2>ONE 管理</h2></div>
         </header>
-        <nav className="admin-navigation" aria-label="管理栏目">
-          <div className="admin-navigation-group"><span>账号与设备</span><div>
-            <button className={tab==='overview'?'active':''} aria-pressed={tab==='overview'} onClick={()=>setTab('overview')}><ShieldCheck size={16}/>总览</button>
-            <button className={tab==='users'?'active':''} aria-pressed={tab==='users'} onClick={()=>setTab('users')}><Users size={16}/>账号</button>
-            <button className={tab==='companies'?'active':''} aria-pressed={tab==='companies'} onClick={()=>setTab('companies')}><Users size={16}/>企业</button>
-            <button className={tab==='keys'?'active':''} aria-pressed={tab==='keys'} onClick={()=>{setKeyTarget({ scope: "" });setTab('keys')}}><Usb size={16}/>ONE Key</button>
-          </div></div>
-          <div className="admin-navigation-group"><span>模型与功能</span><div>
-            <button className={tab==='models'?'active':''} aria-pressed={tab==='models'} onClick={()=>setTab('models')}><Bot size={16}/>模型</button>
-            <button className={tab==='ai-tasks'?'active':''} aria-pressed={tab==='ai-tasks'} onClick={()=>setTab('ai-tasks')}><Bot size={16}/>能力配置</button>
-            <button className={tab==='official-features'?'active':''} aria-pressed={tab==='official-features'} onClick={()=>setTab('official-features')}><Sparkles size={16}/>官方功能</button>
-          </div></div>
-          <div className="admin-navigation-group"><span>用量与记录</span><div>
-            <button className={tab==='sales'?'active':''} aria-pressed={tab==='sales'} onClick={()=>setTab('sales')}><ReceiptText size={16}/>销售与月结</button>
-            <button className={tab==='billing'?'active':''} aria-pressed={tab==='billing'} onClick={()=>setTab('billing')}><Wallet size={16}/>电力与收费</button>
-            <button className={tab==='usage'?'active':''} aria-pressed={tab==='usage'} onClick={()=>setTab('usage')}><ReceiptText size={16}/>用户用量</button>
-            <button className={tab==='contexts'?'active':''} aria-pressed={tab==='contexts'} onClick={()=>setTab('contexts')}><Eye size={16}/>上下文记录</button>
-            <button className={tab==='logs'?'active':''} aria-pressed={tab==='logs'} onClick={()=>setTab('logs')}><FileText size={16}/>操作日志</button>
-          </div></div>
-        </nav>
-        {notice ? <div className="notice">{notice}</div> : null}
-        <div className="admin-body">
-          {tab === "overview" ? <><ProductMetricsPanel api={api} accounts={users}/><details className="quiet-details"><summary>系统与账务状态</summary><AdminOverview operations={operations}/></details></> : null}
-          {tab === "sales" ? <SalesDesk api={api}/> : null}
-          {tab === "companies" ? <CompanyPanel api={api} platform/> : null}
-          {tab === "users" ? <UsersTab users={users} reload={load} inventory={inventory} onKeys={(scope, deviceId) => { setKeyTarget({ scope, deviceId }); setTab("keys"); }} /> : null}
-          {tab === "keys" ? <OneKeysTab key={keyTarget.scope} initialScope={keyTarget.scope} initialDeviceId={keyTarget.deviceId} inventory={inventory} request={api} reload={load} /> : null}
-          {tab === "models" ? <ModelsTab models={models} reload={async () => { await load(); await refreshModels(); }} /> : null}
-          {tab === "ai-tasks" ? <UnifiedCapabilityPanel api={api} models={models} /> : null}
-          {tab === "official-features" ? <OfficialFeaturePanel api={api} /> : null}
-          {tab === "billing" ? <div className="admin-pricing-center"><nav className="settings-tabs"><button aria-pressed={billingSection === "pricing"} onClick={() => setBillingSection("pricing")}>模型与定价</button><button aria-pressed={billingSection === "accounts"} onClick={() => setBillingSection("accounts")}>充值、赠送与汇率</button><button aria-pressed={billingSection === "membership"} onClick={() => setBillingSection("membership")}>会员与启动器</button></nav>{billingSection === "pricing" ? <PricingCatalog api={api} models={models} reload={load} /> : billingSection === "membership" ? <MembershipAdminPanel api={api} users={users} /> : <AdminBilling actorId={actorId} users={users} operations={operations} reload={load} />}</div> : null}
-          {tab === "usage" ? <AdminUsage summaries={operations?.userUsage || []} reload={load} /> : null}
-          {tab === "contexts" ? <AdminContexts traces={contextTraces} /> : null}
-          {tab === "logs" ? <AdminLogs logs={operations?.logs || []} /> : null}
+        <div className="admin-layout">
+          <AdminDirectory current={tab} onSelect={navigate}/>
+          <div className="admin-body" ref={body} tabIndex={-1}>
+            {missing.length > 0 && <div role="alert" className="admin-unavailable">
+              <span>{missing.join("、")}读取失败。{unavailable ? "重试后可继续操作。" : "其他栏目仍可使用。"}</span>
+              <button type="button" disabled={loading} onClick={() => void load()}>重新读取</button>
+            </div>}
+            {loading && <p role="status" className="admin-loading">正在更新管理数据…</p>}
+            {!unavailable && (operations || missing.length > 0) && <>
+            {tab === "overview" ? <>
+              <AdminShortcuts onSelect={page => navigate(page, true)}
+                pending={missing.includes("账务与用量") ? undefined : operations?.pendingOrders.length}
+                reviews={missing.includes("账务与用量") ? undefined : operations?.summary.reviewCalls ?? 0}/>
+              <ProductMetricsPanel api={api} accounts={users}/>
+              {operations && !missing.includes("账务与用量") && <details className="quiet-details"><summary>系统与账务状态</summary><AdminOverview operations={operations}/></details>}
+            </> : null}
+            {tab === "sales" ? <SalesDesk api={api}/> : null}
+            {tab === "companies" ? <CompanyPanel api={api} platform/> : null}
+            {tab === "users" ? <UsersTab users={users} reload={load} inventory={inventory} onKeys={(scope, deviceId) => navigate("keys", false, { scope, deviceId })} /> : null}
+            {tab === "keys" ? <OneKeysTab key={keyTarget.scope} initialScope={keyTarget.scope} initialDeviceId={keyTarget.deviceId} inventory={inventory} request={api} reload={load} /> : null}
+            {tab === "models" ? <ModelsTab models={models} reload={async () => { await load(); await refreshModels(); }} /> : null}
+            {tab === "ai-tasks" ? <UnifiedCapabilityPanel api={api} models={models} /> : null}
+            {tab === "official-features" ? <OfficialFeaturePanel api={api} /> : null}
+            {tab === "billing" ? <div className="admin-pricing-center"><PricingCatalog api={api} models={models} reload={load} /></div> : null}
+            {tab === "membership" ? <MembershipAdminPanel api={api} users={users} /> : null}
+            {tab === "accounts" ? <AdminBilling actorId={actorId} users={users} operations={operations} reload={load} /> : null}
+            {tab === "usage" ? <AdminUsage summaries={operations?.userUsage || []} reload={load} reviewOnly={reviewOnly}/> : null}
+            {tab === "contexts" ? <AdminContexts traces={contextTraces} /> : null}
+            {tab === "logs" ? <AdminLogs logs={operations?.logs || []} /> : null}
+            </>}
+          </div>
         </div>
       </section>
   );
@@ -4077,7 +4095,10 @@ function usageActionLabel(action: string) {
     "user.model.selected": "切换模型", "chat.completed": "完成问答", "chat.failed": "问答失败", "knowledge.recall.failed": "知识召回失败",
     "knowledge.recall.succeeded": "知识召回完成", "recharge.requested": "申请充值", "execution.codex.created": "创建本机执行任务",
     "execution.local_agent.created": "创建 Local Agent 任务", "attachment.uploaded": "上传附件",
-    "admin.one_key.provisioned": "初始化 ONE Key", "admin.one_key.revoked": "挂失 ONE Key", "admin.user.created": "开通账号",
+    "one-key.factory.code.created": "生成制盘码", "one-key.factory.code.revoked": "停用制盘码",
+    "one-key.factory.code.updated": "编辑制盘码", "one-key.factory.code.archived": "归档制盘码",
+    "one-key.factory.code.restored": "恢复制盘码", "one-key.factory.code.deleted": "删除制盘码",
+    "admin.one_key.provisioned": "手动配发 ONE Key（历史）", "admin.one_key.revoked": "挂失 ONE Key", "admin.user.created": "开通账号",
     "admin.user.updated": "更新账号", "admin.power.gifted": "赠送电力", "admin.power.batch_gifted": "批量赠送电力", "admin.recharge.approved": "确认充值入账",
     "admin.billing.rate.updated": "更新充值汇率", "admin.model.created": "添加模型", "admin.model.updated": "更新模型配置"
   };
@@ -4115,14 +4136,14 @@ function UsageReconcileForm({ userId, usage, onResolved }: { userId: string; usa
   return <details className="usage-reconcile"><summary>核对这次调用</summary><p className="hint">按请求编号核对中转站账单。无法确认可暂存；免扣不代表上游免费。</p><div className="ops-list-toolbar"><label>普通输入 Token（不含缓存）<input type="number" min="0" step="1" value={inputTokens} onChange={(event) => setInputTokens(event.target.value)} /></label><label>实际输出 Token<input type="number" min="0" step="1" value={outputTokens} onChange={(event) => setOutputTokens(event.target.value)} /></label><button className="primary" type="button" disabled={busy || inputTokens === "" || outputTokens === "" || !Number.isSafeInteger(Number(inputTokens)) || Number(inputTokens) < 0 || !Number.isSafeInteger(Number(outputTokens)) || Number(outputTokens) < 0} onClick={() => void resolve("provider_usage")}>按实际用量结算</button><button className="secondary" type="button" disabled={busy} onClick={() => void resolve("waive")}>免扣并释放预占</button></div><details><summary>缓存用量（Token）</summary><div className="pricing-field-grid">{(["read", "write", "write5m", "write1h"] as const).map(key => <label key={key}>{({read:"缓存读取",write:"写入总量",write5m:"其中 5 分钟写入",write1h:"其中 1 小时写入"})[key]}<input type="number" min="0" step="1" value={cacheUsage[key]} onChange={e => setCacheUsage({ ...cacheUsage, [key]: Number(e.target.value) })} /></label>)}</div></details>{usage.cacheUsage && !usage.cachePricesSnapshot ? <p className="hint">该次调用缺少缓存价格快照，请免扣释放预占；先配置缓存价再继续调用。</p> : null}{error ? <div className="error">{error}</div> : null}</details>;
 }
 
-function AdminUsage({ summaries, reload }: { summaries: UserUsageSummary[]; reload: () => Promise<void> }) {
+function AdminUsage({ summaries, reload, reviewOnly }: { summaries: UserUsageSummary[]; reload: () => Promise<void>; reviewOnly: boolean }) {
   const api = useContext(PrivateApiContext);
   const [selectedUserId, setSelectedUserId] = useState("");
   const [detail, setDetail] = useState<UserUsageDetail | null>(null);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
-  const [status, setStatus] = useState("active");
-  const [period, setPeriod] = useState("7d");
+  const [status, setStatus] = useState(reviewOnly ? "review" : "active");
+  const [period, setPeriod] = useState(reviewOnly ? "all" : "7d");
   const [offset, setOffset] = useState(0);
   const [activityLimit, setActivityLimit] = useState(20);
   const [retry, setRetry] = useState(0);
@@ -4146,10 +4167,10 @@ function AdminUsage({ summaries, reload }: { summaries: UserUsageSummary[]; relo
     setSelectedUserId(selectedUserId === userId ? "" : userId);
   }
 
-  const visible = summaries.filter((item) => item.username.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()) && (status === "all" || item.enabled === (status === "active")));
-  if (!summaries.length) return <div className="empty-state compact">还没有内测用户</div>;
+  const visible = summaries.filter((item) => item.username.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()) && (status === "all" || (status === "review" ? Boolean(item.total.reviewCalls) : item.enabled === (status === "active"))));
+  if (!summaries.length) return <div className="empty-state compact">还没有用户用量记录</div>;
   return <div className="usage-user-list">
-    <div className="ops-list-toolbar"><label>搜索用户<input type="search" placeholder="输入用户名" value={search} onChange={(event) => setSearch(event.target.value)} /></label><label>账号状态<select value={status} onChange={(event) => setStatus(event.target.value)}><option value="active">正常账号</option><option value="archived">已停用 / 归档</option><option value="all">全部账号</option></select></label><span>{visible.length} 位用户 · 电力为计费单位</span></div>
+    <div className="ops-list-toolbar"><label>搜索用户<input type="search" placeholder="输入用户名" value={search} onChange={(event) => setSearch(event.target.value)} /></label><label>账号状态<select value={status} onChange={(event) => setStatus(event.target.value)}><option value="active">正常账号</option><option value="archived">已停用 / 归档</option><option value="review">有待核对用量</option><option value="all">全部账号</option></select></label><span>{visible.length} 位用户 · 电力为计费单位</span></div>
     {!visible.length ? <div className="empty-state compact">没有符合条件的用户</div> : null}
     {visible.slice((userPage - 1) * 10, userPage * 10).map((item) => {
       const expanded = selectedUserId === item.userId;
@@ -4195,35 +4216,45 @@ function AdminUsage({ summaries, reload }: { summaries: UserUsageSummary[]; relo
 }
 function AdminContexts({ traces }: { traces: ContextTraceSummary[] }) {
   const api = useContext(PrivateApiContext);
-  const [selectedId, setSelectedId] = useState(traces[0]?.id || "");
+  const [selected, setSelected] = useState("");
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
   const [detail, setDetail] = useState<ContextTraceDetail | null>(null);
   const [error, setError] = useState("");
+  const [revision, setRevision] = useState(0);
+  const results = traces.filter(trace => [trace.query, trace.modelName, trace.requestId]
+    .some(field => field?.toLowerCase().includes(query.trim().toLowerCase())));
+  const visible = results.slice((page - 1) * 10, page * 10);
+  const selectedId = visible.find(trace => trace.id === selected)?.id || visible[0]?.id;
 
   useEffect(() => {
-    if (!selectedId && traces[0]?.id) setSelectedId(traces[0].id);
-  }, [selectedId, traces]);
-
-  useEffect(() => {
-    if (!selectedId) { setDetail(null); return; }
+    setDetail(null);
     setError("");
-    api<{ trace: ContextTraceDetail }>(`/api/admin/context-traces/${selectedId}`)
-      .then((result) => setDetail(result.trace))
-      .catch((err) => setError(err.message));
-  }, [selectedId]);
+    if (!selectedId) return;
+    const controller = new AbortController();
+    api<{ trace: ContextTraceDetail }>(`/api/admin/context-traces/${encodeURIComponent(selectedId)}`, { signal: controller.signal })
+      .then(({ trace }) => { if (!controller.signal.aborted && trace.id === selectedId) setDetail(trace); })
+      .catch(err => { if (!controller.signal.aborted) setError(err.message); });
+    return () => controller.abort();
+  }, [selectedId, revision]);
 
   if (!traces.length) return <div className="empty-state compact"><Eye size={36} /><h2>还没有上下文记录</h2><p>完成一次问答后显示。</p></div>;
   return <div className="context-debugger">
     <aside className="context-trace-list">
       <div className="context-private-note"><LockKeyhole size={15} /><span>仅当前账号可见，其他用户和超管都不能读取。</span></div>
-      {traces.map((trace) => <button key={trace.id} className={selectedId === trace.id ? "active" : ""} onClick={() => setSelectedId(trace.id)}>
+      <input type="search" placeholder="问题、模型或请求编号" aria-label="搜索上下文记录" value={query}
+        onChange={e => { setQuery(e.target.value); setPage(1); setSelected(""); }}/>
+      {visible.map((trace) => <button key={trace.id} className={selectedId === trace.id ? "active" : ""} aria-pressed={selectedId === trace.id} onClick={() => setSelected(trace.id)}>
         <strong>{trace.query}</strong>
         <span>{trace.username} · {trace.modelName}{trace.executionStepCount ? ` · ${trace.executionStepCount} 个工具步骤` : ""}</span>
         <small>{dateTime(trace.createdAt)}</small>
       </button>)}
+      <Pagination page={page} total={results.length} onChange={setPage}/>
     </aside>
     <section className="context-detail">
-      {error ? <div className="error">{error}</div> : null}
-      {detail ? <>
+      {!selectedId ? <p role="status">没有匹配的记录</p> :
+        error ? <div role="alert" className="error">{error}<button type="button" onClick={() => setRevision(v => v + 1)}>重试</button></div> :
+        detail?.id === selectedId ? <>
         <header><div><small>{detail.username} · {detail.modelName}</small><h3>{detail.query}</h3></div><span>{dateTime(detail.createdAt)}<small>{detail.requestId || "-"}</small></span></header>
         {detail.executionSteps?.length ? <article className="context-section"><h4>调度步骤（按需展开）</h4>{detail.executionSteps.map((step, index) => <details key={`${step.step}-${index}`}><summary>第 {step.step} 步 · {step.tool} · {step.status} · {step.durationMs} ms</summary><p>{step.query || "无查询参数"}</p><pre>{step.resultPreview}</pre></details>)}</article> : null}
         {detail.sections.map((section) => <article key={section.key} className="context-section"><h4>{section.title}</h4><pre>{section.content}</pre></article>)}
@@ -4231,41 +4262,55 @@ function AdminContexts({ traces }: { traces: ContextTraceSummary[] }) {
     </section>
   </div>;
 }
-function AdminLogs({ logs }: { logs: AuditItem[] }) { return <div className="ops-table"><div className="ops-table-head"><span>操作人</span><span>事件</span><span>对象</span><span>时间 / 请求</span></div>{logs.map((item) => <div className="ops-table-row" key={item.id}><span>{item.actorName}</span><span>{item.action}</span><span>{item.targetType}</span><span>{dateTime(item.createdAt)}<small>{item.requestId || "-"}</small></span></div>)}</div>; }
+function AdminLogs({ logs }: { logs: AuditItem[] }) {
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const rows = logs.filter(item => [item.actorName, item.action, item.targetType, usageActionLabel(item.action), item.requestId]
+    .some(field => field?.toLowerCase().includes(search.trim().toLowerCase())));
+  return <section className="admin-logs">
+    <div className="ops-list-toolbar"><label>搜索操作日志
+      <input type="search" placeholder="操作人、事件、对象或请求编号" value={search} onChange={event => { setSearch(event.target.value); setPage(1); }}/>
+    </label><span>最近 {logs.length} 条中匹配 {rows.length} 条</span></div>
+    <div className="ops-table">
+      <div className="ops-table-head"><span>操作人</span><span>事件</span><span>对象</span><span>时间 / 请求</span></div>
+      {rows.slice((page - 1) * 10, page * 10).map(item => {
+        const label = usageActionLabel(item.action);
+        return <div className="ops-table-row" key={item.id}>
+          <span>{item.actorName || "—"}</span>
+          <span>{label === "其他活动" ? item.action : <>{label}<small>{item.action}</small></>}</span>
+          <span>{item.targetType}</span><span>{dateTime(item.createdAt)}<small>{item.requestId || "—"}</small></span>
+        </div>;
+      })}
+    </div>
+    {!rows.length && <p role="status">{logs.length ? "没有匹配的记录" : "暂时没有操作记录"}</p>}
+    <Pagination page={page} total={rows.length} onChange={setPage}/>
+  </section>;
+}
 
 function UsersTab({ users, reload, inventory, onKeys }: { users: User[]; reload: () => Promise<void>; inventory: ReturnType<typeof keyInventory>; onKeys: (scope: string, deviceId?: string) => void }) {
   const api = useContext(PrivateApiContext);
-  const [username, setUsername] = useState("");
   const [editing, setEditing] = useState<Record<string, { username: string; enabled: boolean }>>({});
-  const [creating, setCreating] = useState(false);
-  const [createNotice, setCreateNotice] = useState("");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const pageSize = 10;
   const lookup = inventory.search(search);
-  const filteredUsers = users.filter(lookup.matchesUser);
+  const [status, setStatus] = useState("all");
+  const filteredUsers = users.filter(lookup.matchesUser).filter(user =>
+    status === "all" || (status === "admin" ? user.role === "admin" : user.enabled === (status === "enabled")));
   const [saving, setSaving] = useState("");
   const [editNotice, setEditNotice] = useState<{ error?: boolean; text: string }>();
 
-  async function createUser(event: FormEvent) {
-    event.preventDefault();
-    setCreating(true);
-    setCreateNotice("");
-    try {
-      await api("/api/admin/users", { method: "POST", body: JSON.stringify({ username, role: "user" }) });
-      setUsername("");
-      setCreateNotice("账号已开通");
-      await reload();
-    } catch (err) {
-      setCreateNotice(err instanceof Error ? err.message : "账号开通失败");
-    } finally {
-      setCreating(false);
-    }
-  }
-
   async function toggle(user: User) {
-    try { await api(`/api/admin/users/${user.id}`, { method: "PATCH", body: JSON.stringify({ enabled: !user.enabled }) }); await reload(); }
-    catch(e) { setCreateNotice(e instanceof Error ? e.message : "更新失败"); }
+    const action = user.enabled ? "停用" : "启用";
+    if (saving || (user.enabled && !confirm(`确认停用账号 ${user.username}（${formatOneNumber(user.oneNumber) || "未分配 ONE 号"}）？`))) return;
+    setSaving(user.id);
+    setEditNotice(undefined);
+    try {
+      await api(`/api/admin/users/${user.id}`, { method: "PATCH", body: JSON.stringify({ enabled: !user.enabled }) });
+      setEditNotice({ text: `${user.username} 已${action}` });
+      await reload();
+    } catch(e) { setEditNotice({ error: true, text: e instanceof Error ? e.message : "更新失败" }); }
+    finally { setSaving(""); }
   }
 
   async function saveUser(user: User) {
@@ -4287,20 +4332,14 @@ function UsersTab({ users, reload, inventory, onKeys }: { users: User[]; reload:
   }
 
   return (
-    <div className="admin-grid">
-      <div className="admin-form-stack">
-        <form className="admin-form" onSubmit={createUser}>
-          <h3><UserPlus size={17} />开通账号</h3>
-          <input aria-label="登录名" placeholder="登录名" value={username} onChange={(event) => setUsername(event.target.value)} />
-          <p className="hint">普通用户凭已绑定的 ONE Key 登录。昵称由用户自己修改，ONE 号永久不变。</p>
-          {createNotice ? <div className={createNotice === "账号已开通" ? "notice import-notice" : "error import-notice"}>{createNotice}</div> : null}
-          <button className="primary" type="submit" disabled={!username.trim() || creating}>
-            <Plus size={16} />{creating ? "正在创建" : "创建"}
-          </button>
-        </form>
-      </div>
+    <section className="admin-catalog">
       <div className="table one-user-admin">
-        <div className="ops-list-toolbar"><label>搜索账号<input type="search" placeholder="昵称、登录名、ONE 号或设备编号" value={search} onChange={event => { setSearch(event.target.value); setPage(1); setEditNotice(undefined); }} /></label><span>{filteredUsers.length} 个账号</span></div>
+        <div className="ops-list-toolbar"><label>搜索账号<input type="search" placeholder="昵称、登录名、ONE 号或设备编号" value={search} onChange={event => { setSearch(event.target.value); setPage(1); setEditNotice(undefined); }} /></label>
+          <label>账号状态<select value={status} onChange={event => { setStatus(event.target.value); setPage(1); }}>
+            <option value="all">全部账号</option><option value="enabled">已启用</option><option value="disabled">已停用</option><option value="admin">管理员</option>
+          </select></label>
+          <span>{filteredUsers.length} 个账号</span>
+        </div>
         {editNotice && <div role={editNotice.error ? "alert" : "status"} className={editNotice.error ? "error" : "notice"}>{editNotice.text}</div>}
         {filteredUsers.slice((page - 1) * pageSize, page * pageSize).map((user) => (
           <div className="table-row editable-row" key={user.id}>
@@ -4317,12 +4356,12 @@ function UsersTab({ users, reload, inventory, onKeys }: { users: User[]; reload:
                   <strong><bdi>{user.profile?.displayName || user.username}</bdi></strong>
                   <small>{formatOneNumber(user.oneNumber)}</small>
                   {user.profile?.displayName && <small>登录名 <bdi>{user.username}</bdi></small>}
-                  {lookup.exact && <small>设备编号 {lookup.exact.device.serialNumber}</small>}
+                  {lookup.exact && <small>设备编号 {keyNumber(lookup.exact.device)}{keyNumber(lookup.exact.device) !== lookup.exact.device.serialNumber && ` · 原号 ${lookup.exact.device.serialNumber}`}</small>}
                 </span>
                 <span>{user.role === "admin" ? "管理员" : "普通用户"} · {user.enabled ? "启用" : "停用"}</span>
                 <button className="secondary" onClick={() => onKeys(accountScope(user), lookup.exact?.device.id)}>{lookup.exact ? "查看这把 Key" : `ONE Key · ${inventory.counts.get(accountScope(user)) ?? 0}`}</button>
                 <button className="secondary" onClick={() => setEditing({ ...editing, [user.id]: { username: user.username, enabled: user.enabled } })}><Edit3 size={15} />编辑</button>
-                <button className="secondary" onClick={() => toggle(user)}>{user.enabled ? "停用" : "启用"}</button>
+                <button className="secondary" disabled={!!saving} onClick={() => toggle(user)}>{user.enabled ? "停用" : "启用"}</button>
               </>
             )}
           </div>
@@ -4330,7 +4369,7 @@ function UsersTab({ users, reload, inventory, onKeys }: { users: User[]; reload:
         {!filteredUsers.length ? <p className="empty-state compact">没有符合条件的账号</p> : null}
         <Pagination page={page} total={filteredUsers.length} size={pageSize} onChange={setPage} />
       </div>
-    </div>
+    </section>
   );
 }
 
@@ -4339,7 +4378,9 @@ function ModelsTab({ models, reload }: { models: Model[]; reload: () => Promise<
   const api = useContext(PrivateApiContext);
   const [notice, setNotice] = useState("");
   const [query, setQuery] = useState(""), [page, setPage] = useState(1);
-  const filtered = models.filter(m => `${m.name} ${m.model}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const [status, setStatus] = useState("all");
+  const filtered = models.filter(m => `${m.name} ${m.model}`.toLowerCase().includes(query.trim().toLowerCase()) &&
+    (status === "all" || (status === "enabled" ? m.enabled : !m.enabled)));
   const empty = {name: "", kind: "chat" as "chat" | "image", protocol: "openai" as "openai" | "anthropic",
     baseUrl: "", apiKey: "", model: "", systemPrompt: ""};
   const [form, setForm] = useState(empty);
@@ -4368,6 +4409,7 @@ function ModelsTab({ models, reload }: { models: Model[]; reload: () => Promise<
       setForm(empty);
       setChannelId("");
       setQuery("");
+      setStatus("all");
       setPage(Math.floor(models.length / 8) + 1);
       await reload().catch(() => setNotice("模型已保存，请刷新列表查看。"));
     } catch (e) { setNotice(e instanceof Error ? e.message : "保存失败，请刷新列表核对后再试。"); }
@@ -4388,13 +4430,17 @@ function ModelsTab({ models, reload }: { models: Model[]; reload: () => Promise<
   }
 
   async function toggle(model: Model) {
-    try { await api(`/api/admin/models/${model.id}`, { method: "PATCH", body: JSON.stringify({ enabled: !model.enabled }) }); await reload(); setNotice(""); }
+    if (busy || (model.enabled && !confirm(`确认停用模型 ${model.name}？`))) return;
+    setBusy("toggle");
+    try { await api(`/api/admin/models/${model.id}`, { method: "PATCH", body: JSON.stringify({ enabled: !model.enabled }) }); await reload(); setNotice(`${model.name} 已${model.enabled ? "停用" : "启用"}`); }
     catch(e) { setNotice(e instanceof Error ? e.message : "更新失败"); }
+    finally { setBusy(""); }
   }
 
   async function saveModel(model: Model) {
     const draft = editing[model.id];
-    if (!draft) return;
+    if (busy || !draft) return;
+    setBusy("save");
     const payload = { ...draft } as Record<string, unknown>;
     for (const field of ["inputPowerPerMillion", "outputPowerPerMillion", "costInputPowerPerMillion", "costOutputPowerPerMillion", "imagePowerPerCall", "costImagePowerPerCall"]) delete payload[field];
     try {
@@ -4404,19 +4450,25 @@ function ModelsTab({ models, reload }: { models: Model[]; reload: () => Promise<
       await reload();
       setNotice("已保存模型设置");
     } catch (e) { setNotice(e instanceof Error ? e.message : "保存失败，请检查配置。"); }
+    finally { setBusy(""); }
   }
 
   async function deleteModel(model: Model) {
     if (!confirm(`确认删除模型 ${model.name}？`)) return;
-    await api(`/api/admin/models/${model.id}`, { method: "DELETE" });
-    await reload();
+    setBusy("delete");
+    try {
+      await api(`/api/admin/models/${model.id}`, { method: "DELETE" });
+      setNotice(`${model.name} 已删除`);
+      await reload();
+    } catch (e) { setNotice(e instanceof Error ? e.message : "删除结果未确认，请刷新核对。"); }
+    finally { setBusy(""); }
   }
 
   return (
-    <div className="admin-grid wide">
-      <form className="admin-form" onSubmit={createModel}>
-        <h3>接入模型</h3>
-        {notice ? <p role="status" className="notice">{notice}</p> : null}
+    <div className="admin-catalog">
+      <details className="admin-create">
+        <summary><Plus size={16}/>接入模型</summary>
+        <form className="admin-form" onSubmit={createModel}>
         {channels.length > 0 && <label>接入方式
           <select value={channelId} onChange={e => {
             setChannelId(e.target.value);
@@ -4448,9 +4500,18 @@ function ModelsTab({ models, reload }: { models: Model[]; reload: () => Promise<
         {!channelId && <textarea placeholder="模型默认 System Prompt，可留空" value={form.systemPrompt} rows={4} onChange={(event) => setForm({ ...form, systemPrompt: event.target.value })} />}
 
         <button className="primary" disabled={!!busy}><Plus size={16} />{busy === "create" ? "保存中…" : "保存模型"}</button>
-      </form>
-      <div className="table">
-        <input type="search" aria-label="搜索接入模型" placeholder="搜索模型" value={query} onChange={e => { setQuery(e.target.value); setPage(1); }} />
+        </form>
+      </details>
+      {notice && <p role="status" className="notice">{notice}</p>}
+      <div className="table one-model-admin">
+        <div className="ops-list-toolbar">
+          <label>搜索接入模型<input type="search" placeholder="展示名称或模型 ID" value={query} onChange={e => { setQuery(e.target.value); setPage(1); }}/></label>
+          <label>模型状态<select value={status} onChange={event => { setStatus(event.target.value); setPage(1); }}>
+            <option value="all">全部模型</option><option value="enabled">已启用</option><option value="disabled">未启用</option>
+          </select></label>
+          <span>{filtered.length} 个模型</span>
+        </div>
+        {!filtered.length && <p role="status">{models.length ? "没有匹配的模型" : "暂未接入模型"}</p>}
         {filtered.slice((page - 1) * 8, page * 8).map((model) => (
           <div className="table-row model-row editable-row" key={model.id}>
             {editing[model.id] ? (
@@ -4473,7 +4534,8 @@ function ModelsTab({ models, reload }: { models: Model[]; reload: () => Promise<
                 <label className="field-label model-prompt-field">System Prompt<textarea rows={4} value={editing[model.id].systemPrompt} onChange={(event) => setEditing({ ...editing, [model.id]: { ...editing[model.id], systemPrompt: event.target.value } })} /></label>
                 <label className="inline-check"><input type="checkbox" checked={editing[model.id].enabled} onChange={(event) => setEditing({ ...editing, [model.id]: { ...editing[model.id], enabled: event.target.checked } })} />启用</label>
                 <label className="inline-check"><input type="radio" checked={editing[model.id].isDefault} disabled={editing[model.id].kind !== "chat" || !editing[model.id].enabled} onChange={() => setEditing({ ...editing, [model.id]: { ...editing[model.id], isDefault: true } })} />新聊天默认</label>
-                <button className="secondary" onClick={() => saveModel(model)}><Save size={15} />保存</button>
+                <button className="secondary" disabled={!!busy} onClick={() => saveModel(model)}><Save size={15} />保存</button>
+                <button className="secondary" disabled={!!busy} onClick={() => setEditing(({ [model.id]: _removed, ...rest }) => rest)}>取消</button>
               </>
             ) : (
               <>

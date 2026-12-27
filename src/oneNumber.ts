@@ -15,7 +15,16 @@ export type KeySummary = {
   lastUsedAt?: string;
   revokedAt?: string;
 };
-export type AdminKey = KeySummary & { userId: string; workspaceId: string; username: string };
+export type AdminKey = KeySummary & {
+  userId: string; workspaceId: string; username: string;
+  managementNumber?: string;
+  isCurrent?: boolean;
+  source?: "legacy" | "scan" | "factory";
+};
+
+export function keyNumber(device: AdminKey) {
+  return device.managementNumber || device.serialNumber;
+}
 
 export function formatOneNumber(value?: string) {
   return typeof value === "string" && /^[1-9]\d{8}$/.test(value) ? `ONE ${value.slice(0, 3)} ${value.slice(3, 6)} ${value.slice(6)}` : "";
@@ -41,10 +50,10 @@ export function keyInventory(users: OneAccount[], devices: AdminKey[]) {
     // A full ONE number takes priority over a numeric legacy serial. For an
     // exact device lookup a nickname must never pull in someone else's Key.
     const exact = term && !/^(?:one)?\d{9}$/.test(term.replace(/\s/g, ""))
-      ? rows.find(({ device }) => device.serialNumber.normalize("NFKC").trim().toLowerCase() === term)
+      ? rows.find(({ device }) => [device.serialNumber, keyNumber(device)].some(id => id.normalize("NFKC").trim().toLowerCase() === term))
       : undefined;
     const matchesKey = (row: typeof rows[number]) => exact ? row === exact :
-      matchesAccount(row.owner, term, row.device.serialNumber);
+      matchesAccount(row.owner, term, row.device.serialNumber, row.device.managementNumber);
     const matchedScopes = new Set(rows.filter(matchesKey).filter(row => row.owner).map(row => row.scope));
     const matchesUser = (user: OneAccount) => matchedScopes.has(accountScope(user)) ||
       (!exact && matchesAccount(user, term));
@@ -58,12 +67,7 @@ export function adminOwnerLabel(user: OneAccount) {
   return [nickname && `昵称 ${nickname}`, `登录名 ${user.username}`, formatOneNumber(user.oneNumber)].filter(Boolean).join(" · ");
 }
 
-export function matchesIssuedKey(user: OneAccount, serial: string, device: Omit<AdminKey, "username">, credentialId: string) {
-  return Boolean(credentialId) && device?.id === credentialId && device.status === "active" &&
-    device.userId === user.id && device.workspaceId === user.defaultWorkspaceId && device.serialNumber === serial;
-}
-
-export function matchesAccount(user: OneAccount | undefined, query: string, serialNumber = "") {
+export function matchesAccount(user: OneAccount | undefined, query: string, serialNumber = "", managementNumber?: string) {
   const term = query.normalize("NFKC").trim().toLowerCase();
   if (!term) return true;
   const compact = term.replace(/\s/g, "");
@@ -72,6 +76,6 @@ export function matchesAccount(user: OneAccount | undefined, query: string, seri
   if (digits) return user?.oneNumber === digits;
   if (/^one\d+$/.test(compact)) return Boolean(user?.oneNumber?.startsWith(compact.slice(3)));
   if (/^\d{1,8}$/.test(compact) && user?.oneNumber?.startsWith(compact)) return true;
-  return [user?.username, user?.profile?.displayName, serialNumber]
+  return [user?.username, user?.profile?.displayName, serialNumber, managementNumber]
     .some(field => field?.normalize("NFKC").toLowerCase().includes(term));
 }
