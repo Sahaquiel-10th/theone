@@ -141,6 +141,9 @@ func main() {
 		var err error
 		if credentialPath == "" {
 			credentialPath, err = findCredential()
+			if err == errActivationEjected {
+				return
+			}
 		} else if source, sourceErr := os.Executable(); sourceErr != nil || !strings.EqualFold(credentialPath, filepath.Join(filepath.Dir(source), ".one", "credential.json")) {
 			err = errNotUSB
 		}
@@ -188,7 +191,7 @@ func run(expectedDeviceID string) error {
 		return errNotUSB
 	}
 	if err = confirmWindowsComputer(path, expectedDeviceID, control); err != nil {
-		if !control.bind(nil) {
+		if err == errActivationEjected || !control.bind(nil) {
 			return nil
 		}
 		return err
@@ -492,6 +495,12 @@ func windowsActivation(path string) (keyActivation, error) {
 		credential: path, media: media, moveExclusive: moveActivationFile, post: activationPost, pause: time.Sleep,
 		checkMedia: func() error {
 			current, err := checkUSB(path)
+			if err == errNotUSB {
+				mask, _, _ := logicalDrives.Call()
+				if activationDriveMissing(filepath.VolumeName(path), uint32(mask)) {
+					return errActivationEjected
+				}
+			}
 			if err != nil || current != media {
 				return errMediaChanged
 			}

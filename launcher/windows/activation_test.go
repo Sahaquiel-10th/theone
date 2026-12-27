@@ -18,7 +18,7 @@ func TestKeyActivation(t *testing.T) {
 	nonce := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{34}, 32))
 	installation := strings.Repeat("a", 64)
 	id, scene := strings.Repeat("i", 24), strings.Repeat("s", 24)
-	for _, mode := range []string{"normal", "factory", "retry", "removed", "swapped", "replacement", "expired", "revoked", "badScene", "badState", "old", "missing", "publishFailure"} {
+	for _, mode := range []string{"normal", "factory", "retry", "removed", "ejected", "swapped", "replacement", "expired", "revoked", "badScene", "badState", "old", "missing", "publishFailure"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), ".one")
 			if err := os.Mkdir(dir, 0700); err != nil {
@@ -39,7 +39,12 @@ func TestKeyActivation(t *testing.T) {
 					t.Fatal("fixture write failed")
 				}
 			}
-			activation := keyActivation{checkMedia: func() error { return nil }, credential: credential, moveExclusive: func(source, target string) error {
+			activation := keyActivation{checkMedia: func() error {
+				if mode == "ejected" && pauses > 0 {
+					return errActivationEjected
+				}
+				return nil
+			}, credential: credential, moveExclusive: func(source, target string) error {
 				if !activationAbsent(target) || mode == "publishFailure" && target == credential {
 					return errors.New("cannot publish")
 				}
@@ -136,6 +141,12 @@ func TestKeyActivation(t *testing.T) {
 				t.Fatal("incorrect credential priority")
 			}
 			device, err := activation.run(installation)
+			if (err == errActivationEjected) != (mode == "ejected") {
+				t.Fatal("only verified ejection may exit silently")
+			}
+			if mode == "ejected" && (opens != 1 || finishes != 1 || device != "" || activationAbsent(pending)) {
+				t.Fatal("ejection must stop the QR poll and preserve the pending key")
+			}
 			if mode == "retry" {
 				if err == nil || !activationAbsent(credential) || activationAbsent(pending) {
 					t.Fatal("missing pending state on connection loss")

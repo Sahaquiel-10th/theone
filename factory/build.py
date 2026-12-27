@@ -18,7 +18,7 @@ import worker
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 NAME = "ONE 制作器"
-BUILD = "0.4.38"
+BUILD = "0.4.39"
 
 
 def run(*args):
@@ -134,7 +134,7 @@ def build(version, destination, temp):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--version", default="0.4.34")
+    parser.add_argument("--version", default="0.4.35")
     parser.add_argument("--check", action="store_true", help="只验证打包流程，不保留制作器")
     parser.add_argument("--destination", type=Path, help="创建新的 .app 路径，不覆盖原件")
     args = parser.parse_args()

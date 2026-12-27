@@ -1885,6 +1885,7 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
     private var machineLease: MachineResidentLease?
     private var activatingTicket: Data?
     private var activationPage: URL?
+    private var startupMount: StartupKeyMount?
     private var confirmingComputer = false
     private let networkMonitor = NWPathMonitor()
     private var receivedInitialPath = false
@@ -2007,16 +2008,19 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
                     throw LauncherError.message("这台电脑已有 ONE 在运行。请从要使用的 Key 双击 ONE，完成切换。")
                 }
                 machineLease = lease
+                NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(volumeDidUnmount(_:)), name: NSWorkspace.didUnmountNotification, object: nil)
                 DistributedNotificationCenter.default().addObserver(self, selector: #selector(machineReopenRequested(_:)), name: Notification.Name("one.machine.reopen.\(getpid())"), object: nil)
                 if expectedDeviceId == nil, !CommandLine.arguments.contains("--one-update-resume"),
                    let path = initialCredentialUrl?.standardizedFileURL,
                    path.pathComponents.count == 5, path.path.hasPrefix("/Volumes/"),
                    path.lastPathComponent == "credential.json", path.deletingLastPathComponent().lastPathComponent == ".one" {
                     let activation = try verifiedActivation(path)
+                    startupMount = try StartupKeyMount(verifiedCredential: path)
                     if activation.required {
                         activatingTicket = activation.ticketFingerprint
                         sessionTask = Task {
                             do {
+                                try Task.checkCancellation()
                                 let device = try await activation.run(installation: installationId(), open: { url in
                                     self.activationPage = url
                                     return NSWorkspace.shared.open(url)
@@ -2028,13 +2032,13 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
                                 credentialUrl = path
                                 expectedDeviceId = device
                                 try startRegisteredResident()
-                            } catch { if !stopping { showFailure(error) } }
+                            } catch { handleStartupFailure(error) }
                         }
                         return
                     }
                 }
                 try startRegisteredResident()
-            } catch { showFailure(error) }
+            } catch { handleStartupFailure(error) }
         }
     }
 
@@ -2054,6 +2058,7 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
         // monitoring. A reconnect, wake or mount event must never spawn QR tabs.
         guard let path = credentialUrl ?? initialCredentialUrl else { throw KeyMediaError.notUSB }
         let mounted = try loadCredential(path, expectedDeviceId: resolvedDeviceId)
+        startupMount = try StartupKeyMount(verifiedCredential: path)
         guard let uuid = mounted.volumeUUID else {
             try startConfirmedResident(deviceId: resolvedDeviceId)
             return
@@ -2064,6 +2069,7 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
         sessionTask = Task {
             defer { confirmingComputer = false; activationPage = nil }
             do {
+                try Task.checkCancellation()
                 try await activation.confirmComputer(installation: installationId(), device: resolvedDeviceId, open: { url in
                     self.activationPage = url
                     return NSWorkspace.shared.open(url)
@@ -2075,8 +2081,25 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
                 })
                 guard !stopping, !Task.isCancelled else { return }
                 try startConfirmedResident(deviceId: resolvedDeviceId)
-            } catch { if !stopping { showFailure(error) } }
+            } catch { handleStartupFailure(error) }
         }
+    }
+
+    private func handleStartupFailure(_ error: Error) {
+        guard !stopping else { return }
+        if startupMount?.removedDuringCheck(error) == true {
+            cancelStartupForRemoval()
+            return
+        }
+        showFailure(error)
+    }
+
+    private func cancelStartupForRemoval() {
+        // No live workspace yet. Preserve pending activation on the Key and
+        // leave a fresh scan to the next explicit open of this same drive.
+        stopping = true
+        sessionTask?.cancel()
+        NSApplication.shared.terminate(nil)
     }
 
     private func startConfirmedResident(deviceId resolvedDeviceId: String) throws {
@@ -2090,9 +2113,10 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func startResidentMonitoring() {
+        // The connected resident must survive removals to restore the session.
+        startupMount = nil
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(resumeConnection), name: NSWorkspace.didWakeNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(volumeDidMount(_:)), name: NSWorkspace.didMountNotification, object: nil)
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(volumeDidUnmount(_:)), name: NSWorkspace.didUnmountNotification, object: nil)
         networkMonitor.pathUpdateHandler = { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
@@ -2131,8 +2155,12 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func volumeDidUnmount(_ notification: Notification) {
-        guard let volume = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL,
-              let credentialUrl,
+        guard !stopping, let volume = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
+        if let startupMount {
+            if startupMount.matches(volume) { cancelStartupForRemoval() }
+            return
+        }
+        guard let credentialUrl,
               credentialUrl.path.hasPrefix(volume.path + "/") else { return }
         // Drop the stale mount path immediately. The resident loop will wait
         // for the same pinned identity to reappear; never read other Keys.
@@ -2485,7 +2513,9 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
             let credential = try loadCredential(credentialUrl, expectedDeviceId: deviceId)
             try await openLoginPage(base: credential.serverBaseUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/")), credentialUrl: credentialUrl, deviceId: deviceId)
         } catch {
-            if !stopping { showFailure(error, terminateAfterDismissal: false) }
+            if !stopping, startupMount?.removedDuringCheck(error) != true {
+                showFailure(error, terminateAfterDismissal: false)
+            }
         }
         stopping = true
         NSApplication.shared.terminate(nil)

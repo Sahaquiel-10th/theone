@@ -10,9 +10,10 @@ import (
 )
 
 var (
-	driveType  = kernel.NewProc("GetDriveTypeW")
-	volumeInfo = kernel.NewProc("GetVolumeInformationW")
-	diskSpace  = kernel.NewProc("GetDiskFreeSpaceW")
+	driveType     = kernel.NewProc("GetDriveTypeW")
+	logicalDrives = kernel.NewProc("GetLogicalDrives")
+	volumeInfo    = kernel.NewProc("GetVolumeInformationW")
+	diskSpace     = kernel.NewProc("GetDiskFreeSpaceW")
 )
 
 // Query device metadata with zero desired access. Never open the physical

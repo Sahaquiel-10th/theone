@@ -8,13 +8,24 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"strings"
 )
 
 var (
-	errNotUSB       = errors.New("请从原来的 ONE Key 根目录打开 ONE。电脑里的副本不能使用。")
-	errMediaChanged = errors.New("这份 ONE 与当前 U 盘不匹配。请插入原来的 ONE Key，从盘里打开 ONE。")
-	volumePattern   = regexp.MustCompile("^[A-F0-9]{8}-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{12}$")
+	errNotUSB            = errors.New("请从原来的 ONE Key 根目录打开 ONE。电脑里的副本不能使用。")
+	errMediaChanged      = errors.New("这份 ONE 与当前 U 盘不匹配。请插入原来的 ONE Key，从盘里打开 ONE。")
+	errActivationEjected = errors.New("ONE Key 已弹出")
+	volumePattern        = regexp.MustCompile("^[A-F0-9]{8}-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{12}$")
 )
+
+// Only a recheck of an already verified USB drive may report an ejection.
+// A failed GetLogicalDrives (zero), a reused drive letter, and missing Key
+// files on a still mounted volume must remain visible errors.
+func activationDriveMissing(drive string, mask uint32) bool {
+	drive = strings.ToUpper(drive)
+	return mask != 0 && len(drive) == 2 && drive[1] == ':' && drive[0] >= 'A' && drive[0] <= 'Z' &&
+		mask&(1<<(drive[0]-'A')) == 0
+}
 
 type keyMedia struct {
 	Version    int

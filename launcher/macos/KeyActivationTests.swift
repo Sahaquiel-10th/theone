@@ -19,14 +19,18 @@ struct KeyActivationTests {
         let installation = String(repeating: "a", count: 32)
         let id = String(repeating: "i", count: 24), scene = String(repeating: "s", count: 24)
         let uuid = "81DE3249-6B29-35D4-8C46-829CE4AC7FC7"
-        for mode in ["normal", "factory", "retry", "removed", "swapped", "replacement", "expired", "revoked", "badScene", "badState", "old"] {
+        for mode in ["normal", "factory", "retry", "removed", "swapped", "replacement", "expired", "revoked", "badScene", "badState", "old", "eject", "ejectInFlight"] {
             let dir = root.appendingPathComponent(mode).appendingPathComponent(".one")
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let credential = dir.appendingPathComponent("credential.json")
             let pending = dir.appendingPathComponent("activation-pending.json")
             let ticketFile = dir.appendingPathComponent("activation-ticket.json")
-            let factory = mode == "factory"
-            let activation = KeyActivation(credential: credential, volumeUUID: factory ? uuid : nil, checkMedia: {})
+            let eject = mode == "eject" || mode == "ejectInFlight"
+            let factory = mode == "factory" || eject
+            var detached = false
+            let activation = KeyActivation(credential: credential, volumeUUID: factory ? uuid : nil, checkMedia: {
+                if detached { throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENODEV)) }
+            })
             precondition(!activation.required)
             try JSONSerialization.data(withJSONObject: ["version": 1, "ticket": ticket]).write(to: ticketFile)
             precondition(activation.required)
@@ -59,13 +63,18 @@ struct KeyActivationTests {
                 let message = Data("ONE-ACTIVATE-V1\n\(id)\n\(installation)\n\(nonce)".utf8)
                 precondition(key.isValidSignature(decode(fields["signature"]!), for: message))
                 finishes += 1
+                if mode == "ejectInFlight" && starts == 1 {
+                    detached = true
+                    return try JSONEncoder().encode(["status": "active", "deviceId": "dev_test"])
+                }
                 if mode == "retry" && starts == 1 { throw URLError(.networkConnectionLost) }
                 if mode == "expired" || mode == "revoked" { return try JSONEncoder().encode(["status": mode]) }
                 if finishes == 1 { return try JSONEncoder().encode(["status": "pending"]) }
                 if mode == "replacement" { try Data("different".utf8).write(to: credential) }
                 return try JSONEncoder().encode(["status": "active", "deviceId": "dev_test"])
             }
-            for attempt in 1...(mode == "retry" ? 2 : 1) {
+            for attempt in 1...((mode == "retry" || eject) ? 2 : 1) {
+                detached = false
                 do {
                     let device = try await activation.run(installation: installation, open: { url in
                         precondition(url.absoluteString == "https://theone.aiarrival.cn/activate#\(scene).0162")
@@ -73,6 +82,7 @@ struct KeyActivationTests {
                         return true
                     }, post: post, pause: {
                         pauses += 1
+                        if mode == "eject" { detached = true }
                         if mode == "removed" { try FileManager.default.removeItem(at: ticketFile) }
                         if mode == "swapped" {
                             try JSONSerialization.data(withJSONObject: ["version": 1, "ticket": nonce]).write(to: ticketFile)
@@ -87,8 +97,15 @@ struct KeyActivationTests {
                     precondition(object["serverBaseUrl"] as? String == KeyActivation.origin && object["publicKeyRaw"] as? String == publicKey)
                     let key = try Curve25519.Signing.PrivateKey(rawRepresentation: decode(object["privateKeyRaw"] as! String))
                     precondition(encode(key.publicKey.rawRepresentation) == publicKey)
-                    precondition(opens == 1 && finishes == 2 && pauses == (mode == "retry" ? 0 : 1))
+                    precondition(opens == 1 && finishes == 2 && pauses == (mode == "retry" || mode == "ejectInFlight" ? 0 : 1))
                 } catch {
+                    if eject {
+                        precondition(attempt == 1 && detached && opens == 1 && finishes == 1)
+                        precondition((error as NSError).code == Int(ENODEV))
+                        precondition(activation.required && FileManager.default.fileExists(atPath: pending.path))
+                        precondition(!FileManager.default.fileExists(atPath: credential.path))
+                        continue
+                    }
                     precondition(!factory && mode != "normal" && !(mode == "retry" && attempt == 2), "\(mode): \(error)")
                     let saved = try? Data(contentsOf: credential)
                     precondition(mode == "replacement" ? saved == Data("different".utf8) : saved == nil)

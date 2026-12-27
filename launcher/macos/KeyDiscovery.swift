@@ -84,6 +84,37 @@ enum KeyMediaError: LocalizedError {
     }
 }
 
+// Only armed after the resident has validated the USB. A failed portable
+// launch must still explain why a local copy cannot be used.
+struct StartupKeyMount {
+    let volume: URL
+
+    init(verifiedCredential: URL) throws {
+        volume = try KeyMedia.root(verifiedCredential)
+    }
+
+    func matches(_ unmounted: URL) -> Bool {
+        unmounted.isFileURL && unmounted.standardizedFileURL.path == volume.path
+    }
+
+    // A media poll can fail just before AppKit delivers didUnmount. Check
+    // mount metadata only. Never mistake a missing ticket or a changed Key
+    // on a still-mounted volume for a successful ejection.
+    func removedDuringCheck(_ error: Error, mounts: () -> [URL]? = {
+        FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: [])
+    }) -> Bool {
+        guard !isCredentialPermissionDenied(error) else { return false }
+        let failure = error as NSError
+        let missingFile = failure.domain == NSCocoaErrorDomain &&
+            [NSFileNoSuchFileError, NSFileReadNoSuchFileError].contains(failure.code)
+        let missingDevice = failure.domain == NSPOSIXErrorDomain &&
+            [ENOENT, ENODEV, ENXIO, ESTALE].map(Int.init).contains(failure.code)
+        guard error is KeyMediaError || missingDevice || missingFile,
+              let volumes = mounts(), !volumes.isEmpty else { return false }
+        return !volumes.contains(where: matches)
+    }
+}
+
 // A FAT UUID identifies a format, not a hardware secret. The server also
 // requires the registered UUID, a device proof and a trusted installation.
 struct KeyMedia: Decodable, Equatable {

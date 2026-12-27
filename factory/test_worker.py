@@ -43,7 +43,7 @@ MARKER = zlib.decompress(w.base64.b64decode(
 def master():
     if PAYLOAD is not None:
         return w.load_master(PAYLOAD)
-    return "0.4.34", {w.APP: {"Contents": {
+    return "0.4.35", {w.APP: {"Contents": {
         "Info.plist": b"plist", "Resources": {"ONE.icns": b"icon"},
         "MacOS": {"ONE": b"bin"}, "_CodeSignature": {"CodeResources": b"sig"}}},
         w.ICNS: b"icon", w.EXE: b"windows", w.ICO: b"ico", w.INF: w.AUTORUN}

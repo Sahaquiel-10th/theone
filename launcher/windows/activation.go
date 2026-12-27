@@ -152,7 +152,10 @@ func activationBytes32(value string) []byte {
 }
 
 func (a keyActivation) ticket() (string, error) {
-	if a.checkMedia() != nil || !a.required() {
+	if err := a.checkMedia(); err != nil {
+		return "", err
+	}
+	if !a.required() {
 		return "", errActivationChanged
 	}
 	data, err := activationRead(a.sibling("activation-ticket.json"))
@@ -191,7 +194,11 @@ func (a keyActivation) prepare(ticket string) (string, error) {
 }
 
 func (a keyActivation) keyOnDisk(ticket, publicKey string) (ed25519.PrivateKey, error) {
-	if found, err := a.ticket(); err != nil || found != ticket {
+	found, err := a.ticket()
+	if err != nil {
+		return nil, err
+	}
+	if found != ticket {
 		return nil, errActivationChanged
 	}
 	data, err := activationRead(a.sibling("activation-pending.json"))
@@ -262,8 +269,11 @@ func (a keyActivation) confirmComputer(installation, device string, keyOnDisk fu
 	if a.media.VolumeUUID == "" {
 		return nil
 	}
-	if !activationInstallPattern.MatchString(installation) || !activationDevicePattern.MatchString(device) || a.checkMedia() != nil {
+	if !activationInstallPattern.MatchString(installation) || !activationDevicePattern.MatchString(device) {
 		return errActivationChanged
+	}
+	if err := a.checkMedia(); err != nil {
+		return err
 	}
 	var random [18]byte
 	if _, err := rand.Read(random[:]); err != nil {

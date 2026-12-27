@@ -15,6 +15,24 @@ import (
 
 const fixtureUUID = "81DE3249-6B29-35D4-8C46-829CE4AC7FC7"
 
+func TestActivationDriveMissing(t *testing.T) {
+	const system = 1 << ('C' - 'A')
+	for _, drive := range []string{"D:", "d:", "Z:"} {
+		letter := strings.ToUpper(drive)[0]
+		if !activationDriveMissing(drive, system) || activationDriveMissing(drive, system|1<<(letter-'A')) {
+			t.Fatal("mounted or reused drive must not count as ejected", drive)
+		}
+	}
+	for _, drive := range []string{"", "?", "1:", "D", "D:/work", "C:", "server"} {
+		if activationDriveMissing(drive, system) {
+			t.Fatal("invalid or mounted drive reported missing", drive)
+		}
+	}
+	if activationDriveMissing("D:", 0) {
+		t.Fatal("drive enumeration failure is not proof of removal")
+	}
+}
+
 func TestAppleFATUUID(t *testing.T) {
 	// Independent Apple v3 fixture: namespace b3e20f39-f292-11d6-97a4-00306543ecac,
 	// serial 1234-ABCD and 12345678 sectors.
@@ -77,7 +95,7 @@ func TestReadMediaBinding(t *testing.T) {
 }
 
 func TestComputerConfirmation(t *testing.T) {
-	for _, mode := range []string{"legacy", "trusted", "pending", "expired", "revoked", "unplug", "wrong-device", "bad-scene"} {
+	for _, mode := range []string{"legacy", "trusted", "pending", "expired", "revoked", "unplug", "ejected", "wrong-device", "bad-scene"} {
 		t.Run(mode, func(t *testing.T) {
 			private := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{1}, 32))
 			public := private.Public().(ed25519.PublicKey)
@@ -90,11 +108,14 @@ func TestComputerConfirmation(t *testing.T) {
 				media: keyMedia{1, "test", fixtureUUID},
 				checkMedia: func() error {
 					if removed {
+						if mode == "ejected" {
+							return errActivationEjected
+						}
 						return errMediaChanged
 					}
 					return nil
 				},
-				pause: func(time.Duration) { removed = mode == "unplug" },
+				pause: func(time.Duration) { removed = mode == "unplug" || mode == "ejected" },
 				open: func(page string) error {
 					if page != activationOrigin+"/activate#"+scene+".1234" {
 						t.Fatal("bad confirmation target")
@@ -147,6 +168,9 @@ func TestComputerConfirmation(t *testing.T) {
 				a.media = keyMedia{}
 			}
 			err := a.confirmComputer(installation, "dev_test", func() (ed25519.PrivateKey, error) { return private, nil })
+			if (err == errActivationEjected) != (mode == "ejected") {
+				t.Fatal("only verified ejection may exit silently", mode, err)
+			}
 			if (err == nil) != (mode == "legacy" || mode == "trusted" || mode == "pending") {
 				t.Fatal(mode, err)
 			}
@@ -156,7 +180,7 @@ func TestComputerConfirmation(t *testing.T) {
 			if (mode == "legacy" || mode == "trusted" || mode == "bad-scene") != (opens == 0) || opens > 1 {
 				t.Fatal("duplicate QR")
 			}
-			if mode == "unplug" && finishes != 1 || mode == "pending" && finishes != 2 {
+			if removed && finishes != 1 || mode == "pending" && finishes != 2 {
 				t.Fatal("incorrect poll count")
 			}
 		})
