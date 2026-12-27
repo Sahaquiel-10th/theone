@@ -129,7 +129,9 @@ test('signed WeChat device list only shows Keys belonging to the linked personal
   const device={id:'original',serialNumber:'ONE-USB-1000',userId:buyer.id,workspaceId:buyer.defaultWorkspaceId,
     publicKey:'not-for-wechat',status:'active' as const,createdAt:stamp(now),lastUsedAt:stamp(now+1)};
   db.oneKeyDevices.push(
-    {...device,id:'lost',serialNumber:'OLD',status:'revoked',revokedAt:stamp(now+2)},
+    {...device,id:'lost',serialNumber:'OLD',status:'revoked',accessScope:'personal',revokedAt:stamp(now+2)},
+    {...device,id:'returned',serialNumber:'RETURNED',status:'revoked',accessScope:'personal',
+      revokedAt:stamp(now+2),returnedToStockAt:stamp(now+3)},
     device,{...device,id:'elsewhere',serialNumber:'PRIVATE-A',workspaceId:friend.defaultWorkspaceId},
     {...device,id:'someone',serialNumber:'PRIVATE-B',userId:friend.id});
   const {post,signed}=await wechatGateway(t,db);

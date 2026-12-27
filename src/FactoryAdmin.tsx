@@ -349,6 +349,8 @@ export function FactoryRecord({ row }: { row: MadeKey }) {
       {row.profile === "the-one-v1" && <small>The One · ONE 图标 · {row.readyAt ? "复检通过" : "待复检"}</small>}
       {row.hardwareRecorded && <small>已记录硬件标识</small>}
       {row.formatted && <small>已换新卷标识</small>}
+      {row.replaces && row.readyAt && row.status === "ready" &&
+        <small>已按新货入库，待买家扫码激活。原账号已解绑。</small>}
       {row.replaces && <small>返工前编号 {row.replaces}</small>}
       {row.replacedBy && <small>返工后编号 {row.replacedBy}</small>}
     </div>

@@ -87,6 +87,20 @@ test("revoking one Key hides no other device and invalidates only its own pendin
   await assert.rejects(() => keys.provision({userId:"alice",workspaceId:"bob-home",serialNumber:"X"}),/不属于/);
 });
 
+test("a returned personal Key disappears only after release and stays revoked", async t => {
+  const { db, keys, a, b, c, get } = await fixture(t);
+  a.accessScope = "personal";
+  await keys.revoke(a.id);
+  const list = async () => (await (await get(b.id)).json()).devices.map((d: {id: string}) => d.id);
+  assert.deepEqual(await list(), [b.id, a.id]);
+  a.returnedToStockAt = new Date().toISOString();
+  assert.deepEqual(await list(), [b.id]);
+  assert.equal((await get(a.id)).status, 428);
+  assert.equal(db.oneKeyDevices.find(d => d.id === a.id)?.status, "revoked");
+  const other = await get(c.id, "bob", "bob-home");
+  assert.deepEqual((await other.json()).devices.map((d: {id: string}) => d.id), [c.id]);
+});
+
 test("device controls only appear for active personal owner Key sessions", async t => {
   const {db,a,c,d,e,f,keys} = await fixture(t);
   const scope = {userId:"alice", workspaceId:"alice-home"};

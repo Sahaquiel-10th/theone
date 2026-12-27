@@ -165,6 +165,27 @@ function balance(db:Database,batch:Batch) {
   const used=(db.factoryBook?.entries??[]).filter(e=>e.batchId===batch.id && own(batch,e)).length;
   return {batchId:batch.id,label:batch.label,limit:batch.limit,remaining:Math.max(0,batch.limit-used)};
 }
+// The original reservation still consumes its one slot. Once the replacement
+// passes inspection, the same slot points to the new unbound unit in every
+// stock report. Keep the issue ledger intact for retries and duplicate checks.
+function stockEntries(db:Database) {
+  const entries=db.factoryBook?.entries??[];
+  const bySerial=new Map(entries.map(e=>[e.serial,e]));
+  const retired=new Set<string>();
+  const origin=new Map<string,Entry>();
+  for(const e of entries) {
+    if(!e.replaces || !e.readyAt)continue;
+    const prior=bySerial.get(e.replaces);
+    if(!prior || !own(prior,e) || prior.reissue?.replacedBy!==e.serial ||
+      prior.hardwareHash!==e.hardwareHash || prior.volumeUUID!==e.sourceVolumeUUID)continue;
+    retired.add(prior.serial);
+    origin.set(e.serial,prior);
+  }
+  return entries.filter(e=>!retired.has(e.serial)).map(e=>{
+    const prior=origin.get(e.serial);
+    return prior?{...e,batchId:prior.batchId}:e;
+  });
+}
 function batchCounts(db:Database,records:Entry[]) {
   const activated=new Set(db.oneKeyDevices.map(d=>d.serialNumber));
   return {used:records.length,ready:records.filter(e=>e.readyAt).length,
@@ -269,7 +290,7 @@ export class OneFactory {
     authorize(db,a);
     const devices=new Set(db.oneKeyDevices.map(d=>d.serialNumber));
     const counts=new Map<string,{used:number;ready:number;activated:number}>();
-    for(const e of db.factoryBook?.entries??[]) {
+    for(const e of stockEntries(db)) {
       if(!e.batchId || !own(a,e))continue;
       const totals=counts.get(e.batchId)??{used:0,ready:0,activated:0};
       totals.used++;
@@ -286,7 +307,7 @@ export class OneFactory {
       const book=db.factoryBook;
       const b=book?.batches?.find(candidate=>candidate.id===body.id && own(a,candidate));
       guard(book && b,"FORBIDDEN",403);
-      const records=book.entries.filter(e=>e.batchId===b.id && own(a,e));
+      const records=stockEntries(db).filter(e=>e.batchId===b.id && own(a,e));
       const now=this.now();
       const previous=b.updatedAt??b.createdAt;
       // Two edits (including retries of a relative extension) cannot consume the same version.
@@ -398,19 +419,18 @@ export class OneFactory {
     const db=await this.store.read();
     authorize(db,a);
     const devices=new Map(db.oneKeyDevices.map(d=>[d.serialNumber,d]));
-    const entries=new Map(db.factoryBook?.entries.filter(e=>own(a,e)).map(e=>[e.serial,e]));
+    const entries=stockEntries(db).filter(e=>own(a,e));
     const names=new Map(db.factoryBook?.batches?.filter(b=>own(a,b)).map(b=>[b.id,b.label]));
     if(batchId!==undefined)guard(typeof batchId==="string" && names.has(batchId),"FORBIDDEN",403);
-    return {items:[...entries.values()].filter(e=>batchId===undefined || e.batchId===batchId).map(e=>{
+    return {items:entries.filter(e=>batchId===undefined || e.batchId===batchId).map(e=>{
       const key=devices.get(e.serial), replacement=e.reissue?.replacedBy;
-      const done=!!replacement && !!entries.get(replacement)?.readyAt;
       return {
       serial:e.serial,createdAt:e.createdAt,readyAt:e.readyAt,status:key?.status??receipt(e).status,
       profile:e.profile,batchId:e.batchId,batchLabel:e.batchId?names.get(e.batchId):undefined,
       formatted:!!e.sourceVolumeUUID && e.sourceVolumeUUID!==e.volumeUUID,
-      canReissue:!done && eligible(e,key,a),reissueRevision:e.reissue?.revision,
+      canReissue:eligible(e,key,a),reissueRevision:e.reissue?.revision,
       replaces:e.replaces,replacedBy:replacement,
-      reissueStatus:e.reissue?(done?"replaced":replacement?"reserved":"pending"):undefined,
+      reissueStatus:e.reissue?(replacement?"reserved":"pending"):undefined,
       hardwareRecorded:!!e.hardwareHash,gift:e.gift,giftGrantedAt:e.giftGrantedAt,
       giftStartsAt:e.giftStartsAt,giftEndsAt:e.giftEndsAt,giftAlreadyGranted:e.giftAlreadyGranted
       };
@@ -450,9 +470,17 @@ export class OneFactory {
         book.revision++;
         db.auditLogs.push({id:uid("aud"),actorUserId:admin.userId,workspaceId:admin.workspaceId,
           targetType:"device",targetId:entry.serial,action:"one-key.factory.ready",createdAt:at});
-        if(original)db.auditLogs.push({id:uid("aud"),actorUserId:admin.userId,workspaceId:admin.workspaceId,
-          targetType:"device",targetId:entry.serial,action:"one-key.factory.reissued",createdAt:at,
-          details:{originalSerial:original.serial}});
+        if(original) {
+          const former=db.oneKeyDevices.find(d=>d.id===original.reissue.oldDeviceId);
+          guard(former && former.status==="revoked" && former.serialNumber===original.serial &&
+            former.accessScope==="personal" && former.volumeUUID===entry.sourceVolumeUUID &&
+            entry.hardwareHash===original.hardwareHash,"REISSUE",409);
+          delete former.trustedInstallations;
+          former.returnedToStockAt=at;
+          db.auditLogs.push({id:uid("aud"),actorUserId:admin.userId,workspaceId:admin.workspaceId,
+            targetType:"device",targetId:entry.serial,action:"one-key.factory.reissued",createdAt:at,
+            details:{originalSerial:original.serial}});
+        }
         return answer(entry);
       }
       guard(!release,"CONFLICT",409);

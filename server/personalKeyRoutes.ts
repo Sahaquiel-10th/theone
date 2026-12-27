@@ -1,6 +1,7 @@
 import type { Express, RequestHandler } from "express";
 import type { Store } from "./db.js";
 import { asyncRoute } from "./middleware.js";
+import { isListedKey } from "./oneKeyAccess.js";
 import { resolveWorkspaceAccess } from "./workspaceAccess.js";
 
 // This view only describes the Keys in the authenticated personal space.
@@ -20,7 +21,7 @@ export function installPersonalKeyRoutes(app: Express, keyAuth: readonly Request
     if (!keys.some(d => d.id === req.oneKeyDeviceId && d.status === "active")) {
       return res.status(428).json({ code: "ONE_KEY_REQUIRED", error: "当前设备已失效，请重新登录" });
     }
-    const devices = keys.map(d => ({
+    const devices = keys.filter(isListedKey).map(d => ({
       id: d.id, serialNumber: d.serialNumber, status: d.status, current: d.id === req.oneKeyDeviceId,
       accessScope: d.accessScope,
       createdAt: d.createdAt, lastUsedAt: d.lastUsedAt, revokedAt: d.revokedAt

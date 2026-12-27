@@ -71,7 +71,7 @@ export function ReissueDialog({ target, request, close }: {
 
   function done() {
     close(serial + (stage ? " 已重新生成返工码。" : " 已挂失。") +
-      "请在原制盘电脑上使用返工码。若码已丢失，可展开这条原设备记录重新生成。");
+      "请在原制盘电脑上使用返工码。复检前丢码可在原记录重新生成，复检后可在设备管理用原号查新号。");
   }
 
   return <SettingsDialog title={receipt ? "返工码已生成" : stage ? "重新生成返工码？" : "挂失并生成返工码？"}
@@ -98,10 +98,9 @@ export function ReissueDialog({ target, request, close }: {
         {stage ? <>
           <p>原返工码将立即失效。新码沿用同一只盘的返工进度，不重复计数。</p>
           {stage === "reserved" && <p>新设备已领号，请用新码继续复检，不要再次格式化。</p>}
-        </> : <>
-          <p>确认后这把 Key 会立即挂失，旧凭证永久失效。原账号、已发会员和历史记录均保留。</p>
-          <p>返工码只显示一次，24 小时内可在原制盘电脑上使用。请先备份盘内资料，制作器将另行确认清盘。</p>
-        </>}
+        </> : <p>确认后这把 Key 会立即挂失，旧凭证永久失效。制作器会另行确认清盘。</p>}
+        <p>复检通过后解除原绑定，新编号按新货入库，等待买家扫码激活。原账号、历史记录和已发会员保留，同一账号不重复获赠。</p>
+        <p>返工码只显示一次，24 小时内仅限原制盘电脑和原盘使用。</p>
         <label className="reissue-ack">
           <input type="checkbox" checked={checked} disabled={busy} onChange={e => setChecked(e.target.checked)} />
           我已核对编号，确认是本人持有的未售测试盘

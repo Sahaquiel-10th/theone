@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { deviceRows, reissueTarget } from "./AdminKeys";
+import { deviceRows, matchDevices, reissueTarget } from "./AdminKeys";
 import { FactoryRecord, type MadeKey } from "./FactoryAdmin";
 import { ApiError } from "./oneApi";
 import { keyInventory, type AdminKey } from "./oneNumber";
@@ -48,6 +48,48 @@ test("only a pending or reserved original may regenerate against its latest revi
   assert.deepEqual(check({ ...revoked, reissueStatus: "replaced", replacedBy: "NEW" }, revoked), []);
 });
 
+test("released stock replaces the old binding without inheriting its owner, and old serial lookup stays in the same batch", () => {
+  const fresh: MadeKey = { ...entry, serial: "ONE-USB-F261228-0005", batchId: "batch1", status: "ready",
+    replaces: serial, canReissue: false, gift: "standard-monthly" };
+  const second = { ...entry, serial: "ONE-USB-F261228-0006", batchLabel: serial, batchId: "batch2" };
+  for (const keys of [[], [device]]) {
+    // The old directory response can be in flight when inventory switches to the new serial.
+    const inventory = keyInventory([admin], keys);
+    const all = deviceRows(inventory, [fresh, second]);
+    const batch = deviceRows(inventory, [fresh, second], "batch1");
+    assert.equal(all.length, 2);
+    assert.equal(batch.length, 1);
+    assert.equal(batch[0].bound, undefined);
+    assert.equal(batch[0].status, "ready");
+    assert.equal(reissueTarget(batch[0]), undefined);
+    for (const term of [fresh.serial, serial, " " + serial.toLowerCase(), "261227-0001"]) {
+      assert.deepEqual(matchDevices(batch, inventory, term), batch);
+    }
+    assert.deepEqual(matchDevices(all, inventory, serial), batch);
+    assert.deepEqual(matchDevices(batch, inventory, admin.oneNumber), []);
+    assert.deepEqual(matchDevices(batch, inventory, admin.username), []);
+    assert.deepEqual(matchDevices(deviceRows(inventory, [fresh], "batch2"), inventory, serial), []);
+  }
+  const details = (row: MadeKey) => renderToStaticMarkup(createElement(FactoryRecord, { row }));
+  assert.match(details(fresh), /已按新货入库，待买家扫码激活/);
+  assert.match(details(fresh), /返工前编号 ONE-USB-F261227-0001/);
+  assert.doesNotMatch(details({ ...fresh, readyAt: undefined, status: "reserved" }), /已按新货入库/);
+  const claimed = details({ ...fresh, status: "active", giftAlreadyGranted: true });
+  assert.doesNotMatch(claimed, /待买家扫码激活|发放状态待核对/);
+  assert.match(claimed, /原账号已领取，不重复赠送/);
+});
+
+test("before release, searching the original Key leads to the recoverable reissue", () => {
+  const reserved = { ...entry, serial: "ONE-USB-F261228-0005", status: "reserved" as const,
+    replaces: serial, readyAt: undefined, canReissue: false };
+  const inventory = keyInventory([admin], [{ ...device, status: "revoked" }]);
+  const rows = deviceRows(inventory, [reserved, { ...entry, status: "revoked", reissueStatus: "reserved",
+    reissueRevision: 2, replacedBy: reserved.serial }]);
+  const found = matchDevices(rows, inventory, serial);
+  assert.equal(found.length, 1);
+  assert.equal(reissueTarget(found[0])?.expectedRevision, 2);
+});
+
 test("a reissue confirmation is explicit, starts disabled, and carries no credentials", () => {
   const request = async () => { throw new Error("no automatic write"); };
   const target = check()[0]!;
@@ -55,7 +97,8 @@ test("a reissue confirmation is explicit, starts disabled, and carries no creden
     target: { ...target, stage }, request, close: () => {}
   }));
   const html = confirm();
-  for (const text of [serial, "ONE 123 456 789", "立即挂失", "已发会员", "未售测试盘", "只显示一次", "永久失效"]) {
+  for (const text of [serial, "ONE 123 456 789", "立即挂失", "已发会员", "未售测试盘", "只显示一次", "永久失效",
+    "复检通过后解除原绑定", "按新货入库", "历史记录", "同一账号不重复获赠"]) {
     assert.ok(html.includes(text), text);
   }
   assert.match(html, /disabled=""[^>]*>确认挂失并生成/);

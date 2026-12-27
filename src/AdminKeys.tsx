@@ -25,6 +25,10 @@ type Device = {
   bound?: Bound; made?: MadeKey;
 };
 
+function retiredSerial(made?: MadeKey) {
+  return made?.readyAt && made.status !== "reserved" ? made.replaces : undefined;
+}
+
 // A stale directory, missing owner or missing server permission must not turn
 // a legacy device, ordinary loss report or the current admin Key into a test unit.
 export function reissueTarget(row: Device): ReissueTarget | undefined {
@@ -49,6 +53,10 @@ export function deviceRows(inventory: Props["inventory"], made: MadeKey[], batch
   const result: Device[] = [];
   for (const item of made) {
     if (batchId !== undefined && item.batchId !== batchId) continue;
+    // Inventory and bindings refresh independently. Never attach the retired
+    // owner to a newly released Key or leave a stale binding in the fallback list.
+    const retired = retiredSerial(item);
+    if (retired && bySerial.get(retired)?.device.source === "factory") bySerial.delete(retired);
     const binding = bySerial.get(item.serial);
     const bound = binding?.device.source === "factory" && (item.status === "active" || item.status === "revoked") ? binding : undefined;
     if (bound) bySerial.delete(item.serial);
@@ -77,11 +85,15 @@ export function matchDevices(rows: Device[], inventory: Props["inventory"], quer
   const lookup = inventory.search(term);
   const accountNumber = /^(?:one)?\d{9}$/.test(term.replace(/\s/g, ""));
   const exactSerial = !accountNumber && rows.some(row => normalized(row.serial) === term);
+  if (!accountNumber && !exactSerial) {
+    const replacements = rows.filter(row => normalized(retiredSerial(row.made) ?? "") === term);
+    if (replacements.length) return replacements;
+  }
   return rows.filter(row => {
     if (lookup.exact) return row.bound === lookup.exact;
     if (exactSerial) return normalized(row.serial) === term;
     return (row.bound && lookup.matchesKey(row.bound)) ||
-      (!accountNumber && [row.serial, sourceName(row)].some(field => normalized(field).includes(term)));
+      (!accountNumber && [row.serial, retiredSerial(row.made) ?? "", sourceName(row)].some(field => normalized(field).includes(term)));
   });
 }
 

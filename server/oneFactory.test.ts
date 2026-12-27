@@ -419,7 +419,7 @@ async function reissueFixture(){
   delete db.factoryBook!.entries[0].sourceVolumeUUID; // 0.4.36 original
   const oldId="activated-personal-key", createdAt=new Date().toISOString();
   db.oneKeyDevices.push({id:oldId,serialNumber:serial,userId:admin.userId,workspaceId:admin.workspaceId,
-    status:"active",publicKey:"test",volumeUUID:data.volumeUUID,accessScope:"personal",createdAt});
+    status:"active",publicKey:"test",volumeUUID:data.volumeUUID,accessScope:"personal",createdAt,trustedInstallations:["old-machine"]});
   db.deviceChallenges.push({id:"ch",deviceId:oldId,nonce:"n",attempts:0,expiresAt:createdAt,createdAt});
   db.oneTimeLoginCodes.push({id:"login",tokenHash:"fake",...admin,deviceId:oldId,expiresAt:createdAt,createdAt});
   const request={serial,expectedRevision:0};
@@ -476,6 +476,7 @@ test("reissue verifies old disk before erase, resumes after code rotation, and n
   const issued=await service.write(token,replacement,false);
   assert.notEqual(issued.serial,request.serial);
   assert.equal((await service.inventory(admin,batchId)).items[0].reissueStatus,"reserved");
+  assert.deepEqual(db.oneKeyDevices.find(d=>d.id===proof.reissueDeviceId)?.trustedInstallations,["old-machine"]);
   await assert.rejects(service.write(token,freshMedia(),false),{code:"REISSUE"});
   const release={...replacement,serial:issued.serial};
   for(const unauthorized of [supplier,normal])await assert.rejects(service.write(unauthorized,release,true),{code:"CONFLICT"});
@@ -488,12 +489,22 @@ test("reissue verifies old disk before erase, resumes after code rotation, and n
   assert.deepEqual(await restart.write(resumed,replacement,false),issued);
   for(let i=0;i<2;i++)assert.equal((await restart.write(resumed,release,true)).status,"ready");
   await assert.rejects(restart.createReissue({...request,expectedRevision:3},admin),{code:"CONFLICT"});
-  const [after,before]=(await restart.inventory(admin)).items;
+  const current=(await restart.inventory(admin)).items;
+  const [after]=current;
+  assert.equal(current.length,1);
+  assert.equal(after.status,"ready");
   assert.equal(after.replaces,request.serial);
-  assert.equal(before.replacedBy,after.serial);
-  assert.equal(before.canReissue,false);
-  assert.equal(before.reissueStatus,"replaced");
-  assert.equal((await restart.codes(admin)).items[0].remaining,1);
+  assert.equal(after.batchId,batchId);
+  assert.deepEqual((await restart.inventory(admin,batchId)).items,current);
+  const retired=db.oneKeyDevices.find(d=>d.id===proof.reissueDeviceId)!;
+  assert.equal(retired.returnedToStockAt,after.readyAt);
+  assert.equal(retired.trustedInstallations,undefined);
+  assert.equal(retired.status,"revoked");
+  assert.equal(db.factoryBook!.entries[0].reissue!.replacedBy,after.serial);
+  const [stock]= (await restart.codes(admin)).items;
+  assert.deepEqual([stock.used,stock.remaining,stock.ready,stock.activated],[1,1,1,0]);
+  const changed=await restart.manageCode("update",{id:batchId,expectedUpdatedAt:stock.createdAt,limit:2,label:"新货"},admin);
+  assert.equal(changed.item.activated,0);
   assert.equal(db.auditLogs.filter(a=>a.action==="admin.one_key.revoked").length,1);
   assert.equal(db.auditLogs.filter(a=>a.action==="one-key.factory.reissued").length,1);
 });

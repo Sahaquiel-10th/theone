@@ -3,6 +3,7 @@ import type {Express,RequestHandler,Response} from 'express';
 import type {Database,User} from './types.js';
 import type {Store} from './db.js';
 import {activationTrust} from './oneActivationTrust.js';
+import {isListedKey} from './oneKeyAccess.js';
 import {manualSale,confirmOffline,refundOffline,assignSerial,auditSales,check,configureSeller,invoiceable,linkedUser,personal,recordSale,registerSeller,resolveSeller,SalesError,sellerOwner,type Form} from './referrals.js';
 import {openStatements,settlementBatch,closeDue,dueMonth,localMonth,project,publicStatement,recordPaymentRefund,releaseHardware,reviewStatement,totals} from './referralStatements.js';
 
@@ -31,6 +32,7 @@ function receiver(store:Store,trust:Trust,clock:()=>number){
       check(owner,'请先绑定 ONE 账号','NOT_LINKED');
       const devices=db.oneKeyDevices
         .filter(d=>d.userId===owner.id&&d.workspaceId===owner.defaultWorkspaceId)
+        .filter(isListedKey)
         .map(({serialNumber,status,createdAt,lastUsedAt,revokedAt})=>({serialNumber,status,createdAt,lastUsedAt,revokedAt}))
         .sort((a,b)=>Number(a.status==='revoked')-Number(b.status==='revoked')||b.createdAt.localeCompare(a.createdAt));
       return {oneNumber:owner.oneNumber,devices};

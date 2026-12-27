@@ -585,9 +585,14 @@ for (const sameUser of [true,false]) test("reissued physical Key preserves the o
   assert.equal(db.powerAccounts.length,sameUser?1:2);
   for (const account of db.powerAccounts)assert.equal(account.membershipPeriods!.length,1);
   assert.equal(db.rechargeOrders.length,0);
-  const [next,old]=(await factory.inventory(admin)).items;
+  const inventory=(await factory.inventory(admin,batch.item.id)).items;
+  assert.equal(inventory.length,1);
+  const [next]=inventory;
+  assert.equal(next.status,"active");
+  assert.equal(next.replaces,first.serial);
+  assert.equal((await factory.codes(admin)).items[0].activated,1);
   assert.equal(!!next.giftAlreadyGranted,sameUser);
   assert.equal(!!next.giftGrantedAt,!sameUser);
-  assert.equal(old.status,"revoked");
+  assert.equal(db.oneKeyDevices.find(d=>d.id===first.id)!.status,"revoked");
   assert.equal(next.canReissue,false);
 });

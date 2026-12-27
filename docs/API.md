@@ -69,7 +69,7 @@ Launcher 声明设备与 installationId 后完成签名认证。每次受保护�
 
 ### `GET /api/admin/one-keys`
 
-平台管理员须使用本人默认空间的完整管理员 Key。返回已绑定设备、原始序列号、稳定管理号、来源、当前使用标记、状态与时间。历史管理号仅供查询，不替换签名或绑定使用的设备标识。响应不含密钥、可信电脑列表或卷标识。
+平台管理员须使用本人默认空间的完整管理员 Key。返回已绑定设备、原始序列号、稳定管理号、来源、当前使用标记、状态与时间。已返工放行的原绑定不再出现在管理员和用户设备清单中。普通挂失记录仍可查。历史管理号仅供查询，不替换签名或绑定使用的设备标识。响应不含密钥、可信电脑列表或卷标识。
 
 ### 个人手动开户与签发已停用
 
@@ -84,7 +84,7 @@ Launcher 声明设备与 installationId 后完成签名认证。每次受保护�
 以下管理接口均为 POST。服务端验证完整管理员 Key、所属账号和个人空间，写操作须附加 `X-ONE-Factory-Confirm: yes`。不接受请求体覆盖授权范围。
 
 - `/api/factory/inventory` 传空对象查本管理员制盘记录，传 `batchId` 只查该批次。空批次返回空列表，批次不存在或不属于当前操作者则拒绝。每项返回 `hardwareRecorded`（已记录硬件摘要）、`formatted`（记录中的前后卷 UUID 不同）、`canReissue` 和可选的 `reissueRevision`、`reissueStatus`、`replaces`、`replacedBy`。不返回 USB 序列号、硬件摘要、卷 UUID 或凭证明文。
-- `/api/factory/reissue/create` 传 `{serial,expectedRevision}`，版本取当前记录的 `reissueRevision ?? 0`。仅原制盘管理员可为符合条件的已激活个人盘生成，排除当前登录盘、普通挂失盘及已返工完成的盘。首次确认在同一事务内挂失旧设备并创建单盘授权。原账号与已发权益保留。只在本次响应返回 `{code,serial,expiresAt}`，返工码有效 24 小时。旧号状态依次为 `pending`（待返工）、`reserved`（已领新号待复检）、`replaced`（复检通过）。复检完成前可重发，旧码与其工位授权失效，保留进度。版本冲突返回 409，刷新核对后再操作。
+- `/api/factory/reissue/create` 传 `{serial,expectedRevision}`，版本取当前记录的 `reissueRevision ?? 0`。仅原制盘管理员可为符合条件的已激活个人盘生成，排除当前登录盘、普通挂失盘及已返工完成的盘。首次确认在同一事务内挂失旧设备并创建单盘授权。原账号与已发权益保留。只在本次响应返回 `{code,serial,expiresAt}`，返工码有效 24 小时。旧号在复检前的 `reissueStatus` 为 `pending`（待返工）或 `reserved`（已领新号待复检）。复检完成前可重发，旧码与其工位授权失效，保留进度。版本冲突返回 409，刷新核对后再操作。
 - `/api/factory/codes` 列出自己的批次与计数，包含归档和回收站。只有 `codes/create` 返回一次明文制盘码。
 - `codes/update` 传 id、label、limit、expectedUpdatedAt（取 updatedAt 或初始 createdAt）及可选 extendDays。用量由已领号记录计算，改名和续期不会重置。过期后从当前时间起算延期。
 - `codes/revoke` 永久停用。已结束且没有待复检记录时可 `codes/archive`。仅未领号的批次允许 `codes/delete`，同时停用。用 `codes/restore` 恢复归档或回收站记录，不能复活已停用的码。以上操作均按 id 定位并记录审计。
@@ -96,7 +96,7 @@ Launcher 声明设备与 installationId 后完成签名认证。每次受保护�
 1. 工位以随机 `sessionSecret` 调用 `pair` 取得 `pairId` 和六位 `displayCode`。管理员在 5 分钟内通过带确认头的管理接口 `approve` 提交这两个值，单次授权最多新制 100 把。也可由工位调用 `redeem` 提交 `{code,sessionSecret}` 兑换限额制盘码或单盘返工码。后者额外返回 `reissueSerial`，仅限指定原盘，不消耗供应商批次额度。
 2. `status` 以 `{pairId,sessionSecret}` 查授权。确认清空后、格式化前增加 `preflight: "the-one-v1"`、`sourceVolumeUUID` 和 `hardwareHash`（USB 序列号的 SHA-256 摘要）。返工加 `reissueDeviceId` 和 `reissueDigest` 核对原设备与资格摘要，服务端记录核验结果。格式化后再次预检，带上新的 `volumeUUID`。工位要求响应含 `status: "approved"`、匹配的 `profile` 及 `formatRequired: true`。预检不占名额。
 3. `reserve` 和 `release` 用 `Authorization: Bearer <sessionSecret>`。新领号调用 `reserve` 提交 `requestId, sourceVolumeUUID, volumeUUID, hardwareHash, digest, profile, version`。其中 `digest` 是新激活资格摘要，`version` 是内置启动器版本 0.4.34。服务器核对授权、额度、介质与摘要，返回 `serial` 和 `reserved`。同一授权范围、相同申请及介质重试复用原号。旧版已领号的申请仍可按原回执完成，新申请缺格式化前后记录或硬件摘要会被拒绝。
-4. 工位断电重插并回读通过后，`release` 提交 `requestId, volumeUUID, digest, serial`。服务端确认匹配后返回 `ready` 并开放微信激活。返工完成保留新旧号关联。新买家首次激活赠普通会员 1 个月（99 元档），原账号已领取过同一只盘的赠送时不重复发放，管理清单返回 `giftAlreadyGranted: true`。
+4. 工位断电重插并回读通过后，`release` 提交 `requestId, volumeUUID, digest, serial`。服务端确认匹配后返回 `ready` 并开放微信激活。返工放行时旧号清除可信电脑记录并退出设备清单，保留审计历史。库存改为只列新号，状态 `ready`，未绑定。新号继承原批次归属，已用名额不变，激活数按新号状态统计。管理员可在授权范围内用 `replaces` 匹配原号，原号不能用于推断新买家归属或授予权限。新买家首次激活赠普通会员 1 个月（99 元档），原账号已领取过同一只盘的赠送时不重复发放，管理清单返回 `giftAlreadyGranted: true`。
 
 ## 账号资料与内测反馈（本轮）
 

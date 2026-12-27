@@ -38,6 +38,21 @@ test("legacy aliases are stable across list order, nickname, revocation and relo
   for(const k of keys) assert.equal(after.find(d=>d.id===k.id)?.managementNumber,k.managementNumber);
 });
 
+test("directory clears only returned personal bindings and preserves serial history",()=>{
+  const db=fixture();
+  const [admin,legacy,personal,returned]=db.oneKeyDevices;
+  const at="2026-12-27T10:00:00.000Z";
+  legacy.status="revoked";
+  legacy.returnedToStockAt=at; // A stray timestamp cannot hide an unrestricted Key.
+  personal.returnedToStockAt=at; // Or a live one.
+  returned.status="revoked";
+  assert.deepEqual(keyDirectory(db,admin.id).map(k=>k.id),[admin.id,legacy.id,personal.id,returned.id]);
+  returned.returnedToStockAt=at;
+  const before=structuredClone(db);
+  assert.deepEqual(keyDirectory(db,admin.id).map(k=>k.id),[admin.id,legacy.id,personal.id]);
+  assert.deepEqual(db,before);
+});
+
 test("directory and revocation require a live unrestricted admin in their own workspace; stale personal forms cannot issue Keys",async t=>{
   const db=fixture(),user=db.users[0];
   const app=express();

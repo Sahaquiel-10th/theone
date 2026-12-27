@@ -251,6 +251,8 @@ export type OneKeyDevice = {
   /** WeChat-issued Keys never inherit platform privileges, even if the owner is later promoted. */
   accessScope?: "personal";
   volumeUUID?: string; trustedInstallations?: string[];
+  /** Revoked test credential, permanently retired when its replacement passes inspection. */
+  returnedToStockAt?: string;
   publicKey: string; createdAt: string; lastUsedAt?: string; revokedAt?: string;
 };
 

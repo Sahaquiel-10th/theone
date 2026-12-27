@@ -3,7 +3,7 @@ import type { Express, Request, RequestHandler } from "express";
 import type { Database } from "./types.js";
 import type { Store } from "./db.js";
 import { asyncRoute } from "./middleware.js";
-import { activeSessionKey, keySessionRole } from "./oneKeyAccess.js";
+import { activeSessionKey, isListedKey, keySessionRole } from "./oneKeyAccess.js";
 import { revokeDevice } from "./oneKeyService.js";
 import { uid } from "./security.js";
 
@@ -17,7 +17,7 @@ function legacyNumber(id: string) {
 export function keyDirectory(db: Database, current: string) {
   const accounts = new Map(db.users.map(u => [u.id, u.username]));
   const factory = new Set(db.factoryBook?.entries.map(e => e.serial));
-  return db.oneKeyDevices.slice().sort((a,b) => b.createdAt.localeCompare(a.createdAt)).map(d => {
+  return db.oneKeyDevices.filter(isListedKey).sort((a,b) => b.createdAt.localeCompare(a.createdAt)).map(d => {
     const source = factory.has(d.serialNumber) ? "factory" : d.accessScope === "personal" ? "scan" : "legacy";
     return {
       id: d.id, serialNumber: d.serialNumber, source, isCurrent: d.id === current,
