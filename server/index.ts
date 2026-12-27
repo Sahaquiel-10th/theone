@@ -57,7 +57,7 @@ import { appendOwnerContextTrace, buildContextTraceSections, ownerContextTraces 
 import { AttachmentService, ATTACHMENT_MAX_BYTES, ATTACHMENT_CHUNK_BYTES, ATTACHMENT_IMAGE_MAX_BYTES, ownedAttachment, removeAttachmentFiles } from "./attachmentService.js";
 import { hashPassword, signToken, uid, verifyPassword } from "./security.js";
 import { addChatModel, checkChatModel, requireReplacementKey } from './adminModelChannels.js';
-import { adminModel, publicUser, publicUsageRecord, safeAdminAuditLog } from "./serializers.js";
+import { adminAccount, adminModel, publicUser, publicUsageRecord, safeAdminAuditLog } from "./serializers.js";
 import { Database, Agent, Attachment, AttachmentSummary, Conversation, ConversationFolder, ExecutionTask, KnowledgeConnection, Message, MessageRecord, ModelConfig, User, Workspace } from "./types.js";
 import { buildSearchContext, createWorkspaceSearch } from "./webSearch.js";
 import type {SearchSource} from './types.js';
@@ -123,6 +123,7 @@ import {workBatchBudget} from './executionBatchBudget.js';
 import {dependencyState,resolveWorkDependency} from './workDependencies.js';
 import { adminPendingPayment, publicPayment } from "./payments.js";
 import { runtimeUpdateWasCompleted } from "./runtimeUpdate.js";
+import { installKeyPresenceWatch } from "./keyPresenceWatch.js";
 import { OneKeyPresenceError } from "./oneKeyPresence.js";
 import { codexGateway, managedExecutorDistribution } from "./runtime.js";
 import { installCodexGatewayRoutes } from "./codexGateway.js";
@@ -272,6 +273,7 @@ async function persistGeneratedImage(params: { imageUrl?: string; workspaceId: s
 
 const keyAuth = [auth(jwtSecret), requireOneKeySession] as const;
 installActivationRoutes(app, keyAuth, new OneActivation(store));
+installKeyPresenceWatch(app, keyAuth, oneKeyPresence);
 app.get("/activate", (_req, res) => {
   res.set("Cache-Control", "no-store");
   res.sendFile(path.join(root, process.env.NODE_ENV === "production" ? "dist" : "public", "one-activation.html"));
@@ -1451,14 +1453,14 @@ app.post("/api/admin/one-keys/:id/revoke", ...admin, asyncRoute(async (req, res)
   await store.mutate((db) => db.auditLogs.push({ id: uid("aud"), actorUserId: req.user!.id, action: "admin.one_key.revoked", targetType: "one_key_device", targetId: device.id, requestId: res.locals.requestId, createdAt: now() }));
   res.json({ device });
 }));
-app.get("/api/admin/users", ...admin, asyncRoute(async (_req, res) => { const db = await store.read(); res.json({ users: db.users.map((user) => ({ ...publicUser(user), balanceMicros: powerAccount(db, user.defaultWorkspaceId, user.id)?.balanceMicros ?? 0, totalChargedMicros: db.modelUsageRecords.filter((item) => item.workspaceId === user.defaultWorkspaceId && item.userId === user.id).reduce((sum, item) => sum + (item.chargedMicros ?? 0), 0) })) }); }));
+app.get("/api/admin/users", ...admin, asyncRoute(async (_req, res) => { const db = await store.read(); res.json({ users: db.users.map((user) => ({ ...adminAccount(user), balanceMicros: powerAccount(db, user.defaultWorkspaceId, user.id)?.balanceMicros ?? 0, totalChargedMicros: db.modelUsageRecords.filter((item) => item.workspaceId === user.defaultWorkspaceId && item.userId === user.id).reduce((sum, item) => sum + (item.chargedMicros ?? 0), 0) })) }); }));
 app.post("/api/admin/users", ...admin, asyncRoute(async (req, res) => {
   const username = requiredString(req.body.username, "用户名");
   if (req.body.role && req.body.role !== "user") throw new Error("内测开户只创建普通用户，不能在这里授予超管权限");
   const role = "user";
   const password = `${uid("key-only")}${uid("recovery")}`;
   const createdAt = now();
-  const user = await store.mutate((db) => { if (db.users.some((item) => item.username === username)) throw new Error("用户名已存在"); const workspace: Workspace = { id: uid("wsp"), name: `${username}的 ONE`, slug: workspaceSlug(username), status: "active", createdAt, updatedAt: createdAt }; const created: User = { id: uid("usr"), username, passwordHash: hashPassword(password), role, defaultWorkspaceId: workspace.id, enabled: true, createdAt }; db.workspaces.push(workspace); db.workspaceMembers.push({ id: uid("wsm"), workspaceId: workspace.id, userId: created.id, role: "owner", createdAt }); db.users.push(created); db.powerAccounts.push({ id: uid("pwa"), workspaceId: workspace.id, userId: created.id, balanceMicros: 0, reservedMicros: 0, createdAt, updatedAt: createdAt }); db.auditLogs.push({ id: uid("aud"), actorUserId: req.user!.id, action: "admin.user.created", targetType: "user", targetId: created.id, details: { username, role: created.role }, requestId: res.locals.requestId, createdAt }); return created; }); res.json({ user: publicUser(user) });
+  const user = await store.mutate((db) => { if (db.users.some((item) => item.username === username)) throw new Error("用户名已存在"); const workspace: Workspace = { id: uid("wsp"), name: `${username}的 ONE`, slug: workspaceSlug(username), status: "active", createdAt, updatedAt: createdAt }; const created: User = { id: uid("usr"), username, passwordHash: hashPassword(password), role, defaultWorkspaceId: workspace.id, enabled: true, createdAt }; db.workspaces.push(workspace); db.workspaceMembers.push({ id: uid("wsm"), workspaceId: workspace.id, userId: created.id, role: "owner", createdAt }); db.users.push(created); db.powerAccounts.push({ id: uid("pwa"), workspaceId: workspace.id, userId: created.id, balanceMicros: 0, reservedMicros: 0, createdAt, updatedAt: createdAt }); db.auditLogs.push({ id: uid("aud"), actorUserId: req.user!.id, action: "admin.user.created", targetType: "user", targetId: created.id, details: { username, role: created.role }, requestId: res.locals.requestId, createdAt }); return created; }); res.json({ user: adminAccount(user) });
 }));
 app.patch("/api/admin/users/:id", ...admin, asyncRoute(async (req, res) => {
   const user = await store.mutate((db) => {
@@ -1481,7 +1483,7 @@ app.patch("/api/admin/users/:id", ...admin, asyncRoute(async (req, res) => {
     db.auditLogs.push({ id: uid("aud"), workspaceId: target.defaultWorkspaceId, actorUserId: req.user!.id, action: "admin.user.updated", targetType: "user", targetId: target.id, details: { enabled: target.enabled }, requestId: res.locals.requestId, createdAt: now() });
     return target;
   });
-  res.json({ user: publicUser(user) });
+  res.json({ user: adminAccount(user) });
 }));
 app.delete("/api/admin/users/:id", ...admin, (_req, res) => res.status(405).json({ error: "内测账号请停用并归档，账单及使用记录必须保留", code: "USER_ARCHIVE_REQUIRED" }));
 app.get("/api/admin/operations", ...admin, asyncRoute(async (_req, res) => {

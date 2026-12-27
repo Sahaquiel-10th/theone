@@ -2,13 +2,14 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Usb } from "lucide-react";
 import { confirmAction } from "./ConfirmAction";
 import { Pagination, SearchPicker } from "./SettingsControls";
-import { formatOneNumber, matchesAccount, matchesIssuedKey, type AdminKey, type keyInventory, type OneAccount } from "./oneNumber";
+import { adminOwnerLabel, formatOneNumber, matchesAccount, matchesIssuedKey, type AdminKey, type keyInventory, type OneAccount } from "./oneNumber";
 import type { api } from "./oneApi";
 
 type Credential = { version: 1; deviceId: string; privateKeyRaw: string; publicKeyRaw: string };
 type Props = {
   inventory: ReturnType<typeof keyInventory>;
   initialScope: string;
+  initialDeviceId?: string;
   request: typeof api;
   reload: () => Promise<void>;
 };
@@ -23,12 +24,12 @@ function downloadCredential(credential: Credential, serial: string) {
   try { link.click(); } finally { URL.revokeObjectURL(link.href); }
 }
 
-const ownerLabel = (user: OneAccount) => [user.username, formatOneNumber(user.oneNumber)].filter(Boolean).join(" · ");
-
-export function OneKeysTab({ inventory, initialScope, request, reload }: Props) {
+export function OneKeysTab({ inventory, initialScope, initialDeviceId, request, reload }: Props) {
   const [scope, setScope] = useState(initialScope);
+  const [deviceId, setDeviceId] = useState(initialDeviceId);
   const [serialNumber, setSerialNumber] = useState("");
   const [notice, setNotice] = useState("");
+  const [revokeNotice, setRevokeNotice] = useState("");
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState(initialScope ? "all" : "active");
   const [page, setPage] = useState(1);
@@ -39,10 +40,12 @@ export function OneKeysTab({ inventory, initialScope, request, reload }: Props) 
     lifetime.current = controller;
     return () => controller.abort();
   }, []);
-  const selected = inventory.owners.get(scope);
-  const matching = inventory.rows.filter(row =>
-    (!scope || scope === row.scope) && (status === "all" || row.device.status === status) &&
-    matchesAccount(row.owner, search, row.device.serialNumber));
+  const owner = inventory.owners.get(scope);
+  const selected = deviceId ? undefined : owner;
+  const lookup = inventory.search(search);
+  const matches = inventory.rows.filter(row =>
+    (!scope || scope === row.scope) && (!deviceId || (owner && row.device.id === deviceId)) && lookup.matchesKey(row));
+  const matching = matches.filter(row => status === "all" || row.device.status === status);
 
   // Search and explicit assignment are mutually exclusive. Never silently
   // choose the first account, even after a refresh removes the selection.
@@ -50,10 +53,12 @@ export function OneKeysTab({ inventory, initialScope, request, reload }: Props) 
     if (busy) return;
     if (scope !== next) setSerialNumber("");
     setScope(next);
+    setDeviceId(undefined);
     setSearch(query);
     if (next) setStatus("all");
     setPage(1);
     setNotice("");
+    setRevokeNotice("");
   }
 
   async function provision(event: FormEvent<HTMLFormElement>) {
@@ -63,7 +68,7 @@ export function OneKeysTab({ inventory, initialScope, request, reload }: Props) 
     if (busy || !selected?.enabled || search || !serial || !signal || event.currentTarget.querySelector("dialog[open]")) return;
     setBusy(true);
     try {
-      if (!await confirmAction({ title: "初始化 ONE Key", message: ownerLabel(selected), details: [`绑定序列号：${serial}`, "凭证只下载一次，请确认账号和设备。"], confirmLabel: "确认并下载" }, signal)) return;
+      if (!await confirmAction({ title: "初始化 ONE Key", message: adminOwnerLabel(selected), details: [`设备编号 ${serial}`, "凭证只下载一次，请确认账号和设备。"], confirmLabel: "确认并下载" }, signal)) return;
       setNotice("");
       const { device, deviceConfig } = await request<{ device: Omit<AdminKey, "username">; deviceConfig: Credential }>("/api/admin/one-keys", {
         method: "POST", body: JSON.stringify({ workspaceId: selected.defaultWorkspaceId, userId: selected.id, serialNumber: serial })
@@ -89,46 +94,63 @@ export function OneKeysTab({ inventory, initialScope, request, reload }: Props) 
     if (busy || !signal || device.status !== "active" || device.userId !== owner.id || device.workspaceId !== owner.defaultWorkspaceId) return;
     setBusy(true);
     try {
-      if (!await confirmAction({ title: "挂失这把 ONE Key？", message: ownerLabel(owner), details: [`序列号：${device.serialNumber}`, "挂失后这把 Key 将无法登录，其他设备不受影响。"], confirmLabel: "确认挂失", danger: true }, signal)) return;
-      await request(`/api/admin/one-keys/${encodeURIComponent(device.id)}/revoke`, { method: "POST" });
-      setNotice(`${device.serialNumber} 已挂失`);
-      await reload().catch(() => setNotice("已挂失，列表刷新失败，请刷新页面。"));
-    } catch (error) { setNotice(error instanceof Error ? error.message : "挂失失败"); }
+      if (!await confirmAction({
+        title: "挂失这把 ONE Key？", message: `设备编号 ${device.serialNumber}`,
+        details: [
+          adminOwnerLabel(owner),
+          `绑定于 ${new Date(device.createdAt).toLocaleDateString("zh-CN")} · ${device.lastUsedAt ? "最近使用 " + new Date(device.lastUsedAt).toLocaleString("zh-CN") : "尚未使用"}`,
+          "请核对 ONE 号和设备编号。挂失后仅这把 Key 无法登录，其他 Key 仍可使用。"
+        ], confirmLabel: "确认挂失", danger: true
+      }, signal)) return;
+      setRevokeNotice(`正在挂失 ${device.serialNumber}…`);
+      const result = await request<{ device: Pick<AdminKey, "id" | "status"> }>(`/api/admin/one-keys/${encodeURIComponent(device.id)}/revoke`, { method: "POST" });
+      if (result?.device?.id !== device.id || result.device.status !== "revoked") {
+        setRevokeNotice(`暂未确认 ${device.serialNumber} 的挂失结果，请刷新后核对设备状态。`);
+        return;
+      }
+      setRevokeNotice(`${device.serialNumber} 已挂失`);
+      await reload().catch(() => setRevokeNotice(`${device.serialNumber} 已挂失，列表刷新失败，请刷新页面。`));
+    } catch (error) { setRevokeNotice(`${error instanceof Error ? error.message : "暂未确认挂失结果"}。请刷新后核对 ${device.serialNumber} 的状态。`); }
     finally { setBusy(false); }
   }
 
   return <div className="admin-grid one-key-admin">
     <form className="admin-form" onSubmit={provision}>
       <h3><Usb size={17} />初始化 ONE Key</h3>
-      <div>绑定用户<SearchPicker label="绑定用户" value={scope} onChange={value => selectOwner(value)}
+      <div>绑定用户<SearchPicker label="绑定用户" value={selected ? scope : ""} onChange={value => selectOwner(value)}
         options={Array.from(inventory.owners, ([value, user]) => ({
-          value, label: user.username, hint: [user.profile?.displayName, formatOneNumber(user.oneNumber), !user.enabled && "停用"].filter(Boolean).join(" · "),
+          value, label: user.profile?.displayName || user.username,
+          hint: [formatOneNumber(user.oneNumber), user.profile?.displayName && `登录名 ${user.username}`, !user.enabled && "停用"].filter(Boolean).join(" · "),
           matches: query => matchesAccount(user, query)
         }))} />
       </div>
-      {selected && <p className="hint">{ownerLabel(selected)}{!selected.enabled && " · 已停用，无法绑定新设备"}</p>}
-      <label>设备序列号<input maxLength={80} placeholder="输入未使用过的序列号" disabled={busy || !selected?.enabled} value={serialNumber} onChange={event => setSerialNumber(event.target.value)} /></label>
+      {selected && <p className="hint">{adminOwnerLabel(selected)}{!selected.enabled && " · 已停用，无法绑定新设备"}</p>}
+      <label>设备编号<input maxLength={80} placeholder="输入未使用过的设备编号" disabled={busy || !selected?.enabled} value={serialNumber} onChange={event => setSerialNumber(event.target.value)} /></label>
       <p className="hint">私钥只下载一次，服务端仅存公钥。普通 U 盘可复制，不等同于安全芯片。</p>
       <button className="primary" disabled={busy || !selected?.enabled || !serialNumber.trim()}>生成并下载凭证</button>
       {notice && <div role="status" className="notice">{notice}</div>}
     </form>
     <div className="table">
-      {scope && <div className="key-owner-filter"><strong>{selected ? ownerLabel(selected) : "账号或空间已变更，请重新选择"}</strong>
+      {revokeNotice && <div role="status" className="notice">{revokeNotice}</div>}
+      {scope && <div className="key-owner-filter"><strong>{owner ? adminOwnerLabel(owner) : "账号或空间已变更，请重新选择"}</strong>
+        {deviceId && owner && <button className="secondary" disabled={busy} onClick={() => selectOwner(scope)}>该账号全部 Key</button>}
         <button className="secondary" disabled={busy} onClick={() => selectOwner("")}>全部账号</button></div>}
       <div className="ops-list-toolbar">
-        <label>搜索账号或设备<input type="search" disabled={busy} value={search} placeholder="ONE 号、用户名或序列号" onChange={event => selectOwner("", event.target.value)} /></label>
+        <label>搜索账号或设备<input type="search" disabled={busy} value={search} placeholder="昵称、登录名、ONE 号或设备编号" onChange={event => selectOwner("", event.target.value)} /></label>
         <label>Key 状态<select value={status} disabled={busy} onChange={event => { setStatus(event.target.value); setPage(1); }}>
           <option value="active">正常使用</option><option value="revoked">已挂失 / 归档</option><option value="all">全部</option>
         </select></label>
         <span>{matching.length} 把</span>
       </div>
       {matching.slice((page - 1) * 20, page * 20).map(({ device, owner }) => <div className="table-row" key={device.id}>
-        <span><strong>{device.serialNumber}</strong><small>{owner ? ownerLabel(owner) : "账号与空间待核对"}</small></span>
-        <span>{device.status === "active" ? "正常" : "已挂失 / 归档"}<small>{device.lastUsedAt ? `最近使用 ${new Date(device.lastUsedAt).toLocaleString("zh-CN")}` : "尚未使用"}</small></span>
-        {owner && device.status === "active" && <button className="danger" disabled={busy} onClick={() => revoke(device, owner)}>挂失</button>}
+        <span><strong>{device.serialNumber}</strong><small>{owner ? adminOwnerLabel(owner) : "账号与空间待核对"}</small></span>
+        <span>{device.status === "active" ? "正常" : "已挂失 / 归档"}<small>绑定于 {new Date(device.createdAt).toLocaleDateString("zh-CN")}</small><small>{device.lastUsedAt ? `最近使用 ${new Date(device.lastUsedAt).toLocaleString("zh-CN")}` : "尚未使用"}</small></span>
+        {owner && device.status === "active" && <button className="danger" aria-label={`挂失 ${device.serialNumber}`} disabled={busy} onClick={() => revoke(device, owner)}>挂失</button>}
       </div>)}
       <Pagination page={page} size={20} total={matching.length} onChange={setPage} />
-      {!matching.length && <p className="hint">没有符合条件的 Key</p>}
+      {!matching.length && (matches.length
+        ? <p className="hint">有 {matches.length} 把 Key 被状态筛选隐藏。<button type="button" className="secondary" onClick={() => { setStatus("all"); setPage(1); }}>显示全部状态</button></p>
+        : <p className="hint">{deviceId ? "设备或归属已变更，请重新核对账号。" : "没有符合条件的 Key"}</p>)}
     </div>
   </div>;
 }

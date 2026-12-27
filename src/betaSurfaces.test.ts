@@ -45,6 +45,12 @@ test("welcome guide shows the actual single-picture price and gracefully hides i
 test("profile names render as plain text and feedback does not reveal a saved shared comment before expanding", () => {
   const name = renderToStaticMarkup(createElement(ProfileNameEditor, { profile: { ...profile, displayName: "<script>bad</script>" }, onSave: async () => undefined }));
   assert.ok(!name.includes("<script>"));
+  assert.match(name, /我的昵称/);
+  assert.match(name, /保存昵称/);
+  assert.match(name, /&lt;script&gt;bad&lt;\/script&gt;/);
+  assert.equal(name.match(/<input/g)?.length, 1);
+  assert.match(name, /autoComplete="nickname"/);
+  assert.match(name, /role="status"/);
   const feedback = renderToStaticMarkup(createElement(BetaFeedbackControls, { messageId: "m", feedback: { id: "f", messageId: "m", rating: "helped", sharedComment: true, comment: "a saved optional comment", updatedAt: "today" }, onSave: async () => { throw new Error("not clicked"); } }));
   assert.ok(feedback.includes("已反馈"));
   assert.ok(!feedback.includes("帮上忙了"));

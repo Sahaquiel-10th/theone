@@ -1,21 +1,35 @@
 import { modelDisplayName } from './modelDisplay.js';
 import { AdminModel, AuditLog, ModelConfig, ModelUsageRecord, PublicModel, PublicUser, User } from "./types.js";
 import { effectiveModel } from "./modelPricing.js";
-import {publicAccountProfile} from './betaProfile.js';
+import { normalizedDisplayName, publicAccountProfile } from "./betaProfile.js";
 import { isOneNumber } from "./oneNumbers.js";
 
-export function publicUser(user: User): PublicUser {
-  // Authenticated account and platform-admin projections only. New identity
-  // fields must not automatically become visible to the browser.
-  const { id, username, role, defaultWorkspaceId, enabled, createdAt, oneNumber, profile } = user;
+// Shared allowlist for account and platform-admin identity fields.
+function accountIdentity(user: User) {
+  const { id, username, role, defaultWorkspaceId, enabled, createdAt, oneNumber } = user;
   return {
     id, username, role, defaultWorkspaceId, enabled, createdAt,
     ...(isOneNumber(oneNumber) ? { oneNumber } : {}),
-    ...(profile ? { profile: publicAccountProfile(profile) } : {}),
-    ...(user.preferredModelId !== undefined ? { preferredModelId: user.preferredModelId } : {}),
     ...(user.registrationOrigin !== undefined ? { registrationOrigin: user.registrationOrigin } : {}),
     ...(user.analyticsExcluded !== undefined ? { analyticsExcluded: user.analyticsExcluded } : {})
   };
+}
+
+export function publicUser(user: User): PublicUser {
+  const profile = user.profile;
+  return {
+    ...accountIdentity(user),
+    ...(profile && profile.workspaceId === user.defaultWorkspaceId ? { profile: publicAccountProfile(profile) } : {}),
+    ...(user.preferredModelId !== undefined ? { preferredModelId: user.preferredModelId } : {})
+  };
+}
+
+/** User management and Key support only need a scoped nickname. Never
+ * serialize onboarding, personal preferences or a previous workspace's name. */
+export function adminAccount(user: User) {
+  const displayName = user.profile?.workspaceId === user.defaultWorkspaceId
+    ? normalizedDisplayName(user.profile?.displayName) : undefined;
+  return { ...accountIdentity(user), ...(displayName ? { profile: { displayName } } : {}) };
 }
 
 export function publicModel(model: ModelConfig): PublicModel {

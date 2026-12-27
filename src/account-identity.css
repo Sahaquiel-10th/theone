@@ -1,0 +1,33 @@
+.account-preferences .account-identity .one-profile-name { gap: 8px; }
+.account-preferences .account-identity .one-profile-name label {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--fluid-ink, var(--studio-ink, #30392c));
+}
+.account-preferences .account-identity .one-profile-name-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+}
+.account-preferences .account-identity .one-profile-name-row > button { width: auto; height: 100%; }
+.account-preferences .account-identity p { font-size: 12px; color: var(--fluid-muted, #616956); }
+.account-preferences .account-identity p[data-error=true] { color: var(--fluid-ink, #914734); font-weight: 600; }
+.account-preferences .account-identity .one-identity-strip {
+  padding-top: 14px;
+  border-top: 1px solid var(--fluid-line, var(--studio-line, #dfe3d6));
+}
+.account-preferences .account-identity .one-identity-strip > button { align-self: center; }
+.account-preferences > .admin-header bdi { overflow-wrap: anywhere; }
+.personal-key-list .personal-key-serial { margin-top: 8px; font-size: 13px; }
+.personal-key-list .personal-key-serial summary { width: fit-content; cursor: pointer; }
+.personal-key-list .personal-key-serial > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+}
+.personal-key-list .personal-key-serial strong { user-select: all; font-variant-numeric: tabular-nums; }
+.personal-key-list .personal-key-serial button { display: inline-flex; align-items: center; gap: 6px; }
+.personal-key-list .personal-key-serial button span { color: inherit; }

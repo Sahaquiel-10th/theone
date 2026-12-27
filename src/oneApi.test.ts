@@ -1,6 +1,6 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { api, apiForUser, ApiError, authenticatedBlob, announceSessionChange, expectUser, SESSION_EVENT, SESSION_STORAGE_KEY } from "./oneApi";
+import { api, apiForUser, ApiError, authenticatedBlob, announceSessionChange, expectUser, KEY_LOST_EVENT, SESSION_EVENT, SESSION_STORAGE_KEY } from "./oneApi";
 import {recoverCoordinatorSubmission} from './coordinatorSubmissionRecovery';
 
 function browserFor(t: TestContext, fetcher: typeof fetch) {
@@ -134,7 +134,8 @@ test("HTTP errors preserve explicit retry safety and request identifiers without
   assert.equal(errors[0].requestId, "req-key");
   assert.match(errors[0].message, /req-key/);
   assert.equal(errors[3].requestId, "req-body");
-  assert.equal(browser.events.length, 0);
+  // Only the explicit proof failure locks the workspace. It must not restart login.
+  assert.deepEqual(browser.events.map(event => event.type), [KEY_LOST_EVENT]);
 });
 
 test("non-JSON gateway timeout remains ambiguous rather than authorizing a new paid request", async t => {

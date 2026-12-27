@@ -6,6 +6,7 @@ import express from "express";
 import { WebSocket } from "ws";
 import { identityAccess } from "./enterprisePolicy.js";
 import { auth, requireOneKeySession, requireRole } from "./middleware.js";
+import { installKeyPresenceWatch } from "./keyPresenceWatch.js";
 import { OneKeyPresence } from "./oneKeyPresence.js";
 import { OneKeyService } from "./oneKeyService.js";
 import { signToken } from "./security.js";
@@ -36,6 +37,7 @@ async function fixture(t: TestContext) {
   const store = { read: async () => db, mutate: async <T>(fn: (state: Database) => T) => fn(db) };
   const keys = new OneKeyService(store), oneKeyPresence = new OneKeyPresence(store);
   const app = express(), session = auth(secret, { store, oneKeyPresence });
+  installKeyPresenceWatch(app, [session, requireOneKeySession], oneKeyPresence);
   app.get("/api/me", session, (req, res) => {
     const scope = { userId: req.user!.id, workspaceId: req.workspaceId! };
     const access = identityAccess(db, scope, req.oneKeyDeviceId);
@@ -86,7 +88,7 @@ async function fixture(t: TestContext) {
       headers: { cookie: "one_session=" + token, "x-workspace-id": "second" }
     });
   }
-  return { db, keys, owner, personal, legacy, connect, redeem, sessionFor };
+  return { db, keys, owner, personal, legacy, connect, redeem, sessionFor, oneKeyPresence, installationId };
 }
 
 test("a personal Key shares the admin's workspace but never the original Key's administrative authority", async t => {
@@ -141,4 +143,43 @@ test("promoting an account cannot upgrade a self-activated Key, even on a fresh 
     assert.equal((await session("/api/me/password")).status, 403);
   }
   assert.equal(db.users[0].role, "admin");
+});
+
+test("only an authenticated tab on the bound Key may watch, and unplug wakes idle tabs", {timeout: 8000}, async t => {
+  const {db, owner, personal, legacy, connect, sessionFor, oneKeyPresence, installationId} = await fixture(t);
+  const socket = await connect(personal);
+  const path = "/api/me/key-presence";
+  assert.equal(identityAccess(db, owner, personal.device.id).keySessionId, personal.device.id);
+  assert.equal(identityAccess(db, owner).keySessionId, undefined);
+  assert.equal(identityAccess(db, {...owner, workspaceId:"second"}, personal.device.id).keySessionId, undefined);
+  for (const overrides of [{workspaceId:"second"}, {sub:"other"}, {installationId:crypto.randomUUID()}, {deviceId:undefined}, {deviceId:legacy.device.id}]) {
+    assert.equal((await sessionFor(personal, overrides)(path)).status, 428);
+  }
+  // Synchronize on the live registration, not a timer or just a sent challenge.
+  const wait = oneKeyPresence.waitForDisconnect.bind(oneKeyPresence);
+  let notify!: () => void;
+  const listening = new Promise<void>(resolve => { notify = resolve; });
+  let count = 0;
+  oneKeyPresence.waitForDisconnect = (params, signal) => {
+    const pending = wait(params, signal);
+    if (++count === 2) notify();
+    return pending;
+  };
+  const exact = {...owner, deviceId:personal.device.id, installationId};
+  assert.equal(await wait({...exact, workspaceId:"second"}, new AbortController().signal), "disconnected");
+  const stop = new AbortController();
+  const abandoned = wait(exact, stop.signal);
+  stop.abort();
+  assert.equal(await abandoned,"disconnected");
+  const requests = [sessionFor(personal)(path),sessionFor(personal)(path)];
+  await listening;
+  socket.close();
+  for (const response of await Promise.all(requests)) {
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("cache-control")!, /no-store/);
+    assert.deepEqual(await response.json(), {state:"disconnected"});
+  }
+  assert.equal((await sessionFor(personal)(path)).status, 428);
+  await connect(personal);
+  assert.equal((await sessionFor(personal)()).status, 200);
 });

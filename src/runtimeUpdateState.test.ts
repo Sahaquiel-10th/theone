@@ -97,7 +97,8 @@ test('manual update checks expose feedback and identity without dispatching inst
   assert.match(check, /已检查/);
   assert.ok(check.includes('catch (checkError)'));
   assert.doesNotMatch(check, /method: "POST"/);
-  assert.match(source, /当前账号：{user.username}/);
+  assert.ok(source.includes('当前账号：<bdi>{accountName}</bdi>'));
+  assert.match(source, /当前账号：[^\n]*formatOneNumber\(user.oneNumber\)/);
   const css = fs.readFileSync(new URL('./one-beta.css', import.meta.url), 'utf8');
   const rule = css.match(/.one-runtime-update small {([^}]+)}/)![1];
   assert.match(rule, /white-space: normal/);

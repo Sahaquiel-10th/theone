@@ -80,6 +80,7 @@ type SocketState = {
   updateLoaded?: boolean;
   executorPreparationError?: string;
   removed?: boolean;
+  disconnectListeners?: Set<() => void>;
 };
 
 type DisconnectReason = 'proof_timeout' | 'heartbeat_timeout' | 'socket_close' | 'socket_error' | 'connection_replaced';
@@ -203,6 +204,30 @@ export class OneKeyPresence {
     const socket = this.sockets.get(deviceId);
     const state = socket ? this.states.get(socket) : undefined;
     return Boolean(validInstallationId(installationId) && socket && socket.readyState === WebSocket.OPEN && state?.authenticated && state.installationId === installationId);
+  }
+
+  // Long-poll the exact authenticated socket. A removed or superseded socket
+  // wakes every open tab, even when there has not been a business request.
+  waitForDisconnect(owner: UpdateOwner, signal: AbortSignal): Promise<"disconnected" | "renew"> {
+    const socket = this.sockets.get(owner.deviceId);
+    const state = socket && this.states.get(socket);
+    if (signal.aborted || !state || !this.isConnected(owner.deviceId, owner.installationId) ||
+        state.runtimeOwner?.userId !== owner.userId || state.runtimeOwner.workspaceId !== owner.workspaceId) {
+      return Promise.resolve("disconnected");
+    }
+    const listeners = state.disconnectListeners ??= new Set();
+    return new Promise(resolve => {
+      const finish = (result: "disconnected" | "renew") => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", close);
+        listeners.delete(close);
+        resolve(result);
+      };
+      const close = () => finish("disconnected");
+      const timer = setTimeout(() => finish("renew"), 20_000);
+      signal.addEventListener("abort", close, { once: true });
+      listeners.add(close);
+    });
   }
 
   /** Process-local identity for invalidating readiness metadata after socket replacement. */
@@ -991,6 +1016,7 @@ export class OneKeyPresence {
     clearTimeout(state.authTimeout);
     const current = this.sockets.get(state.deviceId) === socket;
     if (current) this.sockets.delete(state.deviceId);
+    for (const notify of state.disconnectListeners ?? []) notify();
     for (const [id, proof] of this.pending) if (proof.socket === socket) {
       clearTimeout(proof.timeout); this.pending.delete(id); proof.reject(new OneKeyPresenceError("ONE Key 连接已断开"));
     }

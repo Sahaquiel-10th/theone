@@ -5,6 +5,7 @@ import express, { type RequestHandler } from "express";
 import type { Store } from "./db.js";
 import type { Database, ModelConfig } from "./types.js";
 import { updateAccountProfile } from "./betaProfile.js";
+import { adminAccount, publicUser } from "./serializers.js";
 import { defaultTaskValues } from "./aiTaskConfig.js";
 import { installOnboardingProfileRoutes, type OnboardingProfileDependencies } from "./onboardingRoutes.js";
 import type { OnboardingImageInput } from "./onboardingHandbook.js";
@@ -132,6 +133,59 @@ test("HTTP profile uses middleware scope, ignores foreign body IDs, and returns 
   assert.deepEqual(body.handbookOffer, { available: true, pricePower: .012, firstGift:true });
   assert.doesNotMatch(JSON.stringify(body), /SECRET|PRIVATE|private-gateway|apiKey|systemPrompt/);
   assert.equal(f.stats().queued, 0);
+});
+
+test("renaming a numbered account updates its nickname only and keeps another owner and Key untouched", async t => {
+  const f = fixture(), http = await server(t, f);
+  const [mine, other] = f.db.users;
+  mine.oneNumber = "123456789";
+  mine.username = "ONE_123456789";
+  other.oneNumber = "987654321";
+  updateAccountProfile(f.db, { userId: other.id, workspaceId: other.defaultWorkspaceId }, { displayName: "小马" });
+  f.db.oneKeyDevices = f.db.users.map((u, i) => ({
+    id: "device-" + i, userId: u.id, workspaceId: u.defaultWorkspaceId, serialNumber: "ONE-USB-TEST-000" + i,
+    status: "active", publicKey: "test-only", createdAt: "today"
+  }));
+  f.ready();
+  updateAccountProfile(f.db, scope, { onboardingAction: "complete", appearance: { scene: "silver" } });
+  const before = structuredClone(f.db);
+  const change = await http.patch({
+    displayName: "   Rene\u0301 👩‍💻  ", userId: other.id, workspaceId: other.defaultWorkspaceId,
+    username: "forged", oneNumber: other.oneNumber, deviceId: "device-1", serialNumber: "forged", role: "admin"
+  });
+  assert.equal(change.status, 200);
+  assert.equal((await change.json()).profile.displayName, "René 👩‍💻");
+  assert.equal((await (await fetch(http.url)).json()).profile.displayName, "René 👩‍💻");
+  assert.equal(publicUser(mine).profile?.displayName, "René 👩‍💻");
+  assert.deepEqual(adminAccount(mine).profile, { displayName: "René 👩‍💻" });
+  assert.equal(adminAccount(mine).oneNumber, "123456789");
+  assert.equal(mine.username, "ONE_123456789");
+  assert.equal(mine.role, "user");
+  assert.deepEqual(mine.profile?.onboarding, before.users[0].profile?.onboarding);
+  assert.deepEqual(mine.profile?.appearance, before.users[0].profile?.appearance);
+  assert.deepEqual(other, before.users[1]);
+  assert.deepEqual(f.db.oneKeyDevices, before.oneKeyDevices);
+  assert.deepEqual(f.stats(), { queued: 0, resumed: 0, verified: 0 });
+  // Identical nicknames are valid, the support number remains unambiguous.
+  assert.equal((await http.patch({ displayName: "小马" })).status, 200);
+  assert.deepEqual(adminAccount(mine).profile, adminAccount(other).profile);
+  assert.notEqual(adminAccount(mine).oneNumber, adminAccount(other).oneNumber);
+});
+
+test("invalid, Key-less and cross-workspace edits cannot change a nickname or expose a stale profile", async t => {
+  const f = fixture(), http = await server(t, f);
+  const mine = f.db.users[0];
+  f.ready();
+  for (const displayName of ["\u200B\u200C\u200D", "\u2800", "a\u2028b", "\u061Cabc", "\uD800", "a\nb", "💡".repeat(41)]) {
+    assert.equal((await http.patch({ displayName })).status, 400);
+  }
+  assert.equal((await http.patch({ displayName: "无权限" }, { "x-fixture-deny": "yes" })).status, 428);
+  f.db.workspaceMembers[0].status = "disabled";
+  assert.equal((await http.patch({ displayName: "无权限" })).status, 403);
+  assert.equal(mine.profile?.displayName, "小马");
+  mine.profile!.workspaceId = "wb";
+  assert.equal(adminAccount(mine).profile, undefined);
+  assert.equal(publicUser(mine).profile, undefined);
 });
 
 test("HTTP appearance PATCH persists only the authenticated account choice and GET reads it back", async t => {

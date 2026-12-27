@@ -14,6 +14,7 @@ let expectedWorkspaceId = "";
 let identityRevision = 0;
 /** Local drafts use the same account-generation boundary as authenticated requests. */
 export function currentApiIdentity() { return { userId: expectedUserId, workspaceId: expectedWorkspaceId, revision: identityRevision }; }
+export const KEY_LOST_EVENT = "one-key-proof-lost";
 export const SESSION_EVENT = "one-session-changed";
 export const SESSION_STORAGE_KEY = "one-session-revision";
 export function expectUser(id: string, workspaceId = "") { expectedUserId = id; expectedWorkspaceId = workspaceId; identityRevision++; }
@@ -64,6 +65,10 @@ export async function api<T>(path: string, options: RequestInit = {}, ownerId?: 
     throw new ApiError("登录账号已切换，正在重新确认当前页面", undefined, 409, "SESSION_CHANGED");
   }
   if (!response.ok) {
+    if (identity && !identityFree && response.status === 428 && fields.code === "ONE_KEY_REQUIRED" &&
+        path !== "/api/me/key-presence" && typeof window !== "undefined") {
+      window.dispatchEvent(new Event(KEY_LOST_EVENT));
+    }
     const requestId = typeof fields.requestId==='string'?fields.requestId:response.headers.get("x-request-id") || undefined;
     const ownedAuth=reviewedAuthFailure(path,response.status,fields),failure=parseCoordinatorFailure(fields.failure)??ownedAuth;
     const message=ownedAuth?(fields.code==='ONE_KEY_UPGRADE_REQUIRED'?'请更新 ONE Key 启动器，再从 U 盘双击 ONE 登录。':coordinatorRecoveryCopy(ownedAuth))

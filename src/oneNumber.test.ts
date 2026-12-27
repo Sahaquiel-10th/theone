@@ -72,22 +72,29 @@ test("personal settings load only on demand and require confirmed personal Key a
   const html = render({ ...alice, access });
   assert.match(html, /ONE 123 456 789/);
   assert.match(html, /复制 ONE 号/);
+  assert.match(html, /我的 ONE 号 · 唯一且不变/);
   assert.match(html, /我的 ONE Key/);
   assert.doesNotMatch(html, /<dialog|正在查询/);
   assert.doesNotMatch(render(alice), /我的 ONE Key/);
   assert.doesNotMatch(render({ ...alice, access: { ...access, personalKeySession: false } }), /我的 ONE Key/);
   assert.equal(render({ ...alice, access: { ...access, kind: "company" } }), "");
   assert.equal(render({ ...alice, oneNumber: undefined, access }), "");
+  assert.equal(render({ ...alice, access: { ...access, workspaceId: "another" } }), "");
+  assert.doesNotMatch(render({ ...alice, access, enabled: false }), /我的 ONE Key/);
 });
 
-test("personal device list shows only serials, dates and status, including archived devices", () => {
+test("personal device list folds serials behind read-only disclosure, including archived devices", () => {
   const sample = { ...key, current: true, privateKeyRaw: "NEVER_RENDER", installationId: "NEVER_RENDER" };
   const html = renderToStaticMarkup(createElement(PersonalKeyList, { devices: [sample, { ...sample, id: "dev2", current: false, status: "revoked", serialNumber: "OLD" }] }));
   assert.match(html, /当前设备/);
   assert.match(html, /ONE-0001/);
   assert.match(html, /OLD/);
   assert.match(html, /已挂失/);
-  assert.doesNotMatch(html, /NEVER_RENDER|dev1|alice|<button/);
+  assert.doesNotMatch(html, /NEVER_RENDER|dev1|alice|<details[^>]* open/);
+  assert.equal((html.match(/<summary>查看设备编号<\/summary>/g) ?? []).length, 2);
+  assert.equal((html.match(/<button/g) ?? []).length, 2);
+  assert.equal((html.match(/aria-label="复制设备编号"/g) ?? []).length, 2);
+  assert.doesNotMatch(html.replace(/<details\b.*?<\/details>/g, ""), /ONE-0001|OLD|<button/);
 });
 
 test("WeChat linking accepts the original admin or user Key only in the owner's personal workspace", () => {

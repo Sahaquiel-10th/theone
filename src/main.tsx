@@ -31,6 +31,7 @@ import {ProductMetricsPanel} from './ProductMetricsPanel';
 import {useOneGreeting} from './OnePersonality';
 import {ResponseProgress} from './ResponseProgress';
 import {LocalTaskEmptyState} from './LocalTaskEmptyState';
+import {KeyScreen} from './KeyScreen';
 import {WorkspaceStartup} from './WorkspaceStartup';
 import {WakeEntry,prepareWake} from './WakeEntry';
 import {interruptWake,launcherEntry} from './wakeEntryState';
@@ -217,7 +218,7 @@ import './account-keys.css';
 import './salesDesk.css';
 import { AccountKeys } from "./AccountKeys";
 import { OneKeysTab } from "./AdminKeys";
-import { accountScope, formatOneNumber, keyInventory, matchesAccount, type AdminKey } from "./oneNumber";
+import { accountScope, formatOneNumber, keyInventory, type AdminKey } from "./oneNumber";
 import { Pagination, SearchPicker, SettingsDialog } from "./SettingsControls";
 import { BetaUserInsights } from "./BetaUserInsights";
 import { mergeTaskSnapshots, recoverTaskDraft } from "./oneStudioState";
@@ -692,6 +693,12 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
   const localDeviceDescription=localReadinessStatus(localDevice.value,localDevice.status==='idle'||localDevice.status==='checking',localDevice.error).description;
   const preview = coordinator.enabled ? coordinator : demo;
   const [profile, setProfile] = useState<AccountProfile>(user.profile || { workspaceId: user.defaultWorkspaceId, displayName: "", onboarding: { knowledgeChoice: "pending" }, updatedAt: user.createdAt });
+  const accountName = accountDisplayName(user, profile);
+  function openProfile() { setAccountSection("profile"); openSurface("account"); }
+  function applyProfile(next: AccountProfile) {
+    // A slow initial profile read must not put the old name back after a save.
+    setProfile(current => current.workspaceId === next.workspaceId && current.updatedAt > next.updatedAt ? current : next);
+  }
   const [curiousEntered,setCuriousEntered]=useState(false),[curiousActive,setCuriousActive]=useState(false);
   const [curiousChecked,setCuriousChecked]=useState(false);
   const [curiousSeed,setCuriousSeed]=useState<{key:number;view:CuriousOnboardingView}>();
@@ -704,7 +711,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
   useEffect(()=>{try{setDismissedDelivery(localStorage.getItem(deliverySeenKey)||'');}catch{setDismissedDelivery('');}},[deliverySeenKey]);
   function dismissWelcome(){if(!delivery)return;setDismissedDelivery(delivery.operationId);try{localStorage.setItem(deliverySeenKey,delivery.operationId);}catch{/* Optional local reminder preference only. */}}
   type WelcomeResponse={profile:AccountProfile;handbookOffer?:OnboardingHandbookOffer;welcomeContext?:WelcomeContext;welcomeDelivery?:Delivery;handbookNotice?:string};
-  function acceptWelcome(result:WelcomeResponse){setProfile(result.profile);setHandbookOffer(result.handbookOffer);setWelcomeContext(result.welcomeContext);setDelivery(result.welcomeDelivery);}
+  function acceptWelcome(result:WelcomeResponse){applyProfile(result.profile);setHandbookOffer(result.handbookOffer);setWelcomeContext(result.welcomeContext);setDelivery(result.welcomeDelivery);}
   async function checkWelcome(){setDeliveryBusy(true);setDeliveryError('');try{acceptWelcome(await api<WelcomeResponse>('/api/me/profile'));}catch{setDeliveryError('状态还没连上，设置和已有任务都保留着。');}finally{setDeliveryBusy(false);}}
   async function retryWelcome(){if(!delivery?.canRetry||deliveryBusy)return;setDeliveryBusy(true);setDeliveryError('');try{acceptWelcome(await api<WelcomeResponse>('/api/me/profile/onboarding',{method:'POST',body:JSON.stringify({action:'retry_delivery',operationId:delivery.operationId})}));void coordinator.refresh();}catch(e){setDeliveryError(e instanceof Error?e.message:'这次没安排好，先检查状态。');}finally{setDeliveryBusy(false);}}
   useEffect(()=>{
@@ -727,7 +734,10 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
   const legacyFeaturePreparing=useRef(false);
   async function saveProfile(patch: ProfilePatch) {
     const result = await api<{ profile: AccountProfile; handbookOffer?:OnboardingHandbookOffer; handbookNotice?:string }>("/api/me/profile", { method: "PATCH", body: JSON.stringify(patch) });
-    setProfile(result.profile);setHandbookOffer(result.handbookOffer);setHandbookNotice(result.handbookNotice||'');
+    if (typeof patch.displayName === "string" && result.profile?.displayName !== patch.displayName.normalize("NFC").trim()) {
+      throw new Error("还没确认新昵称，请重新保存。");
+    }
+    applyProfile(result.profile);setHandbookOffer(result.handbookOffer);setHandbookNotice(result.handbookNotice||'');
     if(patch.onboardingAction==='complete'&&result.profile.onboarding.handbook?.taskId)void coordinator.refresh();
     return result.profile;
   }
@@ -2957,7 +2967,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
       {pending?<button type="button" disabled={runtimeChecking} onClick={()=>void refreshRuntimeUpdate(true)}>{runtimeChecking?'查询中…':'重新检测连接'}</button>
         :<button type="button" disabled={runtimeUpdating||runtimeChecking} onClick={()=>void installRuntimeUpdate()}>{runtimeUpdating?'请稍候':runtimeUpdateFailed||runtimeInstallError?'重试':'更新'}</button>}
       {pending?<details className="one-runtime-update-detail"><summary>连接详情</summary>
-        <div className="one-runtime-update-detail-body"><span>当前账号：{user.username} · 最近连接 {current?.version||'未知'} · 目标 {progress?.version||latestVersion||'未知'}</span></div>
+        <div className="one-runtime-update-detail-body"><span>当前账号：<bdi>{accountName}</bdi>{user.oneNumber && <span> · {formatOneNumber(user.oneNumber)}</span>} · 最近连接 {current?.version||'未知'} · 目标 {progress?.version||latestVersion||'未知'}</span></div>
       </details>:null}
     </section>;
   }
@@ -3221,8 +3231,8 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
           <button className={`one-chrome-button icon-only ${historyOpen ? "active" : ""}`} type="button" title="历史对话" onClick={() => setHistoryOpen((open) => !open)}>
             <Archive size={16} />
           </button>
-          <button className="one-user-button" type="button" title="账号" onClick={() => openSurface("account")}>
-            {(profile.displayName || user.username).slice(0, 1).toUpperCase()}
+          <button className="one-user-button" type="button" title="个人账号" onClick={openProfile}>
+            {Array.from(accountName)[0]?.toUpperCase()}
           </button>
         </div>
       </header>
@@ -3265,14 +3275,14 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
           <button type="button" title="设置" aria-label="设置" onClick={()=>openSurface('account')}><Settings size={18}/><span>设置</span></button>
           {user.role==='admin'?<button type="button" title="管理" aria-label="管理" onClick={()=>openSurface('admin')}><ShieldCheck size={18}/><span>管理</span></button>:null}
           {user.access?.role==='company_admin'?<button type="button" title="公司管理" aria-label="公司管理" onClick={()=>openSurface('company')}><Users size={18}/><span>公司管理</span></button>:null}
-          <button type="button" title="个人账号" aria-label="个人账号" onClick={()=>openSurface('account')}><UserRound size={18}/><span>{profile.displayName||user.username}</span></button>
+          <button type="button" title="个人账号" aria-label="个人账号" onClick={openProfile}><UserRound size={18}/><span dir="auto">{accountName}</span></button>
 </>:<ActionMenu label="更多导航">
           {projects.enabled&&<button type="button" onClick={()=>openSurface('things')}><Folder/><span>任务与成果</span></button>}
           <button type="button" title={waitingCount?`任务记录 · ${waitingCount} 件待处理`:"任务记录"} aria-label="任务记录" onClick={openHistory}><Archive size={18}/><span>任务记录</span>{waitingCount?<i className="fluid-task-dot" aria-hidden="true"/>:null}</button>
           <button type="button" title="设置" aria-label="设置" onClick={()=>openSurface('account')}><Settings size={18}/><span>设置</span></button>
           {user.role==='admin'?<button type="button" title="管理" aria-label="管理" onClick={()=>openSurface('admin')}><ShieldCheck size={18}/><span>管理</span></button>:null}
           {user.access?.role==='company_admin'?<button type="button" title="公司管理" aria-label="公司管理" onClick={()=>openSurface('company')}><Users size={18}/><span>公司管理</span></button>:null}
-          <button type="button" title="个人账号" aria-label="个人账号" onClick={()=>openSurface('account')}><UserRound size={18}/><span>{profile.displayName||user.username}</span></button>
+          <button type="button" title="个人账号" aria-label="个人账号" onClick={openProfile}><UserRound size={18}/><span dir="auto">{accountName}</span></button>
 </ActionMenu>}</div>
       </aside>:null}
       <div className={`studio-layout one-background-workspace ${fluidEnabled?'fluid-canvas':''}`} ref={fluidCanvasRef} style={fluidEnabled?fluidStyle:undefined}>
@@ -3836,6 +3846,11 @@ function AgentEditorPage({ agent, agents, models, onCancel, onSaved }: {
   </section>;
 }
 
+function accountDisplayName(user: User, profile: AccountProfile) {
+  // Preserve a human-readable legacy login, but never present a generated ID as a nickname.
+  return profile.displayName || (/^(?:one_[a-f0-9]{14}|[0-9]+)$/i.test(user.username) ? "个人账号" : user.username);
+}
+
 function AccountPage({ user, onLogout, profile, onSaveProfile, onOpenGuide, introductionActive, modelPreference, onOpenSidebar, section, setSection, knowledge }: { user: User; onLogout: () => Promise<void>; profile: AccountProfile; onSaveProfile: (patch: ProfilePatch) => Promise<unknown>; onOpenGuide:(mode?:CuriousLaunchMode)=>Promise<unknown>; introductionActive:boolean; modelPreference: React.ReactNode; onOpenSidebar: () => void; section: string; setSection: (section: string) => void; knowledge: React.ReactNode }) {
   const api = useContext(PrivateApiContext);
   const [currentPassword, setCurrentPassword] = useState("");
@@ -3876,23 +3891,25 @@ function AccountPage({ user, onLogout, profile, onSaveProfile, onOpenGuide, intr
         <button className="mobile-menu" title="打开导航" onClick={onOpenSidebar}><Menu size={20} /></button>
         <div>
           <h2>设置</h2>
-          <p>{profile.displayName || user.username} · {user.role === "admin" ? "管理员" : "ONE 用户"}</p>
+          <p><bdi>{accountDisplayName(user, profile)}</bdi> · {user.role === "admin" ? "管理员" : "ONE 用户"}</p>
         </div>
       </header>
       <AccountPreferencesLayout section={section} onChange={setSection}>
         {introductionActive&&section!=='profile'?<div className="curious-settings-return"><span>设置好资料后，可以回到刚才的聊天。</span><button type="button" onClick={()=>void onOpenGuide('continue').catch(e=>setNotice(e.message))}>返回这段聊天 <ArrowUpRight size={15}/></button></div>:null}
         {section === "device" ? <LocalDeviceSettings key={user.id} api={api}/> : section === "knowledge" ? <>{knowledge}<FeatureBudgetSettings key={user.id} api={api}/></> : section === "power" ? user.access?.kind === "company" ? <div className="settings-empty"><p>费用由公司按协议对公打款承担，无需个人充值。</p><p>公司可用电力：{((billing?.availableMicros??0)/1e6).toFixed(3)}；个人额度由公司管理员配置。</p></div> : billing ? <PaymentPanel userId={user.id} api={api} rate={billing.rechargeCnyPerPower} balance={billing.balanceMicros} reserved={billing.reservedMicros} onPaid={loadBilling} /> : <p className="settings-empty">正在加载会员与额度…</p> : <>
         <div className="account-profile-grid">
-        <AccountKeys user={user} request={api} />
+        <section className="account-panel account-span-full account-identity" aria-label="个人资料">
+          <ProfileNameEditor key={accountScope(user, profile.workspaceId)} profile={profile} onSave={onSaveProfile} />
+          <AccountKeys user={user} request={api} />
+        </section>
         {modelPreference}
         <section className="account-panel account-span-full story-settings-entry"><OnboardingEntry profile={profile} request={api} onOpen={onOpenGuide}/></section>
         <AppearanceSettings profile={profile} onSave={onSaveProfile}/>
         <section className="account-panel account-span-full"><CompanionSettings profile={profile} onSave={onSaveProfile}/></section>
-        <section className="account-panel"><h3>个人资料</h3><ProfileNameEditor profile={profile} onSave={onSaveProfile} /></section>
         <ContextSettings key={'context-'+user.id} api={api}/>
         <AttentionSettings key={'attention-'+user.id} api={api} onOpenKnowledge={()=>setSection('knowledge')}/>
         <SavedWelcomeGuides api={api}/>
-        <section className="account-panel account-span-full settings-security-entry"><div><div className="account-panel-title"><LockKeyhole size={18} /><h3>账号</h3></div><p className="settings-muted">{user.username}</p></div><div className="settings-tabs">{user.role==='admin'?<button type="button" onClick={()=>{setNotice('');setPasswordOpen(true);}}>修改密码</button>:null}<LogoutAction onLogout={()=>{setNotice('');return onLogout();}}/></div></section>
+        <section className="account-panel account-span-full settings-security-entry"><div><div className="account-panel-title"><LockKeyhole size={18} /><h3>账号</h3></div>{user.role==="admin" && <p className="settings-muted">登录名 · {user.username}</p>}</div><div className="settings-tabs">{user.role==='admin'?<button type="button" onClick={()=>{setNotice('');setPasswordOpen(true);}}>修改密码</button>:null}<LogoutAction onLogout={()=>{setNotice('');return onLogout();}}/></div></section>
         </div>
         {passwordOpen?<SettingsDialog title="修改密码" onClose={()=>{setPasswordOpen(false);setCurrentPassword('');setNewPassword('');setConfirmPassword('');}}><form className="settings-password-form" onSubmit={changePassword}>
           <label>当前密码<input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></label>
@@ -3915,7 +3932,7 @@ function AdminPanel({ actorId, refreshModels, onOpenSidebar }: { actorId: string
   const [users, setUsers] = useState<User[]>([]);
   const [models, setModels] = useState<Model[]>([]);
   const [devices, setDevices] = useState<AdminKey[]>([]);
-  const [keyScope, setKeyScope] = useState("");
+  const [keyTarget, setKeyTarget] = useState<{ scope: string; deviceId?: string }>({ scope: "" });
   const inventory = useMemo(() => keyInventory(users, devices), [users, devices]);
   const [contextTraces, setContextTraces] = useState<ContextTraceSummary[]>([]);
   const [operations, setOperations] = useState<{ health?: OperationsHealth; pendingOrders: RechargeOrder[]; usage: UsageRecord[]; userUsage: UserUsageSummary[]; ledger: PowerLedgerEntry[]; logs: AuditItem[]; settings: { rechargeCnyPerPower: number }; summary: { reviewCalls?: number; unknownCostCalls?: number; users: number; balanceMicros: number; chargedMicros: number; costMicros: number } } | null>(null);
@@ -3953,7 +3970,7 @@ function AdminPanel({ actorId, refreshModels, onOpenSidebar }: { actorId: string
             <button className={tab==='overview'?'active':''} aria-pressed={tab==='overview'} onClick={()=>setTab('overview')}><ShieldCheck size={16}/>总览</button>
             <button className={tab==='users'?'active':''} aria-pressed={tab==='users'} onClick={()=>setTab('users')}><Users size={16}/>账号</button>
             <button className={tab==='companies'?'active':''} aria-pressed={tab==='companies'} onClick={()=>setTab('companies')}><Users size={16}/>企业</button>
-            <button className={tab==='keys'?'active':''} aria-pressed={tab==='keys'} onClick={()=>{setKeyScope('');setTab('keys')}}><Usb size={16}/>ONE Key</button>
+            <button className={tab==='keys'?'active':''} aria-pressed={tab==='keys'} onClick={()=>{setKeyTarget({ scope: "" });setTab('keys')}}><Usb size={16}/>ONE Key</button>
           </div></div>
           <div className="admin-navigation-group"><span>模型与功能</span><div>
             <button className={tab==='models'?'active':''} aria-pressed={tab==='models'} onClick={()=>setTab('models')}><Bot size={16}/>模型</button>
@@ -3973,8 +3990,8 @@ function AdminPanel({ actorId, refreshModels, onOpenSidebar }: { actorId: string
           {tab === "overview" ? <><ProductMetricsPanel api={api} accounts={users}/><details className="quiet-details"><summary>系统与账务状态</summary><AdminOverview operations={operations}/></details></> : null}
           {tab === "sales" ? <SalesDesk api={api}/> : null}
           {tab === "companies" ? <CompanyPanel api={api} platform/> : null}
-          {tab === "users" ? <UsersTab users={users} reload={load} counts={inventory.counts} onKeys={scope => { setKeyScope(scope); setTab("keys"); }} /> : null}
-          {tab === "keys" ? <OneKeysTab key={keyScope} initialScope={keyScope} inventory={inventory} request={api} reload={load} /> : null}
+          {tab === "users" ? <UsersTab users={users} reload={load} inventory={inventory} onKeys={(scope, deviceId) => { setKeyTarget({ scope, deviceId }); setTab("keys"); }} /> : null}
+          {tab === "keys" ? <OneKeysTab key={keyTarget.scope} initialScope={keyTarget.scope} initialDeviceId={keyTarget.deviceId} inventory={inventory} request={api} reload={load} /> : null}
           {tab === "models" ? <ModelsTab models={models} reload={async () => { await load(); await refreshModels(); }} /> : null}
           {tab === "ai-tasks" ? <UnifiedCapabilityPanel api={api} models={models} /> : null}
           {tab === "official-features" ? <OfficialFeaturePanel api={api} /> : null}
@@ -4216,7 +4233,7 @@ function AdminContexts({ traces }: { traces: ContextTraceSummary[] }) {
 }
 function AdminLogs({ logs }: { logs: AuditItem[] }) { return <div className="ops-table"><div className="ops-table-head"><span>操作人</span><span>事件</span><span>对象</span><span>时间 / 请求</span></div>{logs.map((item) => <div className="ops-table-row" key={item.id}><span>{item.actorName}</span><span>{item.action}</span><span>{item.targetType}</span><span>{dateTime(item.createdAt)}<small>{item.requestId || "-"}</small></span></div>)}</div>; }
 
-function UsersTab({ users, reload, counts, onKeys }: { users: User[]; reload: () => Promise<void>; counts: Map<string, number>; onKeys: (scope: string) => void }) {
+function UsersTab({ users, reload, inventory, onKeys }: { users: User[]; reload: () => Promise<void>; inventory: ReturnType<typeof keyInventory>; onKeys: (scope: string, deviceId?: string) => void }) {
   const api = useContext(PrivateApiContext);
   const [username, setUsername] = useState("");
   const [editing, setEditing] = useState<Record<string, { username: string; enabled: boolean }>>({});
@@ -4225,7 +4242,10 @@ function UsersTab({ users, reload, counts, onKeys }: { users: User[]; reload: ()
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const pageSize = 10;
-  const filteredUsers = users.filter(user => matchesAccount(user, search));
+  const lookup = inventory.search(search);
+  const filteredUsers = users.filter(lookup.matchesUser);
+  const [saving, setSaving] = useState("");
+  const [editNotice, setEditNotice] = useState<{ error?: boolean; text: string }>();
 
   async function createUser(event: FormEvent) {
     event.preventDefault();
@@ -4250,16 +4270,20 @@ function UsersTab({ users, reload, counts, onKeys }: { users: User[]; reload: ()
 
   async function saveUser(user: User) {
     const draft = editing[user.id];
-    if (!draft) return;
-    await api(`/api/admin/users/${user.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({
-        username: draft.username,
-        enabled: draft.enabled
-      })
-    });
-    setEditing(({ [user.id]: _removed, ...rest }) => rest);
-    await reload();
+    if (saving || !draft?.username.trim()) return;
+    setSaving(user.id);
+    setEditNotice(undefined);
+    try {
+      await api(`/api/admin/users/${user.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ username: draft.username.trim(), enabled: draft.enabled })
+      });
+      setEditing(({ [user.id]: _removed, ...rest }) => rest);
+      setEditNotice({ text: `${formatOneNumber(user.oneNumber) || draft.username.trim()} 的账号设置已保存。` });
+      await reload().catch(() => setEditNotice({ error: true, text: "已保存，列表刷新失败，请刷新页面。" }));
+    } catch (err) {
+      setEditNotice({ error: true, text: err instanceof Error ? err.message : "未能保存，请稍后重试。" });
+    } finally { setSaving(""); }
   }
 
   return (
@@ -4267,8 +4291,8 @@ function UsersTab({ users, reload, counts, onKeys }: { users: User[]; reload: ()
       <div className="admin-form-stack">
         <form className="admin-form" onSubmit={createUser}>
           <h3><UserPlus size={17} />开通账号</h3>
-          <input placeholder="用户名" value={username} onChange={(event) => setUsername(event.target.value)} />
-          <p className="hint">普通用户仅凭已绑定的 ONE Key 登录。</p>
+          <input aria-label="登录名" placeholder="登录名" value={username} onChange={(event) => setUsername(event.target.value)} />
+          <p className="hint">普通用户凭已绑定的 ONE Key 登录。昵称由用户自己修改，ONE 号永久不变。</p>
           {createNotice ? <div className={createNotice === "账号已开通" ? "notice import-notice" : "error import-notice"}>{createNotice}</div> : null}
           <button className="primary" type="submit" disabled={!username.trim() || creating}>
             <Plus size={16} />{creating ? "正在创建" : "创建"}
@@ -4276,20 +4300,27 @@ function UsersTab({ users, reload, counts, onKeys }: { users: User[]; reload: ()
         </form>
       </div>
       <div className="table one-user-admin">
-        <div className="ops-list-toolbar"><label>搜索账号<input type="search" placeholder="ONE 号、用户名或称呼" value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} /></label><span>{filteredUsers.length} 个账号</span></div>
+        <div className="ops-list-toolbar"><label>搜索账号<input type="search" placeholder="昵称、登录名、ONE 号或设备编号" value={search} onChange={event => { setSearch(event.target.value); setPage(1); setEditNotice(undefined); }} /></label><span>{filteredUsers.length} 个账号</span></div>
+        {editNotice && <div role={editNotice.error ? "alert" : "status"} className={editNotice.error ? "error" : "notice"}>{editNotice.text}</div>}
         {filteredUsers.slice((page - 1) * pageSize, page * pageSize).map((user) => (
           <div className="table-row editable-row" key={user.id}>
             {editing[user.id] ? (
               <>
-                <label className="field-label">用户名<input value={editing[user.id].username} onChange={(event) => setEditing({ ...editing, [user.id]: { ...editing[user.id], username: event.target.value } })} /></label>
-                <label className="inline-check"><input type="checkbox" checked={editing[user.id].enabled} onChange={(event) => setEditing({ ...editing, [user.id]: { ...editing[user.id], enabled: event.target.checked } })} />启用</label>
-                <button className="secondary" onClick={() => saveUser(user)}><Save size={15} />保存</button>
+                <label className="field-label">登录名<input disabled={saving === user.id} value={editing[user.id].username} onChange={(event) => setEditing({ ...editing, [user.id]: { ...editing[user.id], username: event.target.value } })} /><small>{formatOneNumber(user.oneNumber)} · 修改登录名不影响昵称</small></label>
+                <label className="inline-check"><input type="checkbox" disabled={saving === user.id} checked={editing[user.id].enabled} onChange={(event) => setEditing({ ...editing, [user.id]: { ...editing[user.id], enabled: event.target.checked } })} />启用</label>
+                <button className="secondary" disabled={Boolean(saving) || !editing[user.id].username.trim()} onClick={() => saveUser(user)}><Save size={15} />{saving === user.id ? "保存中…" : "保存"}</button>
+                <button className="secondary" disabled={saving === user.id} onClick={() => { setEditing(({ [user.id]: _removed, ...rest }) => rest); setEditNotice(undefined); }}>取消</button>
               </>
             ) : (
               <>
-                <span>{user.username}<small>{formatOneNumber(user.oneNumber)}</small></span>
+                <span>
+                  <strong><bdi>{user.profile?.displayName || user.username}</bdi></strong>
+                  <small>{formatOneNumber(user.oneNumber)}</small>
+                  {user.profile?.displayName && <small>登录名 <bdi>{user.username}</bdi></small>}
+                  {lookup.exact && <small>设备编号 {lookup.exact.device.serialNumber}</small>}
+                </span>
                 <span>{user.role === "admin" ? "管理员" : "普通用户"} · {user.enabled ? "启用" : "停用"}</span>
-                <button className="secondary" onClick={() => onKeys(accountScope(user))}>ONE Key · {counts.get(accountScope(user)) ?? 0}</button>
+                <button className="secondary" onClick={() => onKeys(accountScope(user), lookup.exact?.device.id)}>{lookup.exact ? "查看这把 Key" : `ONE Key · ${inventory.counts.get(accountScope(user)) ?? 0}`}</button>
                 <button className="secondary" onClick={() => setEditing({ ...editing, [user.id]: { username: user.username, enabled: user.enabled } })}><Edit3 size={15} />编辑</button>
                 <button className="secondary" onClick={() => toggle(user)}>{user.enabled ? "停用" : "启用"}</button>
               </>
@@ -4588,6 +4619,7 @@ function App() {
         if(!preserveEntry.current||exchanging.current)void boot(true);
         return;
       }
+      if (currentUser.current.access?.keySessionId) return; // KeyScreen handles resume under the shield
       const generation=bootGeneration.current;
       void checkLogin().then(result => {
         if (generation===bootGeneration.current&&!sameWorkspaceSession(currentUser.current,result.user,result.access)) void boot();
@@ -4613,7 +4645,9 @@ function App() {
     ? <Login onDone={next => { bootGeneration.current++;expectUser(next.id,next.defaultWorkspaceId);setUser(next);setRecoveryLogin(false);setUpdateRecovery('');setLoginState('start');announceSessionChange(); }} onBack={()=>setRecoveryLogin(false)}/>
     : <KeyLogin state={loginState} update={updateRecovery} onCheck={()=>void boot()} onAdmin={()=>setRecoveryLogin(true)}/>;
   return (
-    <PrivateApiContext.Provider value={privateApi}><ChatApp handoff={handoff} waking={keyLaunch} finishWake={finishWake}
+    <PrivateApiContext.Provider value={privateApi}>
+    {user.access?.keySessionId && <KeyScreen key={user.access.keySessionId} owner={user} request={privateApi} handoff={handoff}/>}
+    <ChatApp handoff={handoff} waking={keyLaunch} finishWake={finishWake}
       key={`${user.id}:${user.access?.workspaceId??user.defaultWorkspaceId}:${user.access?.role??user.role}`}
       user={user}
       onLogout={async() => {

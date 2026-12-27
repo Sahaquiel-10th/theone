@@ -36,7 +36,26 @@ export function keyInventory(users: OneAccount[], devices: AdminKey[]) {
     if (owner) counts.set(scope, (counts.get(scope) ?? 0) + 1);
     return { device, owner, scope };
   });
-  return { owners, counts, rows };
+  function search(query: string) {
+    const term = query.normalize("NFKC").trim().toLowerCase();
+    // A full ONE number takes priority over a numeric legacy serial. For an
+    // exact device lookup a nickname must never pull in someone else's Key.
+    const exact = term && !/^(?:one)?\d{9}$/.test(term.replace(/\s/g, ""))
+      ? rows.find(({ device }) => device.serialNumber.normalize("NFKC").trim().toLowerCase() === term)
+      : undefined;
+    const matchesKey = (row: typeof rows[number]) => exact ? row === exact :
+      matchesAccount(row.owner, term, row.device.serialNumber);
+    const matchedScopes = new Set(rows.filter(matchesKey).filter(row => row.owner).map(row => row.scope));
+    const matchesUser = (user: OneAccount) => matchedScopes.has(accountScope(user)) ||
+      (!exact && matchesAccount(user, term));
+    return { exact, matchesKey, matchesUser };
+  }
+  return { owners, counts, rows, search };
+}
+
+export function adminOwnerLabel(user: OneAccount) {
+  const nickname = user.profile?.displayName?.trim();
+  return [nickname && `昵称 ${nickname}`, `登录名 ${user.username}`, formatOneNumber(user.oneNumber)].filter(Boolean).join(" · ");
 }
 
 export function matchesIssuedKey(user: OneAccount, serial: string, device: Omit<AdminKey, "username">, credentialId: string) {

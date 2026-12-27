@@ -13,14 +13,13 @@ type PersonalKey = KeySummary & { current: boolean; accessScope?: "personal" };
 
 export function AccountKeys({ user, request }: { user: Account; request: typeof api }) {
   const number = formatOneNumber(user.oneNumber);
-  if (!number || (user.access && user.access.kind !== "personal")) return null;
+  if (!number || (user.access && (user.access.kind !== "personal" || user.access.workspaceId !== user.defaultWorkspaceId))) return null;
   const workspaceId = user.access?.workspaceId ?? user.defaultWorkspaceId;
-  const canViewKeys = Boolean(user.id && workspaceId) && user.access?.personalKeySession === true;
+  const canViewKeys = Boolean(user.enabled && user.id && workspaceId) && user.access?.personalKeySession === true;
   return <IdentityPanel key={accountScope(user, workspaceId)} number={number} user={user} request={canViewKeys ? request : undefined} />;
 }
 
-function IdentityPanel({ number, request, user }: { number: string; request?: typeof api; user: Account }) {
-  const [open, setOpen] = useState(false);
+function CopyNumber({ value, label }: { value: string; label: "ONE 号" | "设备编号" }) {
   const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
   useEffect(() => {
     if (copy !== "copied") return;
@@ -29,25 +28,31 @@ function IdentityPanel({ number, request, user }: { number: string; request?: ty
   }, [copy]);
   async function copyNumber() {
     try {
-      await navigator.clipboard.writeText(number);
+      await navigator.clipboard.writeText(value);
       setCopy("copied");
     } catch { setCopy("failed"); }
   }
   return <>
-    <section className="account-panel account-span-full">
-      <div className="one-identity-strip">
-        <div><p className="hint">我的 ONE 号</p><strong>{number}</strong></div>
-        <button type="button" onClick={copyNumber} aria-label="复制 ONE 号">
-          {copy === "copied" ? <Check size={15} /> : <Copy size={15} />}
-          <span aria-live="polite">{copy === "copied" ? "已复制" : "复制"}</span>
-        </button>
-        {request && <button type="button" onClick={() => setOpen(true)}><Usb size={16} />我的 ONE Key</button>}
-        {request && user.access?.wechatLinked && <MySales api={request}/>}
-      </div>
-      {copy === "failed" && <p role="status">无法自动复制，请选中上方 ONE 号手动复制。</p>}
-    </section>
+    <button type="button" className="secondary" onClick={copyNumber} aria-label={label === "ONE 号" ? "复制 ONE 号" : "复制设备编号"}>
+      {copy === "copied" ? <Check size={15} /> : <Copy size={15} />}
+      <span aria-live="polite">{copy === "copied" ? "已复制" : "复制"}</span>
+    </button>
+    {copy === "failed" && <p role="status">无法自动复制，请选中{label}手动复制。</p>}
+  </>;
+}
+
+function IdentityPanel({ number, request, user }: { number: string; request?: typeof api; user: Account }) {
+  const [open, setOpen] = useState(false);
+  return <>
+    <div className="one-identity-strip">
+      <div><p className="hint">我的 ONE 号 · 唯一且不变</p><strong>{number}</strong></div>
+      <CopyNumber value={number} label="ONE 号" />
+      {request && <button type="button" onClick={() => setOpen(true)}><Usb size={16} />我的 ONE Key</button>}
+      {request && user.access?.wechatLinked && <MySales api={request}/>}
+    </div>
     {open && request && <SettingsDialog title="我的 ONE Key" eyebrow={number} onClose={() => setOpen(false)}>
       <WechatBinding user={user} request={request} />
+      <p className="settings-muted">每枚 Key 都有独立的设备编号。退换或挂失时，请核对对应的编号。</p>
       <PersonalKeys request={request} showScope={user.role === "admin"} />
     </SettingsDialog>}
   </>;
@@ -74,7 +79,11 @@ const day = (date: string) => new Date(date).toLocaleDateString("zh-CN");
 export function PersonalKeyList({ devices, showScope = false }: { devices: PersonalKey[]; showScope?: boolean }) {
   if (!devices.length) return <p className="settings-empty">尚未绑定 ONE Key</p>;
   return <ul className="personal-key-list">{devices.map(device => <li key={device.id}>
-    <div><strong>{device.serialNumber}</strong><span>{device.status === "revoked" ? "已挂失" : device.current ? "当前设备" : "正常"}</span></div>
+    <div><strong>{device.current ? "当前设备" : "ONE Key"}</strong><span>{device.status === "revoked" ? "已挂失" : "正常"}</span></div>
+    <details className="personal-key-serial">
+      <summary>查看设备编号</summary>
+      <div><strong>{device.serialNumber}</strong><CopyNumber value={device.serialNumber} label="设备编号" /></div>
+    </details>
     <small>{showScope && device.accessScope === "personal" && "仅限个人空间 · "}绑定于 {day(device.createdAt)} · {device.revokedAt ? `挂失于 ${day(device.revokedAt)}` : device.lastUsedAt ? `最近使用 ${day(device.lastUsedAt)}` : "尚未使用"}</small>
   </li>)}</ul>;
 }

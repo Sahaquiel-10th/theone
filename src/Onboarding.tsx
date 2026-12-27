@@ -12,21 +12,39 @@ const failureText = (error: unknown) => error instanceof Error ? error.message :
 
 export function ProfileNameEditor({ profile, onSave }: { profile: AccountProfile; onSave: (patch: ProfilePatch) => Promise<unknown> }) {
   const id = useId();
-  const [name, setName] = useState(profile.displayName);
+  const [draft, setDraft] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState("");
-  useEffect(() => { setName(profile.displayName); setNotice(""); }, [profile.workspaceId, profile.displayName]);
+  const [saved, setSaved] = useState("");
+  const [error, setError] = useState("");
+  const name = draft ?? profile.displayName;
+  const displayName = name.normalize("NFC").trim();
+  const invalid = draft !== undefined && (!displayName || [...displayName].length > 40);
+  const canSave = !busy && !invalid && displayName !== profile.displayName;
   async function save(event: FormEvent) {
     event.preventDefault();
-    setBusy(true); setNotice("");
-    try { await onSave({ displayName: name }); setNotice("称呼已保存"); }
-    catch (error) { setNotice(failureText(error)); }
-    finally { setBusy(false); }
+    if (!canSave) return;
+    setBusy(true);
+    setError("");
+    try {
+      await onSave({ displayName });
+      setDraft(undefined);
+      setSaved(displayName);
+    } catch (error) {
+      setError(error instanceof TypeError ? "暂时连不上 ONE，检查网络后再试。" : failureText(error));
+    } finally { setBusy(false); }
   }
   return <form className="one-profile-name" onSubmit={save}>
-    <label htmlFor={id}>ONE 怎么称呼你？</label>
-    <div className="one-profile-name-row"><input id={id} autoComplete="nickname" value={name} maxLength={80} onChange={(event) => setName(event.target.value)} placeholder="写一个你喜欢的称呼" required disabled={busy} /><button type="submit" disabled={busy || !name.trim() || [...name.trim()].length > 40 || name.trim() === profile.displayName}>{busy ? "保存中…" : "保存称呼"}</button></div>
-    {notice ? <p role="status">{notice}</p> : null}
+    <label htmlFor={id}>我的昵称</label>
+    <div className="one-profile-name-row">
+      <input id={id} autoComplete="nickname" value={name} maxLength={80} placeholder="希望 ONE 怎么称呼你？"
+        required disabled={busy} aria-describedby={id + "-hint"} aria-invalid={invalid}
+        onChange={event => { setDraft(event.target.value); setSaved(""); setError(""); }} />
+      <button type="submit" disabled={!canSave}>{busy ? "保存中…" : error ? "重新保存" : "保存昵称"}</button>
+    </div>
+    <p id={id + "-hint"} role="status" data-error={invalid || Boolean(error)}>
+      {invalid ? "昵称请填写 1 到 40 个字符。" : error || (saved && saved === profile.displayName
+        ? "昵称已保存" : "侧栏会显示你的昵称，ONE 也会这样称呼你。")}
+    </p>
   </form>;
 }
 

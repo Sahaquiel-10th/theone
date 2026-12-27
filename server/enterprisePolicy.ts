@@ -49,6 +49,7 @@ export function identityAccess(db: Database, scope: EnterpriseScope, sessionDevi
   const personalKeySession = workspace.kind !== "company" && member.role === "owner" && !!device;
   const role = sessionDeviceId ? keySessionRole(user, device) : user.role;
   return {
+    ...(device ? { keySessionId: device.id } : {}),
     personalKeySession, workspaceId: workspace.id, workspaceName: workspace.name, kind: workspace.kind ?? "personal",
     ...(personalKeySession ? { wechatLinked: user.wechatBinding?.workspaceId === workspace.id } : {}),
     role: role === "admin" ? "platform_admin" : workspace.kind === "company" && member.role === "owner" ? "company_admin" : workspace.kind === "company" ? "employee" : "personal"
