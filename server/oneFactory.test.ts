@@ -130,3 +130,158 @@ test("factory HTTP endpoints require interactive admin consent and a separate st
     assert.equal((await (await post("release",{...data,serial:result.serial},auth)).json()).status,"ready");
   }finally{server.close();}
 });
+
+const voucherSpec={label:"合作工厂 · 首批",validDays:30,limit:1};
+function freshMedia() {
+  return {requestId:crypto.randomUUID(),volumeUUID:crypto.randomUUID().toUpperCase(),version:"0.4.34",
+    digest:crypto.randomBytes(32).toString("hex"),hardwareHash:crypto.randomBytes(32).toString("hex"),profile:"the-one-v1"};
+}
+test("factory vouchers survive a restart; two stations share one durable quota; retries and verification are free",async()=>{
+  const {db,service,create,admin,other,pair}=fixture();
+  const {code,item}=await service.createCode(voucherSpec,admin);
+  assert.match(code,/^ONE(-[A-F0-9]{4}){8}$/);
+  assert.equal(item.remaining,1);
+  assert.ok(!JSON.stringify(db).includes(code));
+  assert.deepEqual(await service.codes(other),{items:[]});
+  const a=secret(),b=secret();
+  const session=await service.redeem({code,sessionSecret:a});
+  assert.equal(session.remaining,1);
+  assert.equal(session.batchId,item.id);
+  await service.redeem({code:code.toLowerCase().replaceAll("-"," "),sessionSecret:b});
+  assert.equal((await service.status({pairId:session.pairId,sessionSecret:a})).status,"approved");
+  const d=freshMedia();
+  await assert.rejects(service.write(a,{...d,profile:undefined},false),{code:"INVALID"});
+  const [r1,r2]=await Promise.allSettled([service.write(a,d,false),service.write(b,freshMedia(),false)]);
+  assert.ok(r1.status==="fulfilled"&&r2.status==="rejected");
+  assert.equal(r2.reason.code,"QUOTA");
+  const first=r1.value;
+  assert.ok("remaining" in first && first.remaining===0 && "batchId" in first && first.batchId===item.id);
+  assert.deepEqual(await service.write(b,d,false),first);
+  assert.equal(db.factoryBook!.entries.length,1);
+  assert.equal(db.factoryBook!.entries[0].gift,"standard-monthly");
+  assert.equal(db.factoryBook!.entries[0].batchId,item.id);
+  assert.ok(!JSON.stringify(await service.inventory(admin)).includes(d.hardwareHash));
+  const next=create(),newToken=secret();
+  assert.equal((await next.redeem({code,sessionSecret:newToken})).remaining,0);
+  await assert.rejects(next.write(newToken,freshMedia(),false),{code:"QUOTA"});
+  await assert.rejects(next.write(newToken,{...d,hardwareHash:undefined},false),{code:"CONFLICT"});
+  const release={serial:first.serial,volumeUUID:d.volumeUUID,requestId:d.requestId,digest:d.digest};
+  await assert.rejects(next.write(await pair(admin,next),release,true),{code:"CONFLICT"});
+  const otherBatch=await next.createCode(voucherSpec,admin),alternate=secret();
+  await next.redeem({code:otherBatch.code,sessionSecret:alternate});
+  await assert.rejects(next.write(alternate,release,true),{code:"CONFLICT"});
+  assert.equal((await next.write(newToken,release,true)).status,"ready");
+  assert.equal((await next.write(newToken,release,true)).status,"ready");
+  const listing=await next.codes(admin);
+  assert.equal(listing.items[1].used,1);
+  assert.equal(listing.items[1].ready,1);
+  assert.equal(listing.items[0].used,0);
+  assert.equal((await next.inventory(admin)).items[0].batchLabel,item.label);
+  assert.doesNotMatch(JSON.stringify(listing),/codeHash|userId|workspaceId|deviceId|sessionHash|hardwareHash/);
+  assert.deepEqual(await next.inventory(other),{items:[]});
+  assert.ok(!JSON.stringify(db).includes(newToken));
+});
+test("factory voucher invalidation applies to open stations; no batch access via another admin or a scoped Key",async()=>{
+  const {db,service,admin,other,tick}=fixture();
+  for(const invalid of [{limit:-1},{limit:2.5},{limit:10001},{validDays:366},{validDays:0},{label:"  "}])
+    await assert.rejects(service.createCode({...voucherSpec,...invalid},admin),{code:"INVALID"});
+  const {item,code}=await service.createCode(voucherSpec,admin);
+  const sessionSecret=secret();
+  const {pairId}=await service.redeem({code,sessionSecret});
+  await assert.rejects(service.revokeCode({id:item.id},other),{code:"FORBIDDEN"});
+  await assert.rejects(service.redeem({code:"F".repeat(31),sessionSecret:secret()}),{code:"VOUCHER"});
+  const d=freshMedia();
+  const {serial}=await service.write(sessionSecret,d,false);
+  const revoked=await service.revokeCode({id:item.id},admin);
+  assert.ok(revoked.item.revokedAt);
+  assert.deepEqual(await service.revokeCode({id:item.id},admin),revoked);
+  await assert.rejects(service.status({pairId,sessionSecret}),{code:"VOUCHER"});
+  await assert.rejects(service.write(sessionSecret,{...d,serial},true),{code:"VOUCHER"});
+  await assert.rejects(service.redeem({code,sessionSecret:secret()}),{code:"VOUCHER"});
+  assert.equal(db.factoryBook!.entries[0].readyAt,undefined);
+  const expired=await service.createCode({...voucherSpec,validDays:1},admin);
+  tick(24*3600000);
+  await assert.rejects(service.redeem({code:expired.code,sessionSecret:secret()}),{code:"VOUCHER"});
+  const live=await service.createCode(voucherSpec,admin);
+  const active=secret();
+  await service.redeem({code:live.code,sessionSecret:active});
+  db.oneKeyDevices[0].accessScope="personal";
+  await assert.rejects(service.write(active,freshMedia(),false),{code:"FORBIDDEN"});
+  await assert.rejects(service.redeem({code:live.code,sessionSecret:secret()}),{code:"FORBIDDEN"});
+  await assert.rejects(service.codes(admin),{code:"FORBIDDEN"});
+  await assert.rejects(service.createCode(voucherSpec,admin),{code:"FORBIDDEN"});
+});
+test("new standard profile records benefits, legacy reservations stay untouched; repeated volume or hardware cannot claim another gift",async()=>{
+  const {service,db,pair,admin,data}=fixture();
+  const key=await pair();
+  await service.write(key,data,false);
+  const media=freshMedia();
+  await service.write(key,media,false);
+  await assert.rejects(service.write(key,{...freshMedia(),volumeUUID:media.volumeUUID},false),{code:"CONFLICT"});
+  await assert.rejects(service.write(key,{...freshMedia(),hardwareHash:media.hardwareHash},false),{code:"HARDWARE"});
+  assert.equal(db.factoryBook!.entries.length,2);
+  const {items}=await service.inventory(admin);
+  assert.equal(items[0].hardwareRecorded,true);
+  assert.equal(items[0].gift,"standard-monthly");
+  assert.equal(items[1].gift,undefined);
+});
+
+test("factory preflight detects duplicate physical serial and volume before preparing a blank drive, without spending a slot",async()=>{
+  const {service,admin,db}=fixture();
+  const {code}=await service.createCode({...voucherSpec,limit:2},admin);
+  const sessionSecret=secret();
+  const {pairId}=await service.redeem({code,sessionSecret});
+  const req={pairId,sessionSecret,preflight:"the-one-v1"};
+  const disk=freshMedia();
+  const before=await service.status({...req,hardwareHash:disk.hardwareHash});
+  assert.ok("profile" in before && before.profile==="the-one-v1");
+  assert.equal(db.factoryBook!.entries.length,0);
+  await service.write(sessionSecret,disk,false);
+  await assert.rejects(service.status({...req,hardwareHash:disk.hardwareHash}),{code:"HARDWARE"});
+  await assert.rejects(service.status({...req,volumeUUID:disk.volumeUUID}),{code:"CONFLICT"});
+  await service.write(sessionSecret,freshMedia(),false);
+  await assert.rejects(service.status(req),{code:"QUOTA"});
+  assert.equal((await service.status({pairId,sessionSecret})).status,"approved");
+});
+
+test("factory supplier HTTP: a code authorizes only production on its batch and cannot enumerate or issue codes",async()=>{
+  const {service,admin,db}=fixture();
+  const app=express();
+  app.use(express.json());
+  installFactoryRoutes(app,[(req,res,next)=>{
+    if(req.get("x-test-admin")!=="yes"){res.sendStatus(403);return;}
+    req.user={id:admin.userId} as any;req.workspaceId=admin.workspaceId;req.oneKeyDeviceId=admin.deviceId;next();
+  }],service);
+  const server=app.listen(0,"127.0.0.1");await once(server,"listening");
+  try{
+    const addr=server.address();assert.ok(addr&&typeof addr!=="string");
+    const post=(path:string,body:object,headers={})=>fetch("http://127.0.0.1:"+addr.port+"/api/factory/"+path,{
+      method:"POST",body:JSON.stringify(body),headers:{"content-type":"application/json",...headers}});
+    const who={"x-test-admin":"yes"},adminHeaders={...who,"x-one-factory-confirm":"yes"};
+    assert.equal((await post("codes/create",voucherSpec,who)).status,403);
+    const create=await post("codes/create",voucherSpec,adminHeaders);
+    assert.match(create.headers.get("cache-control")!,/no-store/);
+    const {code,item}=await create.json();
+    const sessionSecret=secret();
+    const granted=await post("redeem",{code,sessionSecret});
+    const approval=await granted.json();
+    assert.equal(approval.status,"approved");
+    const auth={Authorization:"Bearer "+sessionSecret};
+    for(const path of ["codes","codes/create","codes/revoke","inventory","approve"])
+      assert.equal((await post(path,{id:item.id},auth)).status,403);
+    const pre=await post("status",{pairId:approval.pairId,sessionSecret,preflight:"the-one-v1"});
+    assert.equal((await pre.json()).profile,"the-one-v1");
+    const d=freshMedia();
+    const {serial,remaining}=await (await post("reserve",d,auth)).json();
+    assert.equal(remaining,0);
+    assert.equal((await (await post("release",{...d,serial},auth)).json()).status,"ready");
+    const list=await (await post("codes",{},who)).json();
+    assert.equal(list.items[0].ready,1);
+    assert.doesNotMatch(JSON.stringify(list),/codeHash|ONE-/);
+    assert.equal((await post("codes/revoke",{id:item.id},who)).status,403);
+    assert.equal((await post("codes/revoke",{id:item.id},adminHeaders)).status,200);
+    assert.equal((await post("reserve",d,auth)).status,403);
+    assert.equal((await post("redeem",{code,sessionSecret:secret()})).status,403);
+    assert.ok(db.factoryBook!.entries[0].readyAt);
+  }finally{server.close();}
+});

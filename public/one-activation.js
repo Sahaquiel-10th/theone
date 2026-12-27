@@ -60,7 +60,7 @@
     }
   }
 
-  function terminal(status) {
+  function terminal(status, keyGift = false) {
     const link = kind === "link", computer = kind === "computer";
     const restart = !kind ? reopening : link ? "请回到个人设置，重新发起微信绑定。" : "请保持 ONE Key 插在电脑上，重新打开盘里的 ONE。";
     const copy = {
@@ -71,7 +71,8 @@
       conflict: ["暂时无法绑定微信", "请确认当前 ONE 账号和微信属于你本人。如需帮助，请联系管理员。"],
       active: link
         ? ["微信已绑定", "以后用这个微信激活新设备，就能继续使用当前账号。"]
-        : [computer ? "已授权这台电脑" : "激活成功", "ONE 会自动打开工作台，请保持 ONE Key 插在电脑上。"]
+        : [computer ? "已授权这台电脑" : "激活成功", "ONE 会自动打开工作台，请保持 ONE Key 插在电脑上。",
+            keyGift && kind === "device" ? "已赠送 1 个月普通会员。已有会员到期后自动接续，生效日期可在「设置 → 会员与额度」查看。" : ""]
     };
     clearRequest();
     display(status, ...copy[status]);
@@ -166,7 +167,7 @@
         kind = data.kind;
         byId("purpose").textContent = kind === "link" ? "绑定微信" : kind === "computer" ? "授权新电脑" : "激活 ONE Key";
       }
-      if (data.status === "active") return terminal("active");
+      if (data.status === "active") return terminal("active", data.keyGift === true);
       if (binding) throw new Error();
       if (data.status === "pending") return pending(data);
       if (data.status !== "confirmed") throw new Error();

@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import uuid
+from types import SimpleNamespace
 
 import worker as w
 
@@ -23,7 +24,7 @@ def master():
     return "0.4.34", {w.APP: {"Contents": {
         "Info.plist": b"plist", "Resources": {"ONE.icns": b"icon"},
         "MacOS": {"ONE": b"bin"}, "_CodeSignature": {"CodeResources": b"sig"}}},
-        w.ICNS: b"icon", w.EXE: b"windows"}
+        w.ICNS: b"icon", w.EXE: b"windows", w.ICO: b"ico", w.INF: w.AUTORUN}
 
 
 class Media:
@@ -34,6 +35,7 @@ class Media:
         self.fail_eject = False
         self.icon = False
         self.renames = 0
+        self.formats = 0
 
     def insert(self, path):
         self.drive = w.Drive("disk2", str(path), str(uuid.uuid4()).upper(), 128000000,
@@ -44,9 +46,20 @@ class Media:
             raise w.NoDrive()
         return self.drive
 
+    def check_initialize(self, d, temporary):
+        assert self.drive == d and w.can_initialize(d)
+
+    def initialize(self, d, temporary):
+        assert self.drive == d
+        self.formats += 1
+        new = Path(d.mount).with_name(temporary)
+        os.rename(d.mount, new)
+        self.drive = replace(d, mount=str(new), volume=str(uuid.uuid4()).upper())
+        return self.drive
+
     def rename(self, d):
         assert d == self.drive
-        new = Path(d.mount).with_name("ONE")
+        new = Path(d.mount).with_name(w.LABEL)
         os.rename(d.mount, new)
         self.drive = replace(d, mount=str(new))
         self.renames += 1
@@ -83,27 +96,41 @@ class Fake:
         self.request = None
         self.serial = "ONE-USB-F261227-0001"
         self.status = "pending"
+        self.batch = {}
+        self.profile = w.PROFILE
 
     def __call__(self, action, body, auth=None):
         self.calls.append((action, body))
+        if action == "redeem":
+            self.secrets.append(body["sessionSecret"])
+            self.status = "approved"
+            self.batch = {"batchId": str(uuid.UUID(hex=body["code"])),
+                          "label": "测试供应商", "remaining": 0 if self.request else 1, "limit": 1}
+            return {"pairId": "f" * 24, "status": self.status, **self.batch}
         if action == "pair":
+            self.batch = {}
             self.secrets.append(body["sessionSecret"])
             return {"pairId": "f" * 24, "displayCode": "012345"}
         if action == "status":
-            assert body == {"pairId": "f" * 24, "sessionSecret": self.secrets[-1]}
-            return {"status": self.status}
+            assert body["pairId"] == "f" * 24 and body["sessionSecret"] == self.secrets[-1]
+            assert set(body) <= {"pairId", "sessionSecret", "preflight", "hardwareHash", "volumeUUID"}
+            if "preflight" in body:
+                assert body["preflight"] == w.PROFILE
+            return {"status": self.status, "profile": self.profile, **self.batch}
         assert auth == self.secrets[-1]
         if action == "reserve":
-            assert set(body) == {"requestId", "volumeUUID", "digest", "version"}
+            assert set(body) <= {"requestId", "volumeUUID", "digest", "version", "hardwareHash", "profile"}
+            if self.batch:
+                self.batch["remaining"] = 0
             assert self.request in (None, body)
             self.request = body
         else:
             assert action == "release"
-            assert body == dict({k: v for k, v in self.request.items() if k != "version"}, serial=self.serial)
+            assert body == dict({k: self.request[k] for k in ("requestId", "volumeUUID", "digest")}, serial=self.serial)
         if self.timeout == action:
             self.timeout = None
             raise w.Stop("network")
-        return {"serial": self.serial, "status": "reserved" if action == "reserve" else "ready"}
+        return {"serial": self.serial, "status": "reserved" if action == "reserve" else "ready", **self.batch}
 
 
 class TestTransport(unittest.TestCase):
@@ -156,7 +183,7 @@ class TestStation(unittest.TestCase):
         self.addCleanup(os.close, self.ledger)
         self.original = root / "BLANK"
         self.original.mkdir()
-        self.final = root / "ONE"
+        self.final = root / w.LABEL
         self.media = Media(self.original)
         self.gateway = Fake()
         self.authorize()
@@ -316,7 +343,8 @@ class TestStation(unittest.TestCase):
         with self.assertRaisesRegex(w.Stop, "icon"):
             self.step("verify")
         self.media.icon = True
-        for path in [self.final / w.EXE, self.final / w.ICNS, self.final / ".one" / w.MEDIA,
+        for path in [self.final / w.EXE, self.final / w.ICNS, self.final / w.ICO,
+                     self.final / w.INF, self.final / ".one" / w.MEDIA,
                      self.final / ".one" / w.TICKET, self.final / w.PATHS[1]]:
             old = path.read_bytes()
             path.write_bytes(b"x")
@@ -345,6 +373,213 @@ class TestStation(unittest.TestCase):
         with self.assertRaises(OSError):
             self.do("scan")
         self.assertEqual(self.media.renames, 0)
+
+    def writable_blank(self):
+        # Only fake media, filesystem utilization and hardware IDs here.
+        self.media.drive = replace(self.media.drive, hardware_hash="c" * 64, fat32=True, mbr=True,
+                                   physical_bytes=256000000, partition_bytes=255000000)
+        capacity = patch.object(w.os, "fstatvfs", return_value=SimpleNamespace(
+            f_blocks=62500, f_bfree=62480, f_bavail=62480, f_frsize=4096))
+        capacity.start()
+        self.addCleanup(capacity.stop)
+        return self.media.drive
+
+    def test_hardware_uses_device_not_hub_or_storage_nub(self):
+        disk = {"BSD Name": "disk8", "IORegistryEntryID": 23}
+        def wrap(kind, child, **props):
+            return {"IOObjectClass": kind, "idVendor": 8, "idProduct": 9, **props,
+                    "IORegistryEntryChildren": [child]}
+        nub = wrap("IOUSBMassStorageDriverNub", disk)
+        driver = wrap("IOUSBMassStorageInterfaceNub", nub, kUSBSerialNumberString="OTHER")
+        device = wrap("IOUSBHostDevice", wrap("IOUSBHostInterface", driver))
+        root = wrap("IOUSBHostDevice", device, kUSBSerialNumberString="HUBSERIAL")
+        self.assertEqual(w.usb_hash([root], "disk8", 23), "")
+        device["USB Serial Number"] = "A91XYZ123"
+        self.assertEqual(w.usb_hash([root, device], "disk8", 23), w.sha(b"A91XYZ123"))
+        self.assertEqual(w.usb_hash([root], "disk7", 23), "")
+        self.assertEqual(w.usb_hash([root], "disk8", 24), "")
+        device["USB Serial Number"] = "00000000"
+        self.assertEqual(w.usb_hash([root], "disk8", 23), "")
+
+    def test_supplier_initialize_once_and_release_at_zero_quota(self):
+        before = self.writable_blank()
+        code = "ONE-" + "-".join(["123F"] * 8)
+        session = self.do("redeem", code=code)
+        self.assertEqual(session, {"state": "approved", "batchLabel": "测试供应商", "remaining": "1", "limit": "1"})
+        scan = self.do("scan")
+        self.assertEqual(scan["initialize"], "yes")
+        self.assertEqual(scan["label"], self.original.name)
+        self.assertNotIn(code, str(scan))
+        with self.assertRaises(w.Stop):
+            self.do("blank", stamp=scan["stamp"])
+        self.assertEqual(self.media.formats, 0)
+        status = self.do("blank", stamp=scan["stamp"], initialize="yes")
+        self.assertEqual(status["profile"], w.PROFILE)
+        self.assertEqual(status["remaining"], "0")
+        self.assertEqual(self.media.formats, 1)
+        self.assertNotEqual(status["volume"], before.volume)
+        self.assertEqual(self.gateway.request["hardwareHash"], before.hardware_hash)
+        self.assertEqual(self.gateway.request["profile"], w.PROFILE)
+        self.assertEqual(self.gateway.request["volumeUUID"], status["volume"])
+        self.assertEqual((self.final / w.INF).read_bytes(),
+                         b"[autorun]\r\nicon=ONE.ico,0\r\nlabel=The One\r\n")
+        self.assertTrue((self.final / w.ICO).is_file())
+        self.assertEqual(len(list(self.records.iterdir())), 1)
+        self.assertNotIn("123F" * 8, next(self.records.iterdir()).read_text())
+        self.media.replug()
+        same = self.media.drive
+        self.media.drive = replace(same, hardware_hash="")
+        with self.assertRaisesRegex(w.Stop, "硬件标识"):
+            self.do("scan")
+        self.media.drive = replace(same, hardware_hash="e" * 64)
+        with self.assertRaisesRegex(w.Stop, "硬件标识"):
+            self.do("scan")
+        self.media.drive = same
+        result = self.step("verify")
+        self.assertEqual((result["state"], result["remaining"], result["profile"]), ("done", "0", w.PROFILE))
+        self.assertEqual(self.media.formats, 1)
+
+    def test_expiry_and_no_remaining_and_no_server_support_block_format(self):
+        self.writable_blank()
+        self.do("redeem", code="a" * 32)
+        scan = self.do("scan")
+        self.gateway.batch["remaining"] = 0
+        with self.assertRaisesRegex(w.Stop, "额度"):
+            self.do("blank", stamp=scan["stamp"], initialize="yes")
+        self.assertEqual(self.do("scan")["remaining"], "0")
+        self.gateway.batch["remaining"] = 1
+        self.gateway.profile = None
+        with self.assertRaisesRegex(w.Stop, "新版"):
+            self.do("blank", stamp=scan["stamp"], initialize="yes")
+        self.gateway.status = "expired"
+        with self.assertRaises(w.AuthRequired):
+            self.do("blank", stamp=scan["stamp"], initialize="yes")
+        self.assertEqual(self.media.formats, 0)
+        self.assertEqual(self.media.renames, 0)
+        self.assertEqual(os.listdir(self.records), [])
+
+    def test_invalid_code_never_reuses_active_admin(self):
+        with self.assertRaisesRegex(w.Stop, "兑换码"):
+            self.do("redeem", code="not valid")
+        with self.assertRaises(w.Stop):
+            self.do("scan")
+        self.assertFalse(any(action == "redeem" for action, body in self.gateway.calls))
+
+    def test_unknown_content_inside_system_directory_preserved(self):
+        self.writable_blank()
+        scan = self.do("scan")
+        path = self.original / ".Spotlight-V100" / "Store-V2" / str(uuid.uuid4()).upper()
+        path.mkdir(parents=True)
+        (path / "journals.live").mkdir()
+        (path / "dbStr-2.map.offsets.shadow").write_bytes(b"index")
+        self.assertEqual(self.do("scan")["initialize"], "yes")
+        keep = path / "family.jpg"
+        keep.write_bytes(b"important file")
+        with self.assertRaises(w.Stop):
+            self.do("blank", stamp=scan["stamp"], initialize="yes")
+        self.assertEqual(self.media.formats, 0)
+        self.assertEqual(keep.read_bytes(), b"important file")
+
+    def test_interruption_after_initialize_does_not_repeat_format(self):
+        self.writable_blank()
+        scan = self.do("scan")
+        with patch.object(self.media, "rename", side_effect=w.Stop("interruption")):
+            with self.assertRaisesRegex(w.Stop, "interruption"):
+                self.do("blank", stamp=scan["stamp"], initialize="yes")
+        self.assertEqual(self.media.formats, 1)
+        self.authorize()
+        resumed = self.do("scan")
+        self.assertEqual(resumed["initialize"], "no")
+        with self.assertRaises(w.Stop):
+            self.do("blank", stamp=resumed["stamp"], initialize="yes")
+        self.assertEqual(self.step("blank")["state"], "replug")
+        self.assertEqual(self.media.formats, 1)
+
+    def test_label_conflict_does_not_leave_failed_initialization_record(self):
+        self.writable_blank()
+        scan = self.do("scan")
+        with patch.object(self.media, "check_initialize", side_effect=w.Stop("collision")):
+            with self.assertRaisesRegex(w.Stop, "collision"):
+                self.do("blank", stamp=scan["stamp"], initialize="yes")
+        self.assertFalse(os.listdir(self.records))
+        self.assertEqual(self.media.formats, 0)
+        self.assertEqual(self.do("scan")["initialize"], "yes")
+
+    def test_same_hardware_required_during_format(self):
+        self.writable_blank()
+        init = self.media.initialize
+        def swap(d, tmp):
+            self.media.drive = replace(init(d, tmp), hardware_hash="b" * 64)
+            return self.media.drive
+        scan = self.do("scan")
+        with patch.object(self.media, "initialize", swap):
+            with self.assertRaisesRegex(w.Stop, "原设备"):
+                self.do("blank", stamp=scan["stamp"], initialize="yes")
+        self.assertEqual(self.media.renames, 0)
+        self.assertIsNone(self.gateway.request)
+
+    def test_no_serial_no_auto_format_no_forged_confirmation(self):
+        scan = self.do("scan")
+        self.assertEqual(scan["initialize"], "no")
+        with self.assertRaises(w.Stop):
+            self.do("blank", stamp=scan["stamp"], initialize="yes")
+        self.step("blank")
+        self.assertEqual(self.media.formats, 0)
+        self.assertNotIn("hardwareHash", self.gateway.request)
+        self.assertEqual(self.gateway.request["profile"], w.PROFILE)
+
+    def test_old_receipt_resumed_without_profile_or_renaming(self):
+        self.gateway.timeout = "reserve"
+        with self.assertRaises(w.Stop):
+            self.step("blank")
+        receipt = next(self.records.iterdir())
+        r = json.loads(receipt.read_text())
+        r.pop("profile")
+        receipt.write_bytes(w.encode(r))
+        self.gateway.request.pop("profile")
+        for name in (w.ICO, w.INF):
+            (self.final / name).unlink()
+        old = self.final.with_name("ONE")
+        os.rename(self.final, old)
+        self.media.drive = replace(self.media.drive, mount=str(old))
+        self.authorize()
+        resumed = self.step("resume")
+        self.assertEqual(resumed["profile"], "")
+        self.assertNotIn("profile", self.gateway.request)
+        self.media.replug()
+        self.assertEqual(self.step("verify")["state"], "done")
+        self.assertEqual(self.media.formats, 0)
+
+    def test_zero_quota_supplier_can_resume_lost_reservation_only_under_same_code(self):
+        self.do("redeem", code="a" * 32)
+        self.gateway.timeout = "reserve"
+        with self.assertRaisesRegex(w.Stop, "network"):
+            self.step("blank")
+        old = dict(self.gateway.request)
+        self.do("redeem", code="b" * 32)
+        with self.assertRaisesRegex(w.Stop, "原制盘码"):
+            self.do("scan")
+        self.authorize()
+        with self.assertRaisesRegex(w.Stop, "原制盘码"):
+            self.do("scan")
+        result = self.do("redeem", code="a" * 32)
+        self.assertEqual(result["remaining"], "0")
+        self.assertEqual(self.step("resume")["state"], "replug")
+        self.assertEqual(self.gateway.request, old)
+        self.media.replug()
+        self.assertEqual(self.step("verify")["state"], "done")
+
+    def test_supplier_cannot_take_over_unfinished_admin_or_other_supplier(self):
+        with patch.object(self.media, "set_icon", side_effect=w.Stop("pause")):
+            with self.assertRaisesRegex(w.Stop, "pause"):
+                self.step("blank")
+        self.assertIsNone(self.gateway.request)
+        self.do("redeem", code="f" * 32)
+        with self.assertRaisesRegex(w.Stop, "原制盘码"):
+            self.do("resume", stamp=w.stamp(self.media.drive))
+        self.assertIsNone(self.gateway.request)
+        self.authorize()
+        self.assertEqual(self.step("resume")["state"], "replug")
 
     def test_drive_policy(self):
         disk = dict(DeviceIdentifier="disk2", WholeDisk=True, BusProtocol="USB",

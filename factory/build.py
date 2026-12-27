@@ -18,6 +18,7 @@ import worker
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 NAME = "ONE 制作器"
+BUILD = "0.4.35"
 
 
 def run(*args):
@@ -47,7 +48,7 @@ def package_payload(source, version, temp, resources):
         if not size or start + size > len(ico) or ico[start:start + size] not in blobs["windows"]:
             raise ValueError("Windows 启动器内嵌图标与资源不符")
     # No arbitrary extraction or extra members. These are data, not nested runnable apps.
-    data = {worker.EXE: blobs["windows"]}
+    data = {worker.EXE: blobs["windows"], worker.ICO: ico, worker.INF: worker.AUTORUN}
     with zipfile.ZipFile(io.BytesIO(blobs["macos"])) as archive:
         for entry in archive.infolist():
             if entry.is_dir():
@@ -84,11 +85,11 @@ def build(version, destination, temp):
     info = {
         "CFBundleDisplayName": NAME, "CFBundleName": NAME, "CFBundleExecutable": "Factory",
         "CFBundleIdentifier": "cn.aiarrival.one.factory",
-        "CFBundleShortVersionString": version, "CFBundleVersion": version,
+        "CFBundleShortVersionString": BUILD, "CFBundleVersion": BUILD, "ONELauncherVersion": version,
         "CFBundlePackageType": "APPL", "CFBundleIconFile": "ONE.icns",
         "LSMinimumSystemVersion": "13.0", "LSMultipleInstancesProhibited": True,
         "NSHighResolutionCapable": True,
-        "NSRemovableVolumesUsageDescription": "制作 ONE Key 需要检查空白盘、写入启动器及专属凭证并回读核验。"
+        "NSRemovableVolumesUsageDescription": "制作 ONE Key 需要检测空盘、在明确确认后初始化符合条件的空白卷，并写入启动器、图标及专属凭证。"
     }
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
     sources = []
@@ -113,6 +114,8 @@ def build(version, destination, temp):
     if json.loads(hello.stdout) != {"state": "hello"}:
         raise RuntimeError("制作器启动检查未通过")
     if destination:
+        if destination.exists() or destination.is_symlink():
+            raise FileExistsError(destination)
         app.rename(destination)
         print(destination)
 
@@ -121,16 +124,25 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--version", default="0.4.34")
     parser.add_argument("--check", action="store_true", help="只验证打包流程，不保留制作器")
+    parser.add_argument("--destination", type=Path, help="创建新的 .app 路径，不覆盖原件")
     args = parser.parse_args()
+    if args.destination and (args.check or args.destination.suffix != ".app"):
+        parser.error("--destination 需要新 .app 路径，不能与 --check 同用")
     if not re.fullmatch("[0-9]+[.][0-9]+[.][0-9]+", args.version):
         parser.error("版本格式不正确")
     if not args.check and tuple(map(int, args.version.split("."))) < (0, 4, 34):
         parser.error("旧母版仅限 --check")
-    out = ROOT / "output" / ("one-factory-" + args.version)
-    destination = None if args.check else out / (NAME + ".app")
+    out = ROOT / "output" / ("one-factory-" + BUILD)
+    destination = None if args.check else (args.destination or out / (NAME + ".app"))
     if destination:
-        out.mkdir(exist_ok=True)
+        destination = destination.absolute()
+        out = destination.parent
+        if str(out.resolve()).startswith("/Volumes/"):
+            parser.error("请将制作器保存在本机，不能直接打包至出货盘。")
+        out.mkdir(parents=True, exist_ok=True)
         if destination.exists() or destination.is_symlink():
             parser.error("目标应用已存在。请先保留上一版，禁止原地覆盖。")
-    with tempfile.TemporaryDirectory(dir=out if destination else None) as temp:
+    # Desktop sync clients may attach Finder metadata while building. Sign in a
+    # private local staging directory and publish only a complete verified app.
+    with tempfile.TemporaryDirectory(prefix="one-factory-") as temp:
         build(args.version, destination, Path(temp))

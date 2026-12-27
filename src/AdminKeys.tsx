@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Usb } from "lucide-react";
+import { FactoryAdmin } from "./FactoryAdmin";
 import { confirmAction } from "./ConfirmAction";
 import { Pagination, SearchPicker } from "./SettingsControls";
 import { adminOwnerLabel, formatOneNumber, matchesAccount, matchesIssuedKey, type AdminKey, type keyInventory, type OneAccount } from "./oneNumber";
@@ -115,6 +116,7 @@ export function OneKeysTab({ inventory, initialScope, initialDeviceId, request, 
   }
 
   return <div className="admin-grid one-key-admin">
+    {!scope && <FactoryAdmin request={request} />}
     <form className="admin-form" onSubmit={provision}>
       <h3><Usb size={17} />初始化 ONE Key</h3>
       <div>绑定用户<SearchPicker label="绑定用户" value={selected ? scope : ""} onChange={value => selectOwner(value)}
@@ -131,7 +133,6 @@ export function OneKeysTab({ inventory, initialScope, initialDeviceId, request, 
       {notice && <div role="status" className="notice">{notice}</div>}
     </form>
     <div className="table">
-      {!scope && <FactoryInventory request={request} />}
       {revokeNotice && <div role="status" className="notice">{revokeNotice}</div>}
       {scope && <div className="key-owner-filter"><strong>{owner ? adminOwnerLabel(owner) : "账号或空间已变更，请重新选择"}</strong>
         {deviceId && owner && <button className="secondary" disabled={busy} onClick={() => selectOwner(scope)}>该账号全部 Key</button>}
@@ -154,42 +155,4 @@ export function OneKeysTab({ inventory, initialScope, initialDeviceId, request, 
         : <p className="hint">{deviceId ? "设备或归属已变更，请重新核对账号。" : "没有符合条件的 Key"}</p>)}
     </div>
   </div>;
-}
-
-const factoryState = {reserved:"待重插复检",ready:"可激活",active:"已激活",revoked:"已挂失"};
-type MadeKey = {serial:string;createdAt:string;status:keyof typeof factoryState};
-
-function FactoryInventory({request}:Pick<Props,"request">) {
-  const [items,setItems]=useState<MadeKey[]>([]);
-  const [query,setQuery]=useState("");
-  const [page,setPage]=useState(1);
-  const [busy,setBusy]=useState(false);
-  const [error,setError]=useState("");
-  const visible=items.filter(row=>row.serial.includes(query.trim().toUpperCase()));
-  async function refresh(){
-    if(busy)return;
-    setBusy(true);
-    setError("");
-    try {
-      const result=await request<{items:MadeKey[]}>("/api/factory/inventory",{method:"POST",body:"{}"});
-      setItems(result.items);
-    }catch{
-      setItems([]);
-      setError("暂时无法读取制盘记录。请保持管理员 Key 连接，点刷新重试。");
-    }finally{setBusy(false);}
-  }
-  return <details className="factory-inventory" onToggle={e=>{if(e.currentTarget.open)void refresh();}}>
-    <summary>我的制盘记录</summary>
-    <p className="hint">新盘由 ONE 制作器自动领号，重插复检通过后即可激活。已激活的 Key 可在下方按编号查找并挂失。</p>
-    <div className="ops-list-toolbar">
-      <label>按设备编号筛选<input type="search" value={query} onChange={e=>{setQuery(e.target.value);setPage(1);}} /></label>
-      <button type="button" className="secondary" disabled={busy} onClick={refresh}>{busy?"读取中…":"刷新"}</button>
-    </div>
-    {error ? <p role="alert">{error}</p> : !busy && !visible.length ? <p className="hint">{query?"没有找到对应记录":"还没有制盘记录"}</p> :
-      visible.slice((page-1)*8,page*8).map(row=><div className="table-row" key={row.serial}>
-        <span><strong>{row.serial}</strong><small>{new Date(row.createdAt).toLocaleString("zh-CN")}</small></span>
-        <span>{factoryState[row.status]}</span>
-      </div>)}
-    <Pagination page={page} size={8} total={visible.length} onChange={setPage} />
-  </details>;
 }

@@ -4,11 +4,13 @@ import { once } from "node:events";
 import test from "node:test";
 import express from "express";
 import { OneActivation } from "./oneActivation.js";
+import { OneFactory } from "./oneFactory.js";
 import { installActivationRoutes } from "./oneActivationRoutes.js";
 import { OneKeyService } from "./oneKeyService.js";
 import { prepareOneNumbers } from "./oneNumbers.js";
 import { publicUser } from "./serializers.js";
 import { identityAccess } from "./enterprisePolicy.js";
+import { activePeriod, grantMembership, membershipSummary, monthAnniversary, products, trialCatalog } from "./memberships.js";
 import type { Database } from "./types.js";
 
 const random = (n=32)=>crypto.randomBytes(n).toString("base64url");
@@ -16,7 +18,7 @@ const sign = (key:crypto.KeyObject,data:string|Buffer)=>crypto.sign(null,Buffer.
 
 function fixture() {
   const db={users:[],workspaceMembers:[],workspaces:[],oneKeyDevices:[],powerAccounts:[],auditLogs:[],
-    deviceChallenges:[],oneTimeLoginCodes:[],rechargeOrders:[]} as unknown as Database;
+    deviceChallenges:[],oneTimeLoginCodes:[],rechargeOrders:[],settings:{membershipBilling:{...trialCatalog,enabled:true}}} as unknown as Database;
   const store={read:async()=>db,mutate:async<T>(f:(db:Database)=>T)=>{
     const tmp=structuredClone(db), ret=f(tmp); prepareOneNumbers(tmp)?.(); Object.assign(db,tmp);return ret;
   }};
@@ -47,7 +49,7 @@ function fixture() {
   function wx(...args:Parameters<typeof request>){
     const {data,signature}=request(...args);return service.wechat(data,signature);
   }
-  return {db,service,make,start,request,wx,samples,keys:new OneKeyService(store),tick:(n:number)=>{at+=n;}};
+  return {db,service,make,start,request,wx,samples,keys:new OneKeyService(store),factory:new OneFactory(store,()=>at),tick:(n:number)=>{at+=n;}};
 }
 
 test("activation issues one personal number for two USBs, preserves account isolation and reuses the standard login",async()=>{
@@ -341,6 +343,9 @@ test("factory release, first activation, new computer and revocation are bound t
   assert.equal(db.oneKeyDevices.length,1);
   assert.equal(db.oneKeyDevices[0].serialNumber,serial);
   assert.equal(db.referralBook,undefined);
+  assert.equal(db.powerAccounts[0].membershipPeriods,undefined);
+  assert.equal(db.factoryBook.entries[0].giftGrantedAt,undefined);
+  assert.equal("keyGift" in service.screen(session),false);
   assert.equal(db.oneKeyDevices[0].accessScope,"personal");
   await keys.challenge(deviceId,input.installationId,volumeUUID);
   await assert.rejects(keys.challenge(deviceId,input.installationId),/原盘/);
@@ -385,4 +390,156 @@ test("factory release, first activation, new computer and revocation are bound t
   assert.equal((await service.computerFinish(finish(waiting,newComputer))).status,"revoked");
   await assert.rejects(service.computerStart(startProof(next)),{code:"UNAUTHORIZED"});
   await assert.rejects(keys.challenge(deviceId,next,volumeUUID));
+});
+
+function giftedFixture() {
+  const f=fixture();
+  const createdAt=new Date().toISOString();
+  const inputs=f.samples.map(({input})=>({...input,ticket:random(),volumeUUID:crypto.randomUUID().toUpperCase()}));
+  f.db.factoryBook={revision:1,entries:inputs.map(({ticket,volumeUUID},i)=>({
+    serial:"ONE-USB-F261227-000"+(i+1),digest:crypto.createHash("sha256").update(ticket).digest("hex"),
+    volumeUUID,version:"0.4.34",userId:"operator",workspaceId:"station",deviceId:"admin",requestId:crypto.randomUUID(),
+    sessionHash:"test",createdAt,readyAt:createdAt,gift:"standard-monthly"
+  }))};
+  async function scan(i=0,api=f.service) {
+    const input=inputs[i], session=await api.start(input);
+    const proof={activationId:session.activationId,installationId:input.installationId,
+      signature:sign(f.samples[i].key,["ONE-ACTIVATE-V1",session.activationId,input.installationId,session.nonce].join("\n"))};
+    return {session,proof};
+  }
+  return {...f,scan,inputs};
+}
+
+test("supplier reserve and release give one benefit to the activating customer, with a scoped receipt for the issuing admin",async()=>{
+  const {factory,scope,service,db,wx,samples}=await adminFixture();
+  const {userId,workspaceId,deviceId}=scope, admin={userId,workspaceId,deviceId};
+  const batch=await factory.createCode({label:"首批",limit:1,validDays:7},admin);
+  const sessionSecret=random();
+  await factory.redeem({code:batch.code,sessionSecret});
+  const ticket=random(), volumeUUID=crypto.randomUUID().toUpperCase();
+  const request={volumeUUID,requestId:crypto.randomUUID(),version:"0.4.34",profile:"the-one-v1",
+    digest:crypto.createHash("sha256").update(ticket).digest("hex")};
+  const {serial}=await factory.write(sessionSecret,request,false);
+  const input={...samples[0].input,ticket,volumeUUID};
+  await assert.rejects(service.start(input),{code:"UNAUTHORIZED"});
+  await factory.write(sessionSecret,{...request,serial},true);
+  const [stock]=(await factory.inventory(admin)).items;
+  assert.equal(stock.gift,"standard-monthly");
+  assert.equal(stock.giftGrantedAt,undefined);
+  const session=await service.start(input);
+  await wx(session);
+  assert.equal(db.powerAccounts.length,0);
+  const signature=sign(samples[0].key,["ONE-ACTIVATE-V1",session.activationId,input.installationId,session.nonce].join("\n"));
+  await service.finish({activationId:session.activationId,installationId:input.installationId,signature});
+  const [issued]=(await factory.inventory(admin)).items;
+  const [customer]=db.powerAccounts;
+  assert.notEqual(customer.workspaceId,workspaceId);
+  assert.notEqual(customer.userId,userId);
+  assert.equal(customer.membershipPeriods!.length,1);
+  assert.equal(issued.giftGrantedAt,customer.membershipPeriods![0].startsAt);
+  assert.equal(issued.giftEndsAt,customer.membershipPeriods![0].endsAt);
+  assert.ok(!JSON.stringify(issued).includes(customer.userId));
+  assert.equal((await factory.codes(admin)).items[0].activated,1);
+  assert.equal(db.rechargeOrders.length,0);
+});
+
+test("factory gifts are committed on first activation only; retries, restarts and two Keys share one personal schedule",async()=>{
+  const {service,scan,wx,db,make,tick,inputs}=giftedFixture();
+  const {session,proof}=await scan();
+  assert.deepEqual(await service.finish(proof),{status:"pending"});
+  assert.equal("keyGift" in service.screen(session),false);
+  await wx(session);
+  assert.equal(db.powerAccounts.length,0);
+  assert.equal(db.factoryBook?.entries[0].giftGrantedAt,undefined);
+  const [a,b]=await Promise.all([service.finish(proof),service.finish(proof)]);
+  assert.ok(a.deviceId);assert.deepEqual(a,b);
+  assert.equal(db.factoryBook?.revision,2);
+  assert.equal(db.powerAccounts.length,1);
+  const account=db.powerAccounts[0], entry=db.factoryBook!.entries[0], period=account.membershipPeriods![0];
+  assert.equal(account.membershipPeriods?.length,1);
+  assert.equal(account.balanceMicros,0);
+  assert.equal(period.tier,"standard");
+  assert.equal(period.grantedMicros,trialCatalog.standardMonthlyMicros);
+  assert.equal(period.remainingMicros,period.grantedMicros);
+  assert.equal(period.startsAt,entry.giftGrantedAt);
+  assert.equal(entry.giftStartsAt,period.startsAt);
+  assert.equal(entry.giftEndsAt,period.endsAt);
+  assert.equal(Date.parse(period.endsAt),monthAnniversary(Date.parse(period.startsAt),1));
+  assert.equal(service.screen(session).keyGift,true);
+  assert.equal("keyGift" in service.screen({...session,displayCode:"0000"}),false);
+  await wx(session);await service.finish(proof);
+  const restarted=make(), recovered=await scan(0,restarted);
+  assert.equal(recovered.session.alreadyActive,true);
+  assert.deepEqual(await restarted.finish(recovered.proof),a);
+  await assert.rejects(service.start({...inputs[0],volumeUUID:inputs[1].volumeUUID}),{code:"UNAUTHORIZED"});
+  assert.equal(db.factoryBook?.revision,2);
+  assert.equal(db.powerAccounts[0].membershipPeriods?.length,1);
+  tick(1000);
+  const second=await scan(1);await wx(second.session);
+  await service.finish(second.proof);
+  assert.equal(db.users.length,1);
+  assert.equal(db.powerAccounts.length,1);
+  assert.equal(db.oneKeyDevices.length,2);
+  assert.equal(db.factoryBook?.revision,3);
+  const periods=db.powerAccounts[0].membershipPeriods!;
+  assert.equal(periods.length,2);
+  assert.equal(periods[0].endsAt,periods[1].startsAt);
+  assert.equal(db.factoryBook?.entries[1].giftStartsAt,periods[1].startsAt);
+  assert.deepEqual(membershipSummary(db,account).keyGifts,periods.map(({startsAt,endsAt})=>({startsAt,endsAt})));
+  assert.equal(db.rechargeOrders.length,0);assert.equal(db.referralBook,undefined);
+  assert.equal(db.auditLogs.filter(l=>l.action==="membership.key.gift.granted").length,2);
+});
+
+test("activation gift runs behind paid premium, respects a custom monthly allowance and never crosses workspaces",async()=>{
+  const {service,db,wx,start,scan,tick}=giftedFixture();
+  const old=await start();await wx(old.session);await service.finish(old.proof);
+  assert.equal(db.powerAccounts[0].membershipPeriods,undefined);
+  const {workspaceId,userId,createdAt}=db.powerAccounts[0], at=Date.parse(createdAt);
+  const paid=products(trialCatalog).find(p=>p.id==="premium-monthly")!;
+  grantMembership(db,{id:"paid",workspaceId,userId,status:"paid",requestedMicros:0,amountCny:299,
+    cnyPerPowerSnapshot:7,createdAt,product:paid},at);
+  db.powerAccounts[0].membershipPeriods![0].remainingMicros=100;
+  db.powerAccounts[0].balanceMicros=123;
+  const premium=structuredClone(db.powerAccounts[0].membershipPeriods![0]);
+  db.settings.membershipBilling!.standardMonthlyMicros=45e6;
+  const other=await scan(2);await wx(other.session,"wechat-user-b");await service.finish(other.proof);
+  const foreign=structuredClone(db.powerAccounts[1]);
+  assert.notEqual(foreign.workspaceId,workspaceId);
+  tick(1000);
+  const second=await scan(1);await wx(second.session);
+  await service.finish({...second.proof,workspaceId:foreign.workspaceId,userId:foreign.userId});
+  assert.deepEqual(db.powerAccounts[1],foreign);
+  const local=db.powerAccounts[0];
+  assert.equal(local.balanceMicros,123);
+  assert.deepEqual(activePeriod(local,at+1000),premium);
+  const gift=local.membershipPeriods![1];
+  assert.equal(gift.tier,"standard");
+  assert.equal(gift.grantedMicros,45e6);
+  assert.equal(gift.startsAt,premium.endsAt);
+  assert.equal(db.factoryBook?.entries[1].giftStartsAt,premium.endsAt);
+  assert.throws(()=>membershipSummary(db,{workspaceId:foreign.workspaceId,userId}));
+  assert.deepEqual(membershipSummary(db,local,Date.parse(gift.endsAt)).keyGifts,[]);
+});
+
+test("missing wallet, disabled owner, company or withdrawn release cannot consume a factory gift",async()=>{
+  const {service,db,wx,start,scan}=giftedFixture();
+  const old=await start();await wx(old.session);await service.finish(old.proof);
+  const {proof,session}=await scan(1);await wx(session);
+  const before=structuredClone(db);
+  for (const change of [
+    (d:Database)=>{d.powerAccounts[0].workspaceId="other";},
+    (d:Database)=>{d.workspaceMembers[0].status="disabled";},
+    (d:Database)=>{d.workspaces[0].kind="company";},
+    (d:Database)=>{delete d.factoryBook!.entries[1].readyAt;}
+  ]) {
+    change(db);
+    const snapshot=structuredClone(db);
+    await assert.rejects(service.finish(proof));
+    assert.deepEqual(db,snapshot);
+    assert.equal("keyGift" in service.screen(session),false);
+    Object.assign(db,structuredClone(before));
+  }
+  assert.equal((await service.finish(proof)).status,"active");
+  assert.ok(db.factoryBook!.entries[1].giftGrantedAt);
+  assert.equal(db.powerAccounts[0].membershipPeriods?.length,1);
 });

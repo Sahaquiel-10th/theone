@@ -7,6 +7,7 @@ import { activationReserved, recordReferralActivation } from "./referrals.js";
 import { activationTrust } from "./oneActivationTrust.js";
 import { computerHash, trustedComputer } from "./oneKeyMedia.js";
 import { activeSessionKey, keySessionRole } from "./oneKeyAccess.js";
+import { grantFactoryMembership } from "./memberships.js";
 
 type Trust = { appId: string; verificationKey: string; grants: readonly {serial: string; digest: string}[] };
 type Input = Record<string, unknown>;
@@ -15,7 +16,7 @@ type Target = ({kind:"computer";volumeUUID:string;publicKey:string} & Owner) |
   {kind:"device"; volumeUUID?:string; serial: string; publicKey: string; installationId: string} | ({kind:"link"} & Owner);
 type Session = {
   id: string; scene: string; displayCode: string; nonce: string; expires: number;
-  target: Target; subject?: string; active?: Owner; recovering?: boolean; awaitingLink?: boolean;
+  target: Target; subject?: string; active?: Owner & {keyGift?:boolean}; recovering?: boolean; awaitingLink?: boolean;
 };
 const hash = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
 const token = (size = 18) => crypto.randomBytes(size).toString("base64url");
@@ -207,10 +208,14 @@ export class OneActivation {
     const s=this.open({kind:"link",...scope});
     return {status:"pending" as const,scene:s.scene,displayCode:s.displayCode};
   }
-  screen({scene,displayCode}:Input) {
+  screen({scene,displayCode}:Input): {
+    status:"expired" | "active" | "confirmed" | "pending";
+    kind?:Target["kind"]; expiresAt?:string; keyGift?:true;
+  } {
     const s=this.byScene(scene);
     if(!s || displayCode!==s.displayCode) return {status:"expired" as const};
-    return {status:s.active?"active":s.subject?"confirmed":"pending",kind:s.target.kind,expiresAt:new Date(s.expires).toISOString()};
+    return {status:s.active?"active":s.subject?"confirmed":"pending",kind:s.target.kind,expiresAt:new Date(s.expires).toISOString(),
+      ...(s.active?.keyGift?{keyGift:true}:{})};
   }
   private verifiedSubject(b:Input, signature:unknown) {
     const {action,scene,appId,openId,displayCode,timestamp,requestId}=b;
@@ -317,11 +322,12 @@ export class OneActivation {
       db.auditLogs.push({id:uid("aud"),actorUserId:userId,workspaceId,action:"one-key.activated",
         targetType:"device",targetId:deviceId,createdAt:at});
       if(!t.volumeUUID)recordReferralActivation(db,t.serial,user,at);
-      return {deviceId,workspaceId,userId,installationId};
+      const keyGift=Boolean(t.volumeUUID) && grantFactoryMembership(db,deviceId,Date.parse(at));
+      return {deviceId,workspaceId,userId,installationId,keyGift};
     });
     if(result === "pending") return {status:"pending"};
     if(!result) return {status:"revoked"};
-    s.active=result;
+    s.active??=result;
     return {status:"active",deviceId:result.deviceId};
   }
 }

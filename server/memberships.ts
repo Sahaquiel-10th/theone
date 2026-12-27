@@ -95,6 +95,30 @@ export function grantMembership(db: Database, order: RechargeOrder, at=Date.now(
   order.membershipActivatedAt=account.updatedAt;
   db.auditLogs.push({id:uid('aud'),workspaceId:order.workspaceId,action:'membership.activated',targetType:'recharge_order',targetId:order.id,details:{productId:product.id,startsAt:new Date(starts).toISOString(),months:product.months},createdAt:account.updatedAt});
 }
+const keyGiftPrefix = 'one-key-gift:';
+/** Called in the first activation transaction. The station owns the issue record;
+ * the activated Key's personal owner receives the membership. No sale or credit. */
+export function grantFactoryMembership(db: Database, deviceId: string, at: number) {
+  const device = db.oneKeyDevices.find(d=>d.id===deviceId && d.status==='active' && d.accessScope==='personal');
+  const book = db.factoryBook;
+  if (!device?.volumeUUID || !book) throw new Error('请核对激活设备');
+  const entry = book.entries.find(e=>e.serial===device.serialNumber && e.volumeUUID===device.volumeUUID && e.readyAt);
+  if (!entry) throw new Error('制盘记录未确认');
+  if (entry.gift!=='standard-monthly' || entry.giftGrantedAt) return false;
+  const account = membershipAccount(db,device);
+  const product = products(catalog(db)).find(p=>p.id==='standard-monthly')!;
+  const source = keyGiftPrefix + device.id;
+  const starts = appendMembershipPeriods(account,product,source,at);
+  if (starts===undefined) throw new Error('会员赠送记录不一致');
+  entry.giftGrantedAt = new Date(at).toISOString();
+  entry.giftStartsAt = new Date(starts).toISOString();
+  entry.giftEndsAt = new Date(monthAnniversary(starts,product.months)).toISOString();
+  book.revision++;
+  db.auditLogs.push({id:uid('aud'),workspaceId:account.workspaceId,actorUserId:account.userId,
+    action:'membership.key.gift.granted',targetType:'device',targetId:device.id,createdAt:entry.giftGrantedAt,
+    details:{productId:product.id,months:product.months,startsAt:entry.giftStartsAt,endsAt:entry.giftEndsAt}});
+  return true;
+}
 /** One gift per existing person, in one owned personal wallet. No fake purchase or wallet credit. */
 export function activateMembershipOnly(db: Database, at=Date.now()) {
   const campaignId='2026-10-membership-only-welcome';
@@ -125,10 +149,14 @@ export function activateKeyMembership(db:Database, scope:{workspaceId:string;use
 }
 export function membershipSummary(db:Database, scope:{workspaceId:string;userId:string}, at=Date.now()) {
   const account=membershipAccount(db,scope),current=activePeriod(account,at);
+  // A later upgrade can postpone gift dates. Show the actual personal schedule.
+  const keyGifts=(account.membershipPeriods??[]).filter(p=>p.orderId?.startsWith(keyGiftPrefix) && Date.parse(p.endsAt)>at)
+    .map(p=>({startsAt:p.startsAt,endsAt:p.endsAt}));
   const reserved=current ? (account.powerHolds??[]).flatMap(h=>h.periods).filter(p=>p.id===current.id).reduce((n,p)=>n+p.amountMicros,0):0;
   const remaining=current?Math.max(0,current.remainingMicros-reserved):0;
   const config=catalog(db);
   return {welcomeGift:account.membershipWelcomeGift??null,enabled:config.enabled,products:config.enabled?products(config):[],annualDiscountPercent:config.annualDiscountBps/100,active:current?{tier:current.tier,remainingPercent:Math.round(remaining/current.grantedMicros*1000)/10,resetsAt:current.endsAt}:null,
+    keyGifts,
     permanentPowerMicros:account.balanceMicros,
     withdrawablePowerMicros:Math.max(0,Math.min(account.balanceMicros-(account.paidBalanceMicros??0),account.withdrawableBalanceMicros??0)),
     withdrawalsEnabled:false,
