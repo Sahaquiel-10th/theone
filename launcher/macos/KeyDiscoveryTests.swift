@@ -3,7 +3,7 @@ import Darwin
 
 @main
 struct KeyDiscoveryTests {
-    static func main() {
+    static func main() throws {
         precondition(isCredentialPermissionDenied(NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoPermissionError)))
         precondition(isCredentialPermissionDenied(NSError(domain: NSPOSIXErrorDomain, code: 13)))
         precondition(isCredentialPermissionDenied(NSError(domain: NSCocoaErrorDomain, code: 256, userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: 1)])))
@@ -53,6 +53,36 @@ struct KeyDiscoveryTests {
         precondition(flock(legacy, LOCK_EX | LOCK_NB) == 0)
         precondition(flock(repaired, LOCK_EX | LOCK_NB) == 0, "offline legacy lock must not block repaired resident")
         precondition(flock(duplicate, LOCK_EX | LOCK_NB) != 0, "two repaired residents cannot own the same Key")
+        let validRoot = try KeyMedia.root(original)
+        precondition(validRoot.path == "/Volumes/TESTONLYONE")
+        for invalid in [portable, directory.appendingPathComponent(".one/credential.json"),
+                        URL(fileURLWithPath: "/Volumes/TESTONLYONE/folder/.one/credential.json"),
+                        URL(fileURLWithPath: "/Volumes/TESTONLYONE/wrong/credential.json")] {
+            precondition((try? KeyMedia.root(invalid)) == nil)
+        }
+        let mediaFile = directory.appendingPathComponent("media.json")
+        let uuid = "81DE3249-6B29-35D4-8C46-829CE4AC7FC7"
+        let fixture: [String: Any] = ["version": 1, "volumeUUID": uuid, "serial": "ONE-USB-F261227-0001"]
+        let legacyMedia = try KeyMedia.readBinding(in: directory) { fatalError("legacy USB must not require FAT") }
+        precondition(legacyMedia == nil)
+        try JSONSerialization.data(withJSONObject: fixture).write(to: mediaFile)
+        let media = try KeyMedia.readBinding(in: directory) { uuid.lowercased() }
+        precondition(media?.volumeUUID == uuid)
+        func expectRejection(_ actual: String?) {
+            do {
+                _ = try KeyMedia.readBinding(in: directory) { actual }
+                fatalError("an invalid or copied binding must not be treated as legacy")
+            } catch KeyMediaError.changed {} catch { fatalError("unexpected rejection") }
+        }
+        expectRejection(nil)
+        expectRejection(UUID().uuidString)
+        for data in [Data(), Data("{}".utf8), Data(repeating: 65, count: 4097)] {
+            try data.write(to: mediaFile)
+            expectRejection(uuid)
+        }
+        try FileManager.default.removeItem(at: mediaFile)
+        try FileManager.default.createSymbolicLink(at: mediaFile, withDestinationURL: directory.appendingPathComponent("missing"))
+        expectRejection(uuid)
         print("Key discovery isolation tests passed")
     }
 }

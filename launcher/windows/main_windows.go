@@ -37,6 +37,7 @@ var updatePublicKeyRaw = ""
 var errPresenceResume = errors.New("presence monitor resumed")
 
 type deviceCredential struct {
+	VolumeUUID    string `json:"volumeUUID,omitempty"`
 	Version       int    `json:"version"`
 	DeviceID      string `json:"deviceId"`
 	PrivateKeyRaw string `json:"privateKeyRaw"`
@@ -87,6 +88,7 @@ type runtimeUpdateInstalled struct {
 func (installed *runtimeUpdateInstalled) Error() string { return "ONE runtime update installed" }
 
 type socketResponse struct {
+	VolumeUUID     string   `json:"volumeUUID,omitempty"`
 	Type           string   `json:"type"`
 	ChallengeID    string   `json:"challengeId"`
 	Signature      string   `json:"signature"`
@@ -139,6 +141,8 @@ func main() {
 		var err error
 		if credentialPath == "" {
 			credentialPath, err = findCredential()
+		} else if source, sourceErr := os.Executable(); sourceErr != nil || !strings.EqualFold(credentialPath, filepath.Join(filepath.Dir(source), ".one", "credential.json")) {
+			err = errNotUSB
 		}
 		if err == nil {
 			var credential deviceCredential
@@ -177,6 +181,18 @@ func run(expectedDeviceID string) error {
 		return err
 	}
 	defer control.close()
+	// Ask once per explicit start, before either takeover or the live socket.
+	// Reconnect attempts never open a new browser tab.
+	path := argumentValue("--credential-path")
+	if path == "" || expectedDeviceID == "" {
+		return errNotUSB
+	}
+	if err = confirmWindowsComputer(path, expectedDeviceID, control); err != nil {
+		if !control.bind(nil) {
+			return nil
+		}
+		return err
+	}
 	lock, acquired, err := acquireResidentLock(expectedDeviceID)
 	if err != nil {
 		return err
@@ -428,6 +444,14 @@ func launchResidentCopy(deviceID, credentialPath string) error {
 			return errors.New("无法完成 ONE 在场检测器安装")
 		}
 	}
+	pending, available, err := acquireNamedResidentLock(residentMutexName("activation:" + strings.ToUpper(credentialPath)))
+	if err != nil {
+		return err
+	}
+	if !available {
+		return errors.New("请在已经打开的 ONE 页面中完成微信确认。")
+	}
+	pending.close()
 	if err := stopMachineResidents(installDirectory); err != nil {
 		return err
 	}
@@ -459,6 +483,67 @@ func launchResidentCopy(deviceID, credentialPath string) error {
 	return errors.New("ONE 尚未启动成功，请重新打开 U 盘中的 ONE；不会启动第二个驻留程序")
 }
 
+func windowsActivation(path string) (keyActivation, error) {
+	media, err := checkUSB(path)
+	if err != nil {
+		return keyActivation{}, err
+	}
+	return keyActivation{
+		credential: path, media: media, moveExclusive: moveActivationFile, post: activationPost, pause: time.Sleep,
+		checkMedia: func() error {
+			current, err := checkUSB(path)
+			if err != nil || current != media {
+				return errMediaChanged
+			}
+			return nil
+		},
+		open: func(page string) error {
+			return exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", page).Start()
+		},
+	}, nil
+}
+
+func confirmWindowsComputer(path, device string, control *machineControl) error {
+	activation, err := windowsActivation(path)
+	if err != nil {
+		return err
+	}
+	current, err := loadCredential(path, device)
+	if err != nil {
+		return err
+	}
+	if current.VolumeUUID == "" {
+		return nil
+	}
+	if current.VolumeUUID != activation.media.VolumeUUID {
+		return errMediaChanged
+	}
+	lock, acquired, err := acquireNamedResidentLock(residentMutexName("activation:" + strings.ToUpper(path)))
+	if err != nil {
+		return err
+	}
+	if !acquired {
+		return errors.New("请在已经打开的 ONE 页面中完成微信确认。")
+	}
+	defer lock.close()
+	installation, err := installationID()
+	if err != nil {
+		return err
+	}
+	activation.pause = control.pause
+	return activation.confirmComputer(installation, device, func() (ed25519.PrivateKey, error) {
+		found, err := loadCredential(path, device)
+		if !control.bind(nil) || err != nil || found != current {
+			return nil, errMediaChanged
+		}
+		seed := activationBytes32(found.PrivateKeyRaw)
+		if seed == nil {
+			return nil, errActivationChanged
+		}
+		return ed25519.NewKeyFromSeed(seed), nil
+	})
+}
+
 func findCredential() (string, error) {
 	// A portable double-click belongs to this drive. Other drives may only be
 	// searched later by an installed resident with a known device ID.
@@ -469,18 +554,16 @@ func findCredential() (string, error) {
 	}
 	directory := filepath.Dir(executable)
 	path := filepath.Join(directory, ".one", "credential.json")
+	activation, err := windowsActivation(path)
+	if err != nil {
+		return "", err
+	}
 	if !activationAbsent(path) {
 		return path, nil
 	}
 	if filepath.Dir(directory) != directory || len(filepath.VolumeName(directory)) != 2 ||
 		hasArgument("--one-update-resume") || hasArgument("--device-id") || hasArgument("--credential-path") {
 		return "", missing
-	}
-	activation := keyActivation{
-		credential: path, moveExclusive: moveActivationFile, post: activationPost, pause: time.Sleep,
-		open: func(page string) error {
-			return exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", page).Start()
-		},
 	}
 	if !activation.required() {
 		return "", missing
@@ -538,7 +621,15 @@ func findCredentialForDevice(expectedDeviceID string) string {
 }
 
 func loadCredential(path string, expectedDeviceID string) (deviceCredential, error) {
-	data, err := os.ReadFile(path)
+	media, err := checkUSB(path)
+	if err != nil {
+		return deviceCredential{}, err
+	}
+	return readCredential(path, expectedDeviceID, media)
+}
+
+func readCredential(path, expectedDeviceID string, media keyMedia) (deviceCredential, error) {
+	data, err := activationRead(path)
 	if err != nil {
 		return deviceCredential{}, errors.New("ONE Key 已拔出或凭证不存在")
 	}
@@ -552,6 +643,13 @@ func loadCredential(path string, expectedDeviceID string) (deviceCredential, err
 	if expectedDeviceID != "" && credential.DeviceID != expectedDeviceID {
 		return deviceCredential{}, errors.New("ONE Key 凭证不匹配")
 	}
+	if credential.VolumeUUID != "" && credential.VolumeUUID != media.VolumeUUID {
+		return deviceCredential{}, errMediaChanged
+	}
+	if media.VolumeUUID != "" && credential.ServerBaseURL != activationOrigin {
+		return deviceCredential{}, errMediaChanged
+	}
+	credential.VolumeUUID = media.VolumeUUID
 	parsed, err := url.Parse(credential.ServerBaseURL)
 	if err != nil || (parsed.Scheme != "https" && parsed.Hostname() != "localhost") {
 		return deviceCredential{}, errors.New("ONE 服务地址无效")
@@ -564,6 +662,10 @@ func signNonce(nonce, credentialPath, deviceID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return credential.sign(nonce)
+}
+
+func (credential deviceCredential) sign(nonce string) (string, error) {
 	privateSeed, err := base64.RawURLEncoding.DecodeString(credential.PrivateKeyRaw)
 	if err != nil || len(privateSeed) != ed25519.SeedSize {
 		return "", errors.New("ONE Key 私钥格式无效")
@@ -578,6 +680,10 @@ func signNonce(nonce, credentialPath, deviceID string) (string, error) {
 
 func connectLauncher(base, credentialPath, deviceID string) (*websocket.Conn, error) {
 	computerID, err := installationID()
+	if err != nil {
+		return nil, err
+	}
+	mounted, err := loadCredential(credentialPath, deviceID)
 	if err != nil {
 		return nil, err
 	}
@@ -616,7 +722,7 @@ func connectLauncher(base, credentialPath, deviceID string) (*websocket.Conn, er
 		connection.Close()
 		return nil, err
 	}
-	if err := connection.WriteJSON(socketResponse{Type: "auth_response", ChallengeID: challenge.ChallengeID, Signature: signature, Capabilities: launcherCapabilities(), Platform: "windows", Architecture: "amd64", Version: version, UpdateProtocol: 1}); err != nil {
+	if err := connection.WriteJSON(socketResponse{Type: "auth_response", VolumeUUID: mounted.VolumeUUID, ChallengeID: challenge.ChallengeID, Signature: signature, Capabilities: launcherCapabilities(), Platform: "windows", Architecture: "amd64", Version: version, UpdateProtocol: 1}); err != nil {
 		connection.Close()
 		return nil, errors.New("ONE 在线验证发送失败")
 	}
@@ -638,14 +744,14 @@ func connectLauncher(base, credentialPath, deviceID string) (*websocket.Conn, er
 }
 
 func serveProofs(connection *websocket.Conn, credentialPath, deviceID string) (result error) {
-	return serveProofsWithInstaller(connection, credentialPath, deviceID, installRuntimeUpdate)
+	return serveProofsWithInstaller(connection, credentialPath, deviceID, loadCredential, installRuntimeUpdate)
 }
 
-func serveProofsWithInstaller(connection *websocket.Conn, credentialPath, deviceID string, install func(runtimeUpdateArtifact, string, func(string)) error) (result error) {
-	return serveProofsWithWorkspaceChooser(connection, credentialPath, deviceID, install, chooseWorkspace, chooseProjectWorkspace)
+func serveProofsWithInstaller(connection *websocket.Conn, credentialPath, deviceID string, load func(string, string) (deviceCredential, error), install func(runtimeUpdateArtifact, string, func(string)) error) (result error) {
+	return serveProofsWithWorkspaceChooser(connection, credentialPath, deviceID, load, install, chooseWorkspace, chooseProjectWorkspace)
 }
 
-func serveProofsWithWorkspaceChooser(connection *websocket.Conn, credentialPath, deviceID string, install func(runtimeUpdateArtifact, string, func(string)) error, choose func() (string, error), projectChooser ...func() (string, error)) (result error) {
+func serveProofsWithWorkspaceChooser(connection *websocket.Conn, credentialPath, deviceID string, load func(string, string) (deviceCredential, error), install func(runtimeUpdateArtifact, string, func(string)) error, choose func() (string, error), projectChooser ...func() (string, error)) (result error) {
 	chooseProject := choose
 	if len(projectChooser) > 0 {
 		chooseProject = projectChooser[0]
@@ -687,7 +793,7 @@ func serveProofsWithWorkspaceChooser(connection *websocket.Conn, credentialPath,
 					return
 				}
 				lastTick = now
-				if !fileExists(credentialPath) {
+				if _, err := load(credentialPath, deviceID); err != nil {
 					invalidate()
 					connection.Close()
 					close(removed)
@@ -744,7 +850,7 @@ func serveProofsWithWorkspaceChooser(connection *websocket.Conn, credentialPath,
 						return errors.New("本机连接已断开")
 					default:
 					}
-					_, err := loadCredential(credentialPath, deviceID)
+					_, err := load(credentialPath, deviceID)
 					return err
 				})
 				if err != nil {
@@ -758,7 +864,11 @@ func serveProofsWithWorkspaceChooser(connection *websocket.Conn, credentialPath,
 		}
 		switch message.Type {
 		case "request_challenge":
-			signature, err := signNonce(message.Nonce, credentialPath, deviceID)
+			mounted, err := load(credentialPath, deviceID)
+			if err != nil {
+				return err
+			}
+			signature, err := mounted.sign(message.Nonce)
 			if err != nil {
 				return err
 			}
@@ -790,7 +900,7 @@ func serveProofsWithWorkspaceChooser(connection *websocket.Conn, credentialPath,
 						return errors.New("本机连接已断开，请重新连接后选择工作文件夹")
 					default:
 					}
-					_, err := loadCredential(credentialPath, deviceID)
+					_, err := load(credentialPath, deviceID)
 					return err
 				})
 				response := map[string]any{"type": "local_ready", "taskId": "device_settings", "requestId": request.RequestID, "targetName": selected, "output": selected}
@@ -1000,6 +1110,14 @@ func copyFile(source string, destination string) error {
 }
 
 func installRuntimeUpdate(artifact runtimeUpdateArtifact, credentialPath string, progress func(string)) error {
+	original, err := loadCredential(credentialPath, "")
+	if err != nil {
+		return err
+	}
+	validTarget := func() bool {
+		current, err := loadCredential(credentialPath, original.DeviceID)
+		return err == nil && current == original
+	}
 	credentialBefore, err := os.ReadFile(credentialPath)
 	if err != nil {
 		return errors.New("请确认 ONE Key 仍然插着")
@@ -1016,6 +1134,9 @@ func installRuntimeUpdate(artifact runtimeUpdateArtifact, credentialPath string,
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("下载 ONE 更新失败（%d）", response.StatusCode)
+	}
+	if !validTarget() {
+		return errMediaChanged
 	}
 	volumeRoot := filepath.Dir(filepath.Dir(credentialPath))
 	target := filepath.Join(volumeRoot, "ONE for Windows.exe")
@@ -1038,7 +1159,7 @@ func installRuntimeUpdate(artifact runtimeUpdateArtifact, credentialPath string,
 		return errors.New("ONE 更新文件校验失败")
 	}
 	credentialAfter, err := os.ReadFile(credentialPath)
-	if err != nil || !bytes.Equal(credentialBefore, credentialAfter) {
+	if err != nil || !bytes.Equal(credentialBefore, credentialAfter) || !validTarget() {
 		_ = os.Remove(staging)
 		return errors.New("ONE Key 凭证状态发生变化，更新已停止")
 	}
@@ -1054,10 +1175,10 @@ func installRuntimeUpdate(artifact runtimeUpdateArtifact, credentialPath string,
 		_ = os.Remove(staging)
 		return errors.New("无法备份当前 Windows 启动器")
 	}
-	credential, err := loadCredential(credentialPath, "")
-	if err != nil {
-		return errors.New("ONE Key 已拔出，更新已暂停")
+	if !validTarget() {
+		return errMediaChanged
 	}
+	credential := original
 	journal, err := windowsRecoveryJournal(credential.DeviceID)
 	if err != nil {
 		return err
@@ -1086,6 +1207,9 @@ func windowsRecoveryJournal(deviceID string) (string, error) {
 	return filepath.Join(root, "ONE", "runtime-recovery-"+hex.EncodeToString(digest[:])+".json"), nil
 }
 func recoverWindowsRuntime(credential, deviceID string) error {
+	if _, err := loadCredential(credential, deviceID); err != nil {
+		return err
+	}
 	journal, err := windowsRecoveryJournal(deviceID)
 	if err != nil {
 		return err
@@ -1614,10 +1738,15 @@ func openLoginPage(base, credentialPath, deviceID string) error {
 	if err != nil {
 		return err
 	}
+	mounted, err := loadCredential(credentialPath, deviceID)
+	if err != nil {
+		return err
+	}
 	challengeBody := struct {
+		VolumeUUID     string `json:"volumeUUID,omitempty"`
 		DeviceID       string `json:"deviceId"`
 		InstallationID string `json:"installationId"`
-	}{deviceID, computerID}
+	}{mounted.VolumeUUID, deviceID, computerID}
 	var challenge struct {
 		ChallengeID string `json:"challengeId"`
 		Nonce       string `json:"nonce"`

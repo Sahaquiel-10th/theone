@@ -382,3 +382,26 @@ test("keeps one resident per Key and computer while allowing a newer runtime to 
   await presence.close();
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
 });
+
+test("factory WS verifies media and trusted installation even with a valid device signature",async()=>{
+  const {computerHash}=await import("./oneKeyMedia.js");
+  const pair=crypto.generateKeyPairSync("ed25519"),volumeUUID=crypto.randomUUID().toUpperCase();
+  const device={id:"test-factory",workspaceId:"w",userId:"u",status:"active",serialNumber:"ONE-USB-F261227-0001",
+    volumeUUID,trustedInstallations:[computerHash(installationId)],publicKey:pair.publicKey.export({type:"spki",format:"pem"}).toString()};
+  const presence=new OneKeyPresence({read:async()=>({oneKeyDevices:[device]})} as any);
+  const server=createServer();presence.attach(server);server.listen(0,"127.0.0.1");await once(server,"listening");
+  const address=server.address();assert.ok(address && typeof address!=="string");
+  try{
+    for(const [installation,volume,ok] of [[installationId,undefined,false],[installationId,"copied",false],
+      ["b".repeat(32),volumeUUID,false],[installationId,volumeUUID,true]] as const) {
+      const socket:WebSocket=new WebSocket("ws://127.0.0.1:"+address.port+"/api/one-key/launcher?deviceId=test-factory&installationId="+installation);
+      const [raw]=await once(socket,"message"),auth=JSON.parse(raw.toString());
+      const result:Promise<unknown[]>=once(socket,ok?"message":"close");
+      socket.send(JSON.stringify({type:"auth_response",challengeId:auth.challengeId,volumeUUID:volume,signature:sign(pair.privateKey,auth.nonce)}));
+      const [message]=await result;
+      if(ok)assert.equal(JSON.parse(String(message)).type,"ready");
+      else assert.equal(message,4003);
+      socket.terminate();
+    }
+  }finally{server.close();}
+});

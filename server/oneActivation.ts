@@ -5,12 +5,14 @@ import { hashPassword, uid } from "./security.js";
 import { validInstallationId } from "./oneKeyInstallation.js";
 import { activationReserved, recordReferralActivation } from "./referrals.js";
 import { activationTrust } from "./oneActivationTrust.js";
+import { computerHash, trustedComputer } from "./oneKeyMedia.js";
 import { activeSessionKey, keySessionRole } from "./oneKeyAccess.js";
 
 type Trust = { appId: string; verificationKey: string; grants: readonly {serial: string; digest: string}[] };
 type Input = Record<string, unknown>;
 type Owner = {userId: string; workspaceId: string; deviceId: string; installationId: string};
-type Target = {kind:"device"; serial: string; publicKey: string; installationId: string} | ({kind:"link"} & Owner);
+type Target = ({kind:"computer";volumeUUID:string;publicKey:string} & Owner) |
+  {kind:"device"; volumeUUID?:string; serial: string; publicKey: string; installationId: string} | ({kind:"link"} & Owner);
 type Session = {
   id: string; scene: string; displayCode: string; nonce: string; expires: number;
   target: Target; subject?: string; active?: Owner; recovering?: boolean; awaitingLink?: boolean;
@@ -35,7 +37,7 @@ function owner(db: Database, id: string, workspaceId: string) {
     "IDENTITY_CONFLICT", 409);
   return user;
 }
-function checkKey(db: Database, scope: Owner, purpose: "link" | "device") {
+function checkKey(db: Database, scope: Owner, purpose: Target["kind"]) {
   const device = activeSessionKey(db, scope.userId, scope.workspaceId, scope.deviceId);
   guard(device && validInstallationId(scope.installationId), "UNAVAILABLE", 409);
   const user = owner(db, scope.userId, scope.workspaceId);
@@ -89,7 +91,9 @@ export class OneActivation {
   private open(target:Target) {
     this.prune();
     const prior = [...this.sessions.values()].find(({target:t})=>t.kind==="device" && target.kind==="device"
-      ? t.serial===target.serial : t.kind==="link" && target.kind==="link" && t.userId===target.userId);
+      ? t.serial===target.serial : t.kind==="link" && target.kind==="link" ? t.userId===target.userId :
+        t.kind==="computer" && target.kind==="computer" && t.deviceId===target.deviceId &&
+        t.installationId===target.installationId);
     if (prior) {
       guard(JSON.stringify(prior.target)===JSON.stringify(target),"ALREADY_CLAIMED",409);
       return prior;
@@ -104,35 +108,98 @@ export class OneActivation {
     this.prune();
     return [...this.sessions.values()].find(s=>s.scene===scene && !s.recovering);
   }
+  private grant(db:Database,ticket:string,volumeUUID:unknown) {
+    const digest=hash(ticket), serial=this.serialByDigest.get(digest);
+    if(serial)return {serial,volumeUUID:undefined};
+    const entry=db.factoryBook?.entries.find(e=>e.digest===digest);
+    if(entry?.readyAt && entry.volumeUUID && entry.volumeUUID===volumeUUID)
+      return {serial:entry.serial,volumeUUID:entry.volumeUUID};
+  }
   // A QC read must never open a session, reserve a ticket or disclose its owner.
-  async check({ticket}:Input) {
+  async check({ticket,volumeUUID}:Input) {
     guard(encoded(ticket,32));
-    const serial=this.serialByDigest.get(hash(ticket));
+    const db=await this.store.read(), grant=this.grant(db,ticket,volumeUUID);
     const unavailable={status:"unavailable"} as const;
-    if (!serial) return unavailable;
-    const db=await this.store.read();
+    if (!grant) return unavailable;
+    const {serial}=grant;
     this.prune();
-    if (activationReserved(db,serial)||db.oneKeyDevices.some(d=>d.serialNumber.trim().normalize("NFKC").toUpperCase()===serial.toUpperCase()) ||
+    if ((!grant.volumeUUID && activationReserved(db,serial)) ||
+        db.oneKeyDevices.some(d=>d.serialNumber.trim().normalize("NFKC").toUpperCase()===serial.toUpperCase()) ||
         [...this.sessions.values()].some(s=>s.target.kind==="device" && s.target.serial===serial)) {
       return unavailable;
     }
     return {status:"ready",serial} as const;
   }
-  async start({ticket,publicKeyRaw,installationId}:Input) {
+  async start({ticket,publicKeyRaw,installationId,volumeUUID}:Input) {
     guard(encoded(ticket,32) && encoded(publicKeyRaw,32) && validInstallationId(installationId));
-    const serial=this.serialByDigest.get(hash(ticket));
-    guard(serial,"UNAUTHORIZED",403);
+    const db=await this.store.read(), grant=this.grant(db,ticket,volumeUUID);
+    guard(grant,"UNAUTHORIZED",403);
+    const {serial}=grant;
     const publicKey=crypto.createPublicKey({format:"jwk",key:{kty:"OKP",crv:"Ed25519",x:publicKeyRaw}})
       .export({format:"pem",type:"spki"}).toString();
-    const db=await this.store.read();
-    guard(!activationReserved(db,serial),"ALREADY_CLAIMED",409);
+    guard(grant.volumeUUID || !activationReserved(db,serial),"ALREADY_CLAIMED",409);
     const device=db.oneKeyDevices.find(d=>d.serialNumber.toLowerCase()===serial.toLowerCase());
-    if(device) guard(device.status==="active" && device.publicKey===publicKey,"ALREADY_CLAIMED",409);
+    if(device) guard(device.status==="active" && device.publicKey===publicKey &&
+      device.volumeUUID===grant.volumeUUID,"ALREADY_CLAIMED",409);
     guard(!db.oneKeyDevices.some(d=>d.publicKey===publicKey && d.id!==device?.id),"ALREADY_CLAIMED",409);
-    const s=this.open({kind:"device",serial,installationId,publicKey});
+    const s=this.open({kind:"device",...grant,installationId,publicKey});
     if(device && !s.subject) s.recovering=true;
     return {activationId:s.id,nonce:s.nonce,scene:s.scene,displayCode:s.displayCode,
       expiresAt:new Date(s.expires).toISOString(),alreadyActive:Boolean(device)};
+  }
+  async computerStart({deviceId,installationId,volumeUUID,nonce,signature}:Input) {
+    guard(typeof deviceId==="string" && validInstallationId(installationId) &&
+      typeof volumeUUID==="string" && encoded(nonce,18) && encoded(signature,64));
+    const db=await this.store.read();
+    const device=db.oneKeyDevices.find(d=>d.id===deviceId && d.status==="active");
+    guard(device && device.volumeUUID && device.volumeUUID===volumeUUID,"UNAUTHORIZED",403);
+    const msg=["ONE-COMPUTER-V1",deviceId,installationId,volumeUUID,nonce].join("\n");
+    guard(crypto.verify(null,Buffer.from(msg),device.publicKey,Buffer.from(signature,"base64url")),"UNAUTHORIZED",403);
+    const {userId,workspaceId,publicKey}=device;
+    guard(owner(db,userId,workspaceId).wechatBinding?.workspaceId===workspaceId,"IDENTITY_CONFLICT",409);
+    this.prune();
+    const key="computer:"+deviceId+":"+nonce;
+    guard(!this.receipts.has(key),"UNAUTHORIZED",403);
+    guard(this.receipts.size<10000,"RATE_LIMIT",429);
+    this.receipts.set(key,this.now()+ttl);
+    if(trustedComputer(device,installationId))return {status:"trusted" as const};
+    const s=this.open({kind:"computer",userId,workspaceId,deviceId,installationId,volumeUUID,publicKey});
+    return {status:"pending" as const,activationId:s.id,nonce:s.nonce,scene:s.scene,
+      displayCode:s.displayCode,expiresAt:new Date(s.expires).toISOString()};
+  }
+  async computerFinish({activationId,installationId,signature}:Input) {
+    guard(encoded(activationId,18) && validInstallationId(installationId) && encoded(signature,64));
+    this.prune();
+    const s=this.sessions.get(activationId);
+    if(!s)return {status:"expired"};
+    const t=s.target;
+    guard(t.kind==="computer" && t.installationId===installationId,"UNAUTHORIZED",403);
+    const msg=["ONE-ACTIVATE-V1",s.id,installationId,s.nonce].join("\n");
+    guard(crypto.verify(null,Buffer.from(msg),t.publicKey,Buffer.from(signature,"base64url")),"UNAUTHORIZED",403);
+    const {userId,workspaceId,deviceId}=t;
+    const current=(db:Database)=>{
+      const device=activeSessionKey(db,userId,workspaceId,deviceId);
+      if(!device || device.volumeUUID!==t.volumeUUID || device.publicKey!==t.publicKey)return;
+      const user=owner(db,userId,workspaceId);
+      if(!user.wechatBinding || user.wechatBinding.workspaceId!==workspaceId ||
+        (s.subject && user.wechatBinding.subjectHash!==s.subject))return;
+      return device;
+    };
+    if(!current(await this.store.read()))return {status:"revoked"};
+    if(!s.subject)return {status:"pending"};
+    const confirmed=await this.store.mutate(db=>{
+      const device=current(db);
+      if(!device || this.now()>=s.expires)return false;
+      if(!trustedComputer(device,installationId)) {
+        device.trustedInstallations=[...(device.trustedInstallations??[]),computerHash(installationId)];
+        db.auditLogs.push({id:uid("aud"),actorUserId:userId,workspaceId,action:"one-key.computer.approved",
+          targetType:"device",targetId:deviceId,createdAt:new Date(this.now()).toISOString()});
+      }
+      return true;
+    });
+    if(!confirmed)return {status:"revoked"};
+    s.active={userId,workspaceId,installationId,deviceId};
+    return {status:"active",deviceId};
   }
   async startLink(scope:Owner) {
     const user=checkKey(await this.store.read(),scope,"link");
@@ -172,6 +239,10 @@ export class OneActivation {
       return {status:"active",kind:s.target.kind,oneNumber:user.oneNumber};
     }
     const linked=findLinked(db,subject);
+    if(s.target.kind==="computer") {
+      const user=checkKey(db,s.target,"computer");
+      guard(linked?.id===user.id && user.wechatBinding?.subjectHash===subject,"IDENTITY_CONFLICT",409);
+    }
     if(s.target.kind==="link") {
       const user=checkKey(db,s.target,"link");
       guard((!linked || linked.id===user.id) && (!user.wechatBinding || user.wechatBinding.subjectHash===subject),"IDENTITY_CONFLICT",409);
@@ -209,7 +280,7 @@ export class OneActivation {
     if(!s.subject && !s.recovering) return {status:"pending"};
     const recover=(db:Database)=>{
       const device=db.oneKeyDevices.find(d=>d.serialNumber===t.serial);
-      if(!device || device.status!=="active" || device.publicKey!==t.publicKey) return;
+      if(!device || device.status!=="active" || device.publicKey!==t.publicKey || device.volumeUUID!==t.volumeUUID) return;
       const {id:deviceId,userId,workspaceId}=device;
       const user=owner(db,userId,workspaceId);
       guard(user.wechatBinding && (!s.subject || user.wechatBinding.subjectHash===s.subject),"IDENTITY_CONFLICT",409);
@@ -223,7 +294,9 @@ export class OneActivation {
     guard(subject);
     const result=await this.store.mutate(db=>{
       guard(this.now()<s.expires,"SCENE_EXPIRED",409);
-      guard(!activationReserved(db,t.serial),"ALREADY_CLAIMED",409);
+      if(t.volumeUUID)guard(db.factoryBook?.entries.some(e=>e.serial===t.serial && e.readyAt &&
+        e.volumeUUID===t.volumeUUID),"UNAUTHORIZED",403);
+      else guard(!activationReserved(db,t.serial),"ALREADY_CLAIMED",409);
       if(db.oneKeyDevices.some(d=>d.serialNumber.toLowerCase()===t.serial.toLowerCase()))return recover(db);
       guard(!db.oneKeyDevices.some(d=>d.publicKey===t.publicKey),"ALREADY_CLAIMED",409);
       const at=new Date(this.now()).toISOString();
@@ -239,10 +312,11 @@ export class OneActivation {
       bind(db,user,subject,at);
       const deviceId=uid("dev"),workspaceId=user.defaultWorkspaceId,userId=user.id;
       db.oneKeyDevices.push({id:deviceId,userId,workspaceId,serialNumber:t.serial,accessScope:"personal",
+        ...(t.volumeUUID?{volumeUUID:t.volumeUUID,trustedInstallations:[computerHash(installationId)]}:{}),
         publicKey:t.publicKey,status:"active",createdAt:at});
       db.auditLogs.push({id:uid("aud"),actorUserId:userId,workspaceId,action:"one-key.activated",
         targetType:"device",targetId:deviceId,createdAt:at});
-      recordReferralActivation(db,t.serial,user,at);
+      if(!t.volumeUUID)recordReferralActivation(db,t.serial,user,at);
       return {deviceId,workspaceId,userId,installationId};
     });
     if(result === "pending") return {status:"pending"};

@@ -1,4 +1,5 @@
 import Foundation
+import DiskArbitration
 
 // Permission denial must not look like an unplugged Key: polling a denied
 // credential can repeatedly re-open macOS privacy prompts.
@@ -71,4 +72,76 @@ func saveKeyMountIdentity(_ pin: KeyMountIdentity, defaults: UserDefaults, insta
     guard let data = try? JSONEncoder().encode(pin), data.count <= 16_384 else { return }
     defaults.set(data, forKey: keyMountIdentityStorageKey(deviceId: pin.credential.deviceId, installationId: installationId))
     defaults.synchronize()
+}
+
+enum KeyMediaError: LocalizedError {
+    case notUSB, changed
+    var errorDescription: String? {
+        switch self {
+        case .notUSB: return "请从原来的 ONE Key 根目录打开 ONE。电脑里的副本不能使用。"
+        case .changed: return "这份 ONE 与当前 U 盘不匹配。请插入原来的 ONE Key，从盘里打开 ONE。"
+        }
+    }
+}
+
+// A FAT UUID identifies a format, not a hardware secret. The server also
+// requires the registered UUID, a device proof and a trusted installation.
+struct KeyMedia: Decodable, Equatable {
+    let version: Int
+    let serial: String
+    let volumeUUID: String
+
+    static func root(_ credential: URL) throws -> URL {
+        let path = credential.standardizedFileURL
+        guard credential.isFileURL, path.path == credential.path, path.pathComponents.count == 5,
+              path.path.hasPrefix("/Volumes/"), path.lastPathComponent == "credential.json",
+              path.deletingLastPathComponent().lastPathComponent == ".one" else { throw KeyMediaError.notUSB }
+        return path.deletingLastPathComponent().deletingLastPathComponent()
+    }
+
+    // Only inspect mount metadata here. The portable opener must not itself
+    // read .one or create a second removable-files permission prompt.
+    static func checkUSB(_ credential: URL) throws -> URL {
+        let volume = try root(credential)
+        guard let session = DASessionCreate(nil),
+              let disk = DADiskCreateFromVolumePath(nil, session, volume as CFURL),
+              let description = DADiskCopyDescription(disk) as? [String: Any],
+              let mounted = description[kDADiskDescriptionVolumePathKey as String] as? URL,
+              mounted.path == volume.path else { throw KeyMediaError.notUSB }
+        // Some volume drivers expose device properties only on the parent.
+        let device = description[kDADiskDescriptionDeviceProtocolKey as String] != nil
+            ? description : DADiskCopyWholeDisk(disk).flatMap { DADiskCopyDescription($0) as? [String: Any] }
+        guard device?[kDADiskDescriptionDeviceProtocolKey as String] as? String == "USB",
+              device?[kDADiskDescriptionDeviceInternalKey as String] as? Bool != true else {
+            throw KeyMediaError.notUSB
+        }
+        return volume
+    }
+
+    static func binding(_ credential: URL) throws -> KeyMedia? {
+        let volume = try checkUSB(credential)
+        return try readBinding(in: credential.deletingLastPathComponent(), actual: { mountedKeyVolume(volume).uuid })
+    }
+
+    static func readBinding(in directory: URL, actual: () -> String?) throws -> KeyMedia? {
+        var info = stat()
+        func mode(_ path: URL) throws -> mode_t? {
+            if lstat(path.path, &info) == 0 { return info.st_mode & S_IFMT }
+            if errno == ENOENT { return nil }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        guard try mode(directory) == S_IFDIR else { throw KeyMediaError.changed }
+        if let kind = try mode(directory.appendingPathComponent("credential.json")), kind != S_IFREG {
+            throw KeyMediaError.changed
+        }
+        let file = directory.appendingPathComponent("media.json")
+        guard let kind = try mode(file) else { return nil } // Legacy USB, no factory binding.
+        guard kind == S_IFREG, info.st_size > 0, info.st_size <= 4096,
+              let binding = try? JSONDecoder().decode(KeyMedia.self, from: Data(contentsOf: file)),
+              binding.version == 1, (1...128).contains(binding.serial.utf8.count),
+              binding.serial.range(of: #"\A[A-Za-z0-9_-]+\z"#, options: .regularExpression) != nil,
+              let uuid = UUID(uuidString: binding.volumeUUID), uuid.uuidString == binding.volumeUUID,
+              uuid.uuidString == actual()?.uppercased() else { throw KeyMediaError.changed }
+        return binding
+    }
 }

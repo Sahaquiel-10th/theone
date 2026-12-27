@@ -47,6 +47,7 @@ struct DeviceCredential: Decodable {
     let version: Int
     let deviceId: String
     let privateKeyRaw: String
+    var volumeUUID: String?
     let serverBaseUrl: String
 }
 
@@ -57,7 +58,7 @@ func credentialIdentity(_ credential: DeviceCredential) throws -> KeyCredentialI
         serverBaseUrl: credential.serverBaseUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/")))
 }
 
-struct ChallengeRequest: Encodable { let deviceId: String; let installationId: String }
+struct ChallengeRequest: Encodable { let deviceId: String; let installationId: String; let volumeUUID: String? }
 struct ChallengeResponse: Decodable { let challengeId: String; let nonce: String }
 struct VerifyRequest: Encodable { let signature: String }
 struct VerifyResponse: Decodable { let loginCode: String }
@@ -95,6 +96,7 @@ struct SocketMessage: Decodable {
 }
 struct SocketResponse: Encodable { let type: String; let challengeId: String; let signature: String }
 struct SocketAuthResponse: Encodable {
+    let volumeUUID: String?
     let type: String
     let challengeId: String
     let signature: String
@@ -165,7 +167,9 @@ private let credentialAccessMessage = "macOS 未允许 ONE 读取 Key，自动�
 func loadCredential(_ credentialUrl: URL, expectedDeviceId: String? = nil) throws -> DeviceCredential {
     guard !credentialAccessBlocked else { throw LauncherError.message(credentialAccessMessage) }
     let data: Data
+    let binding: KeyMedia?
     do {
+        binding = try KeyMedia.binding(credentialUrl)
         // fileExists hides permission errors as 'missing'. Read once so that
         // denied access suspends this process instead of entering mount polling.
         data = try Data(contentsOf: credentialUrl)
@@ -176,11 +180,29 @@ func loadCredential(_ credentialUrl: URL, expectedDeviceId: String? = nil) throw
         }
         throw error
     }
-    let credential = try JSONDecoder().decode(DeviceCredential.self, from: data)
+    var credential = try JSONDecoder().decode(DeviceCredential.self, from: data)
+    if let pinned = credential.volumeUUID, binding?.volumeUUID != pinned { throw KeyMediaError.changed }
+    if let binding {
+        guard credential.serverBaseUrl == KeyActivation.origin else { throw KeyMediaError.changed }
+        credential.volumeUUID = binding.volumeUUID
+    }
     guard credential.version == 1, expectedDeviceId == nil || credential.deviceId == expectedDeviceId else {
         throw LauncherError.message("ONE Key 凭证不匹配")
     }
     return credential
+}
+
+func verifiedActivation(_ credential: URL) throws -> KeyActivation {
+    guard !credentialAccessBlocked else { throw LauncherError.message(credentialAccessMessage) }
+    let media: KeyMedia?
+    do { media = try KeyMedia.binding(credential) }
+    catch where isCredentialPermissionDenied(error) {
+        credentialAccessBlocked = true
+        throw LauncherError.message(credentialAccessMessage)
+    }
+    return KeyActivation(credential: credential, volumeUUID: media?.volumeUUID) {
+        guard try KeyMedia.binding(credential) == media else { throw KeyMediaError.changed }
+    }
 }
 
 private var nextVolumeScan = Date.distantPast
@@ -255,7 +277,8 @@ func macRecoveryJournal(deviceId: String) throws -> URL {
 }
 @discardableResult
 func recoverMacRuntimeOnMount(credential: URL, deviceId: String, preferPrevious: Bool = false) throws -> (record: MacRuntimeRecovery, status: String)? {
-    try recoverMacRuntime(credential: credential, journal: macRecoveryJournal(deviceId: deviceId), preferPrevious: preferPrevious) { app in
+    _ = try loadCredential(credential, expectedDeviceId: deviceId)
+    return try recoverMacRuntime(credential: credential, journal: macRecoveryJournal(deviceId: deviceId), preferPrevious: preferPrevious) { app in
         try runProcess("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path])
     }
 }
@@ -269,8 +292,9 @@ func launchResidentCopy() throws {
     _ = installationId()
     guard let source = Bundle.main.executableURL else { throw LauncherError.message("ONE 启动器不完整") }
     let portableCredential = commandLineValue(credentialArgument).map { URL(fileURLWithPath: $0) } ?? Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent(".one/credential.json")
-    guard portableCredential.standardizedFileURL.pathComponents.count == 5, portableCredential.path.hasPrefix("/Volumes/"), portableCredential.lastPathComponent == "credential.json", portableCredential.deletingLastPathComponent().lastPathComponent == ".one" else {
-        throw LauncherError.message("请从 ONE Key 打开启动器")
+    let volume = try KeyMedia.checkUSB(portableCredential)
+    guard Bundle.main.bundleURL.deletingLastPathComponent().standardizedFileURL.path == volume.path else {
+        throw KeyMediaError.notUSB
     }
     try launchResidentExecutable(source: source, version: launcherVersion, credential: portableCredential, resume: CommandLine.arguments.contains("--one-update-resume"))
 }
@@ -459,6 +483,7 @@ func terminalReceiptBaseDirectory() throws -> URL {
 }
 
 func connectLauncher(base: String, credentialUrl: URL, deviceId: String) async throws -> AuthenticatedLauncherConnection {
+    let volumeUUID = try loadCredential(credentialUrl, expectedDeviceId: deviceId).volumeUUID
     // Check private storage before advertising durable receipt capability.
     _ = try terminalReceiptBaseDirectory()
     let task = URLSession.shared.webSocketTask(with: try socketUrl(base: base, deviceId: deviceId))
@@ -481,7 +506,7 @@ func connectLauncher(base: String, credentialUrl: URL, deviceId: String) async t
     #else
     let architecture = "x86_64"
     #endif
-    let response = SocketAuthResponse(type: "auth_response", challengeId: challengeId, signature: signature, architecture: architecture, launcherVersion: launcherVersion)
+    let response = SocketAuthResponse(volumeUUID: volumeUUID, type: "auth_response", challengeId: challengeId, signature: signature, architecture: architecture, launcherVersion: launcherVersion)
     try await task.send(.string(String(decoding: try JSONEncoder().encode(response), as: UTF8.self)))
     try Task.checkCancellation()
     let ready = try JSONDecoder().decode(SocketMessage.self, from: Data(try await receiveText(task).utf8))
@@ -596,7 +621,12 @@ func verifyFATVolumeAfterUpdate(_ volumeRoot: URL) throws {
 }
 
 func installRuntimeUpdate(_ artifact: RuntimeUpdateArtifact, credentialUrl: URL, requestId: String = "", progress: (String) async -> Void) async throws -> URL {
+    let original = try loadCredential(credentialUrl)
     let credentialBefore = try Data(contentsOf: credentialUrl)
+    func verifyTarget() throws {
+        guard try loadCredential(credentialUrl, expectedDeviceId: original.deviceId).volumeUUID == original.volumeUUID,
+              try Data(contentsOf: credentialUrl) == credentialBefore else { throw KeyMediaError.changed }
+    }
     guard let downloadUrl = URL(string: artifact.url) else { throw LauncherError.message("ONE 更新地址无效") }
     let downloadConfiguration = URLSessionConfiguration.ephemeral
     downloadConfiguration.timeoutIntervalForRequest = 30
@@ -629,6 +659,7 @@ func installRuntimeUpdate(_ artifact: RuntimeUpdateArtifact, credentialUrl: URL,
     try runProcess("/usr/bin/xattr", ["-cr", stagedApp.path])
     try runProcess("/usr/bin/codesign", ["--verify", "--deep", "--strict", stagedApp.path])
 
+    try verifyTarget()
     let oneDirectory = credentialUrl.deletingLastPathComponent()
     let volumeRoot = oneDirectory.deletingLastPathComponent()
     let target = volumeRoot.appendingPathComponent("ONE for Mac.app", isDirectory: true)
@@ -644,7 +675,7 @@ func installRuntimeUpdate(_ artifact: RuntimeUpdateArtifact, credentialUrl: URL,
     // files, so normalize and ad-hoc sign the already release-authenticated
     // bundle on the target volume before it is allowed to replace the launcher.
     try normalizeMacBundleOnFAT(usbStagedApp)
-    guard try Data(contentsOf: credentialUrl) == credentialBefore else { throw LauncherError.message("ONE Key 凭证状态发生变化，更新已停止") }
+    try verifyTarget()
 
     await progress("installing")
     let backupDirectory = oneDirectory.appendingPathComponent("update-backups", isDirectory: true)
@@ -656,7 +687,8 @@ func installRuntimeUpdate(_ artifact: RuntimeUpdateArtifact, credentialUrl: URL,
     // used, and both paths share the volume-root parent.
     try FATSafeFileOperations.copyTree(from: target, to: backup)
     try normalizeMacBundleOnFAT(backup)
-    let deviceId = try loadCredential(credentialUrl).deviceId
+    try verifyTarget()
+    let deviceId = original.deviceId
     let journal = try macRecoveryJournal(deviceId: deviceId)
     let recovery = try prepareMacRuntimeRecovery(credential: credentialUrl, staged: usbStagedApp, journal: journal, requestId: requestId, version: artifact.version)
     let previous = volumeRoot.appendingPathComponent(recovery.previousName)
@@ -1807,7 +1839,8 @@ func openLoginPage(base: String, credentialUrl: URL, deviceId: String,
     }
     try await requireCurrent()
     guard let challengeUrl = URL(string: "\(base)/api/one-key/challenge") else { throw LauncherError.message("ONE 服务地址无效") }
-    let challenge: ChallengeResponse = try await post(challengeUrl, body: ChallengeRequest(deviceId: deviceId, installationId: installationId()))
+    let volumeUUID = try loadCredential(credentialUrl, expectedDeviceId: deviceId).volumeUUID
+    let challenge: ChallengeResponse = try await post(challengeUrl, body: ChallengeRequest(deviceId: deviceId, installationId: installationId(), volumeUUID: volumeUUID))
     try await requireCurrent()
     guard let verifyUrl = URL(string: "\(base)/api/one-key/challenge/\(challenge.challengeId)/verify") else { throw LauncherError.message("ONE 验证地址无效") }
     let signature = try signNonce(challenge.nonce, credentialUrl: credentialUrl, deviceId: deviceId)
@@ -1852,6 +1885,7 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
     private var machineLease: MachineResidentLease?
     private var activatingTicket: Data?
     private var activationPage: URL?
+    private var confirmingComputer = false
     private let networkMonitor = NWPathMonitor()
     private var receivedInitialPath = false
     private var reopenAcknowledged = false
@@ -1872,7 +1906,12 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
               let initialCredentialUrl, URL(fileURLWithPath: path).standardizedFileURL == initialCredentialUrl.standardizedFileURL else { return }
         // A second, unactivated Key can acquire the previous Key's mount path.
         // Let the portable opener replace this resident only for a real ticket.
-        if let fingerprint = KeyActivation(credential: initialCredentialUrl).ticketFingerprint {
+        guard let activation = try? verifiedActivation(initialCredentialUrl) else {
+            DistributedNotificationCenter.default().postNotificationName(Notification.Name("one.machine.reopen.reply.\(request)"),
+                object: launcherVersion, userInfo: ["pid": Int(getpid()), "status": "different_key"], deliverImmediately: true)
+            return
+        }
+        if let fingerprint = activation.ticketFingerprint {
             let sameTicket = activatingTicket == fingerprint
             DistributedNotificationCenter.default().postNotificationName(Notification.Name("one.machine.reopen.reply.\(request)"),
                 object: launcherVersion, userInfo: ["pid": Int(getpid()), "status": sameTicket ? "accepted" : "different_key"], deliverImmediately: true)
@@ -1884,6 +1923,10 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
         DistributedNotificationCenter.default().postNotificationName(Notification.Name("one.machine.reopen.reply.\(request)"),
             object: launcherVersion, userInfo: ["pid": Int(getpid()), "status": sameKey ? "accepted" : "different_key"], deliverImmediately: true)
         guard sameKey else { return }
+        if confirmingComputer {
+            if let activationPage { NSWorkspace.shared.open(activationPage) }
+            return
+        }
         // Acknowledging this wake does not claim connectivity. Login and every
         // subsequent tool/model call still require fresh server Key proof.
         credentialUrl = initialCredentialUrl; credential = mounted
@@ -1969,7 +2012,7 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
                    let path = initialCredentialUrl?.standardizedFileURL,
                    path.pathComponents.count == 5, path.path.hasPrefix("/Volumes/"),
                    path.lastPathComponent == "credential.json", path.deletingLastPathComponent().lastPathComponent == ".one" {
-                    let activation = KeyActivation(credential: path)
+                    let activation = try verifiedActivation(path)
                     if activation.required {
                         activatingTicket = activation.ticketFingerprint
                         sessionTask = Task {
@@ -2007,6 +2050,36 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
             resolvedDeviceId = foundCredential.deviceId
             self.expectedDeviceId = resolvedDeviceId
         }
+        // Complete the one interactive step before starting transport
+        // monitoring. A reconnect, wake or mount event must never spawn QR tabs.
+        guard let path = credentialUrl ?? initialCredentialUrl else { throw KeyMediaError.notUSB }
+        let mounted = try loadCredential(path, expectedDeviceId: resolvedDeviceId)
+        guard let uuid = mounted.volumeUUID else {
+            try startConfirmedResident(deviceId: resolvedDeviceId)
+            return
+        }
+        let identity = try credentialIdentity(mounted)
+        let activation = try verifiedActivation(path)
+        confirmingComputer = true
+        sessionTask = Task {
+            defer { confirmingComputer = false; activationPage = nil }
+            do {
+                try await activation.confirmComputer(installation: installationId(), device: resolvedDeviceId, open: { url in
+                    self.activationPage = url
+                    return NSWorkspace.shared.open(url)
+                }, key: {
+                    let current = try loadCredential(path, expectedDeviceId: resolvedDeviceId)
+                    guard current.volumeUUID == uuid, try credentialIdentity(current) == identity,
+                          let seed = base64UrlDecode(current.privateKeyRaw) else { throw KeyMediaError.changed }
+                    return try Curve25519.Signing.PrivateKey(rawRepresentation: seed)
+                })
+                guard !stopping, !Task.isCancelled else { return }
+                try startConfirmedResident(deviceId: resolvedDeviceId)
+            } catch { if !stopping { showFailure(error) } }
+        }
+    }
+
+    private func startConfirmedResident(deviceId resolvedDeviceId: String) throws {
         guard let lock = try acquireResidentLock(deviceId: resolvedDeviceId) else {
             sessionTask = Task { await openLoginThroughExistingResident(deviceId: resolvedDeviceId, preferred: initialCredentialUrl) }
             return
@@ -2422,7 +2495,7 @@ final class ONEKeyAppDelegate: NSObject, NSApplicationDelegate {
         while !Task.isCancelled {
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
             guard ownsTransport(transport), !Task.isCancelled else { return }
-            if !FileManager.default.fileExists(atPath: credentialUrl.path) {
+            if (try? loadCredential(credentialUrl, expectedDeviceId: expectedDeviceId)) == nil {
                 transport.invalidate()
                 if !residentMode {
                     stopping = true

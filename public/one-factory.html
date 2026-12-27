@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>授权制作器 · ONE</title>
+  <link rel="icon" href="/one-mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/one-factory.css">
+  <script defer src="/one-factory.js"></script>
+</head>
+<body>
+  <main>
+    <img src="/one-mark.svg" alt="ONE" width="56" height="56">
+    <p class="label">ONE KEY　/　制作器</p>
+    <h1 id="title">授权这台 Mac 制作 ONE Key</h1>
+    <p id="intro">请先用管理员 Key 登录，再输入这台 Mac 上「ONE 制作器」显示的六位数字。</p>
+    <form id="pair" hidden>
+      <label for="code">制作器授权码</label>
+      <input id="code" autocomplete="off" inputmode="numeric" required pattern="[0-9]{6}" maxlength="6" placeholder="000000">
+      <p id="error" role="alert"></p>
+      <button type="submit">确认授权</button>
+      <small>4 小时内最多制作 100 只。请勿输入他人发来的数字。</small>
+    </form>
+    <p id="notice" role="status"></p>
+  </main>
+</body>
+</html>

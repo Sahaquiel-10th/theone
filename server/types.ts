@@ -250,6 +250,7 @@ export type OneKeyDevice = {
   id: string; serialNumber: string; workspaceId: string; userId: string; status: "active" | "revoked";
   /** WeChat-issued Keys never inherit platform privileges, even if the owner is later promoted. */
   accessScope?: "personal";
+  volumeUUID?: string; trustedInstallations?: string[];
   publicKey: string; createdAt: string; lastUsedAt?: string; revokedAt?: string;
 };
 
@@ -263,6 +264,7 @@ export type OneTimeLoginCode = {
 };
 
 export type Database = {
+  factoryBook?: import("./oneFactory.js").FactoryBook;
   referralBook?: import("./referrals.js").ReferralBook;
   publications?: import("./publicSharingTypes.js").Publication[];
   publicSessions?: import("./publicSharingTypes.js").PublicSession[];

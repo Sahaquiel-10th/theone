@@ -19,6 +19,10 @@ import (
 	"unsafe"
 )
 
+func loadFixtureCredential(path, device string) (deviceCredential, error) {
+	return readCredential(path, device, keyMedia{})
+}
+
 func TestOfflineLegacyMutexDoesNotBlockRepairedResident(t *testing.T) {
 	deviceID := "lock-test-" + t.Name() + time.Now().String()
 	digest := sha256.Sum256([]byte(deviceID))
@@ -105,7 +109,7 @@ func TestWindowsUpdateKeepsProofsAndJoinsAfterDisconnect(t *testing.T) {
 	installed := &runtimeUpdateInstalled{target: "verified.exe"}
 	result := make(chan error, 1)
 	go func() {
-		result <- serveProofsWithInstaller(client, credential, "key-a", func(_ runtimeUpdateArtifact, _ string, _ func(string)) error {
+		result <- serveProofsWithInstaller(client, credential, "key-a", loadFixtureCredential, func(_ runtimeUpdateArtifact, _ string, _ func(string)) error {
 			close(entered)
 			<-release
 			return installed
@@ -156,5 +160,40 @@ func TestWindowsUpdateKeepsProofsAndJoinsAfterDisconnect(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("handoff did not finish")
+	}
+}
+
+func TestWindowsLocalCopiesAndMissingBindingsRejected(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, ".one")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "credential.json")
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(deviceCredential{Version: 1, DeviceID: "dev_test", PrivateKeyRaw: base64.RawURLEncoding.EncodeToString(private.Seed()), ServerBaseURL: activationOrigin, VolumeUUID: fixtureUUID})
+	if err = os.WriteFile(path, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = loadCredential(path, "dev_test"); err != errNotUSB {
+		t.Fatal("desktop copy accepted")
+	}
+	if _, err = windowsActivation(path); err != errNotUSB {
+		t.Fatal("desktop activation allowed")
+	}
+	if _, err = readCredential(path, "dev_test", keyMedia{}); err != errMediaChanged {
+		t.Fatal("stripping media binding produced legacy Key")
+	}
+	if _, err = readCredential(path, "dev_test", keyMedia{1, "test", fixtureUUID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = readCredential(path, "dev_other", keyMedia{1, "test", fixtureUUID}); err == nil {
+		t.Fatal("wrong device accepted")
+	}
+	if err = installRuntimeUpdate(runtimeUpdateArtifact{}, path, func(string) {}); err != errNotUSB {
+		t.Fatal("desktop update allowed")
 	}
 }

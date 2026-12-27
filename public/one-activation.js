@@ -61,17 +61,17 @@
   }
 
   function terminal(status) {
-    const link = kind === "link";
+    const link = kind === "link", computer = kind === "computer";
     const restart = !kind ? reopening : link ? "请回到个人设置，重新发起微信绑定。" : "请保持 ONE Key 插在电脑上，重新打开盘里的 ONE。";
     const copy = {
       invalid: ["这个链接已失效", restart],
       expired: ["二维码已过期", restart],
-      revoked: [link ? "这次绑定已取消" : "这次激活已取消", restart],
+      revoked: [link ? "这次绑定已取消" : computer ? "本次电脑授权已取消" : "这次激活已取消", restart],
       signin: ["需要重新登录", "请先登录原来的 ONE 账号，再从个人设置发起微信绑定。"],
       conflict: ["暂时无法绑定微信", "请确认当前 ONE 账号和微信属于你本人。如需帮助，请联系管理员。"],
       active: link
         ? ["微信已绑定", "以后用这个微信激活新设备，就能继续使用当前账号。"]
-        : ["激活成功", "ONE 会自动打开工作台，请保持 ONE Key 插在电脑上。"]
+        : [computer ? "已授权这台电脑" : "激活成功", "ONE 会自动打开工作台，请保持 ONE Key 插在电脑上。"]
     };
     clearRequest();
     display(status, ...copy[status]);
@@ -99,9 +99,9 @@
       open.textContent = "呆猫小程序";
       const scan = document.createElement("strong");
       scan.textContent = "「扫一扫」";
-      display("pending", kind === "link" ? "为 ONE 绑定微信" : "你好，我是 ONE。",
+      display("pending", kind === "link" ? "为 ONE 绑定微信" : kind === "computer" ? "允许在这台电脑上使用 ONE？" : "你好，我是 ONE。",
         ["打开", open, "，进入 ONE 激活页。", document.createElement("br"), "点", scan, "，对准这个二维码。"],
-        kind === "link" ? "请用自己的微信扫码。扫码后，还需在这台电脑上确认绑定。" : "请保持 ONE Key 连接，确认后将自动打开工作台。");
+        kind === "link" ? "请用自己的微信扫码。扫码后，还需在这台电脑上确认绑定。" : kind === "computer" ? "请用原来绑定的微信确认。只在信任的电脑上授权，以后插入这把 Key 就能登录。" : "请保持 ONE Key 连接，确认后将自动打开工作台。");
       byId("digits").replaceChildren(...Array.from(proof.displayCode, char => {
         const digit = document.createElement("span");
         digit.textContent = char;
@@ -158,13 +158,13 @@
         throw new Error();
       }
       if (data.status === "expired" || data.status === "revoked") {
-        if (!kind && ["link", "device"].includes(data.kind)) kind = data.kind;
+        if (!kind && ["link", "device", "computer"].includes(data.kind)) kind = data.kind;
         return terminal(data.status);
       }
       if (!binding) {
-        if (!["link", "device"].includes(data.kind) || (kind && kind !== data.kind)) return terminal("invalid");
+        if (!["link", "device", "computer"].includes(data.kind) || (kind && kind !== data.kind)) return terminal("invalid");
         kind = data.kind;
-        byId("purpose").textContent = kind === "link" ? "绑定微信" : "激活 ONE Key";
+        byId("purpose").textContent = kind === "link" ? "绑定微信" : kind === "computer" ? "授权新电脑" : "激活 ONE Key";
       }
       if (data.status === "active") return terminal("active");
       if (binding) throw new Error();
@@ -174,7 +174,7 @@
         display("confirm", "确认绑定这个微信？",
           ["只有刚才用自己的微信扫码并确认过，才可绑定。", document.createElement("br"), "若扫码的人不是你，请直接关闭本页。"]);
       } else {
-        display("waiting", "微信已确认", "ONE 正在完成激活，请保持设备连接，稍后会自动打开工作台。");
+        display("waiting", "微信已确认", kind === "computer" ? "正在核对这台电脑，请保持 ONE Key 连接。" : "ONE 正在完成激活，请保持设备连接，稍后会自动打开工作台。");
       }
     } catch {
       if (binding) {

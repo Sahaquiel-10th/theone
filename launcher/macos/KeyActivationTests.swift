@@ -18,13 +18,15 @@ struct KeyActivationTests {
         let ticket = encode(Data(repeating: 77, count: 32)), nonce = encode(Data(repeating: 34, count: 32))
         let installation = String(repeating: "a", count: 32)
         let id = String(repeating: "i", count: 24), scene = String(repeating: "s", count: 24)
-        for mode in ["normal", "retry", "removed", "swapped", "replacement", "expired", "revoked", "badScene", "badState", "old"] {
+        let uuid = "81DE3249-6B29-35D4-8C46-829CE4AC7FC7"
+        for mode in ["normal", "factory", "retry", "removed", "swapped", "replacement", "expired", "revoked", "badScene", "badState", "old"] {
             let dir = root.appendingPathComponent(mode).appendingPathComponent(".one")
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let credential = dir.appendingPathComponent("credential.json")
             let pending = dir.appendingPathComponent("activation-pending.json")
             let ticketFile = dir.appendingPathComponent("activation-ticket.json")
-            let activation = KeyActivation(credential: credential)
+            let factory = mode == "factory"
+            let activation = KeyActivation(credential: credential, volumeUUID: factory ? uuid : nil, checkMedia: {})
             precondition(!activation.required)
             try JSONSerialization.data(withJSONObject: ["version": 1, "ticket": ticket]).write(to: ticketFile)
             precondition(activation.required)
@@ -41,7 +43,8 @@ struct KeyActivationTests {
                 let fields = try JSONDecoder().decode([String: String].self, from: data)
                 if url.absoluteString == "https://theone.aiarrival.cn/api/one-key/activation/start" {
                     starts += 1
-                    precondition(fields.count == 3 && fields["ticket"] == ticket && fields["installationId"] == installation)
+                    precondition(fields["volumeUUID"] == (factory ? uuid : nil))
+                    precondition(fields.count == (factory ? 4 : 3) && fields["ticket"] == ticket && fields["installationId"] == installation)
                     if publicKey.isEmpty { publicKey = fields["publicKeyRaw"]! }
                     precondition(publicKey == fields["publicKeyRaw"])
                     return try JSONSerialization.data(withJSONObject: [
@@ -76,16 +79,17 @@ struct KeyActivationTests {
                             precondition(activation.ticketFingerprint != fingerprint)
                         }
                     })
-                    precondition(device == "dev_test" && (mode == "normal" || mode == "retry" && attempt == 2))
+                    precondition(device == "dev_test" && (mode == "normal" || factory || mode == "retry" && attempt == 2))
                     precondition(!activation.required && !FileManager.default.fileExists(atPath: pending.path))
                     let object = try JSONSerialization.jsonObject(with: Data(contentsOf: credential)) as! [String: Any]
-                    precondition(object.count == 5 && object["version"] as? Int == 1 && object["deviceId"] as? String == device)
+                    precondition(object["volumeUUID"] as? String == (factory ? uuid : nil))
+                    precondition(object.count == (factory ? 6 : 5) && object["version"] as? Int == 1 && object["deviceId"] as? String == device)
                     precondition(object["serverBaseUrl"] as? String == KeyActivation.origin && object["publicKeyRaw"] as? String == publicKey)
                     let key = try Curve25519.Signing.PrivateKey(rawRepresentation: decode(object["privateKeyRaw"] as! String))
                     precondition(encode(key.publicKey.rawRepresentation) == publicKey)
                     precondition(opens == 1 && finishes == 2 && pauses == (mode == "retry" ? 0 : 1))
                 } catch {
-                    precondition(mode != "normal" && !(mode == "retry" && attempt == 2), "\(mode): \(error)")
+                    precondition(!factory && mode != "normal" && !(mode == "retry" && attempt == 2), "\(mode): \(error)")
                     let saved = try? Data(contentsOf: credential)
                     precondition(mode == "replacement" ? saved == Data("different".utf8) : saved == nil)
                     if mode == "badState" { precondition(starts == 0) }
@@ -93,6 +97,53 @@ struct KeyActivationTests {
                     if mode == "removed" || mode == "swapped" { precondition(finishes == 1) }
                 }
             }
+        }
+        for mode in ["legacy", "trusted", "pending", "expired", "revoked", "unplug", "wrongDevice", "badScene"] {
+            var removed = false, opens = 0, starts = 0, finishes = 0
+            let key = Curve25519.Signing.PrivateKey()
+            let activation = KeyActivation(credential: root.appendingPathComponent("fixture"),
+                volumeUUID: mode == "legacy" ? nil : uuid, checkMedia: {
+                    if removed { throw ActivationError.changed }
+                })
+            let post: KeyActivation.Post = { url, data in
+                let fields = try JSONDecoder().decode([String: String].self, from: data)
+                let signature = decode(fields["signature"]!)
+                precondition(fields["installationId"] == installation)
+                if url.absoluteString == KeyActivation.origin + "/api/one-key/activation/computer/start" {
+                    starts += 1
+                    precondition(fields.count == 5 && fields["volumeUUID"] == uuid && fields["deviceId"] == "dev_test")
+                    let requestNonce = fields["nonce"]!
+                    precondition(requestNonce.count == 24 && decode(requestNonce).count == 18)
+                    let message = Data("ONE-COMPUTER-V1\ndev_test\n\(installation)\n\(uuid)\n\(requestNonce)".utf8)
+                    precondition(key.publicKey.isValidSignature(signature, for: message))
+                    if mode == "trusted" { return try JSONEncoder().encode(["status": "trusted"]) }
+                    return try JSONEncoder().encode(["status": "pending", "activationId": id, "displayCode": "0162",
+                        "scene": mode == "badScene" ? "../wrong" : scene, "nonce": nonce,
+                        "expiresAt": Date().addingTimeInterval(300).ISO8601Format()])
+                }
+                precondition(url.absoluteString == KeyActivation.origin + "/api/one-key/activation/computer/finish")
+                precondition(fields.count == 3 && fields["activationId"] == id)
+                let proof = Data("ONE-ACTIVATE-V1\n\(id)\n\(installation)\n\(nonce)".utf8)
+                precondition(key.publicKey.isValidSignature(signature, for: proof))
+                finishes += 1
+                if finishes == 1 { return try JSONEncoder().encode(["status": "pending"]) }
+                if mode == "expired" || mode == "revoked" { return try JSONEncoder().encode(["status": mode]) }
+                if mode == "wrongDevice" { return try JSONEncoder().encode(["status": "active", "deviceId": "other"]) }
+                return try JSONEncoder().encode(["status": "active"])
+            }
+            do {
+                try await activation.confirmComputer(installation: installation, device: "dev_test", open: { url in
+                    precondition(url.absoluteString == KeyActivation.origin + "/activate#\(scene).0162")
+                    opens += 1
+                    return true
+                }, key: { key }, post: post, pause: { removed = mode == "unplug" })
+                precondition(["legacy", "trusted", "pending"].contains(mode))
+            } catch {
+                precondition(!["legacy", "trusted", "pending"].contains(mode), "\(mode): \(error)")
+            }
+            precondition(starts == (mode == "legacy" ? 0 : 1))
+            precondition(opens == (["legacy", "trusted", "badScene"].contains(mode) ? 0 : 1))
+            precondition(finishes == (opens == 0 ? 0 : (mode == "unplug" ? 1 : 2)))
         }
         print("KeyActivationTests passed")
     }

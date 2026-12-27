@@ -90,6 +90,7 @@ import {initializeCompanion,companionPrompt} from './oneCompanion.js';
 import { ownBetaFeedback, saveBetaFeedback, adminBetaFeedback } from "./betaFeedback.js";
 import { betaEngagementSummary } from "./betaEngagement.js";
 import { retireSignedPilot } from "./onePilotRetirement.js";
+import { installFactoryRoutes, OneFactory } from "./oneFactory.js";
 import { OneActivation } from "./oneActivation.js";
 import { installActivationRoutes } from "./oneActivationRoutes.js";
 import { OneKeyService } from "./oneKeyService.js";
@@ -274,9 +275,13 @@ async function persistGeneratedImage(params: { imageUrl?: string; workspaceId: s
 const keyAuth = [auth(jwtSecret), requireOneKeySession] as const;
 installActivationRoutes(app, keyAuth, new OneActivation(store));
 installKeyPresenceWatch(app, keyAuth, oneKeyPresence);
+app.get("/factory", (_req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.sendFile("one-factory.html", {root:path.join(root, process.env.NODE_ENV === "production" ? "dist" : "public")});
+});
 app.get("/activate", (_req, res) => {
   res.set("Cache-Control", "no-store");
-  res.sendFile(path.join(root, process.env.NODE_ENV === "production" ? "dist" : "public", "one-activation.html"));
+  res.sendFile("one-activation.html", {root:path.join(root, process.env.NODE_ENV === "production" ? "dist" : "public")});
 });
 const localDeviceReadiness=createLocalDeviceReadiness({
   metadata:scope=>oneKeyPresence.readinessMetadata(scope.deviceId,scope.installationId),
@@ -350,7 +355,7 @@ app.post("/api/auth/login", asyncRoute(async (req, res) => {
 
 app.post("/api/one-key/challenge", asyncRoute(async (req, res) => {
   const deviceId = requiredString(req.body.deviceId, "设备 ID");
-  res.json(await oneKeyService.challenge(deviceId, requiredString(req.body.installationId, "电脑标识（请更新 ONE 启动器）")));
+  res.json(await oneKeyService.challenge(deviceId, requiredString(req.body.installationId, "电脑标识（请更新 ONE 启动器）"), req.body.volumeUUID));
 }));
 app.post("/api/one-key/challenge/:challengeId/verify", asyncRoute(async (req, res) => {
   const signature = requiredString(req.body.signature, "设备签名");
@@ -1392,6 +1397,7 @@ installExecutionReconciliationRoutes(app,keyAuth,store);
 installLocalProposalRoutes(app,keyAuth,store,oneKeyPresence);
 installPersonalMethodRoutes(app,keyAuth,store);
 const admin = [...keyAuth, requireRole("admin")] as const;
+installFactoryRoutes(app, admin, new OneFactory(store));
 installCompanyRoutes(app, keyAuth, admin, store, oneKeyService);
 installPublicCommerceRoutes(app,keyAuth,admin,store);
 installProductMetricsRoutes(app,admin,store,keyAuth);

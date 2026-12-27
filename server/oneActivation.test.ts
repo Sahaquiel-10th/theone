@@ -311,3 +311,78 @@ test("the returned pilot can retire only its own Key, once, under the original a
   retireSignedPilot(db,sig);
   assert.deepEqual(db,done);
 });
+
+test("factory release, first activation, new computer and revocation are bound to one device and WeChat owner",async()=>{
+  const f=fixture(),{db,service,keys,wx}=f;
+  const sample=f.samples[0],ticket=random(),volumeUUID=crypto.randomUUID().toUpperCase();
+  const input={...sample.input,ticket,volumeUUID};
+  const serial="ONE-USB-F261227-0001";
+  db.factoryBook={revision:1,entries:[{
+    serial,digest:crypto.createHash("sha256").update(ticket).digest("hex"),volumeUUID,version:"0.4.34",
+    userId:"operator",workspaceId:"station",deviceId:"admin",requestId:crypto.randomUUID(),sessionHash:"test",
+    createdAt:new Date().toISOString()
+  }]};
+  assert.deepEqual(await service.check(input),{status:"unavailable"});
+  await assert.rejects(service.start(input),{code:"UNAUTHORIZED"});
+  db.factoryBook.entries[0].readyAt=new Date().toISOString();
+  assert.deepEqual(await service.check(input),{status:"ready",serial});
+  const copied=crypto.randomUUID().toUpperCase();
+  for(const bad of [undefined,copied]){
+    await assert.rejects(service.start({...input,volumeUUID:bad}),{code:"UNAUTHORIZED"});
+  }
+  const session=await service.start(input);
+  const finish=(s:{activationId:string;nonce:string},installationId:string)=>({
+    activationId:s.activationId,installationId,
+    signature:sign(sample.key,["ONE-ACTIVATE-V1",s.activationId,installationId,s.nonce].join("\n"))
+  });
+  await wx(session);
+  const {deviceId}=await service.finish(finish(session,input.installationId));assert.ok(deviceId);
+  assert.equal(db.users.length,1);
+  assert.equal(db.oneKeyDevices.length,1);
+  assert.equal(db.oneKeyDevices[0].serialNumber,serial);
+  assert.equal(db.referralBook,undefined);
+  assert.equal(db.oneKeyDevices[0].accessScope,"personal");
+  await keys.challenge(deviceId,input.installationId,volumeUUID);
+  await assert.rejects(keys.challenge(deviceId,input.installationId),/原盘/);
+  await assert.rejects(keys.challenge(deviceId,input.installationId,copied),/原盘/);
+  const next=random();
+  const startProof=(installationId:string,volume=volumeUUID)=>{
+    const nonce=random(18);
+    return {deviceId,installationId,volumeUUID:volume,nonce,
+      signature:sign(sample.key,["ONE-COMPUTER-V1",deviceId,installationId,volume,nonce].join("\n"))};
+  };
+  assert.equal((await service.computerStart(startProof(input.installationId))).status,"trusted");
+  await assert.rejects(service.computerStart(startProof(next,copied)),{code:"UNAUTHORIZED"});
+  await assert.rejects(service.computerStart({...startProof(next),installationId:random()}),{code:"UNAUTHORIZED"});
+  const req=startProof(next), pending=await service.computerStart(req);assert.equal(pending.status,"pending");
+  await assert.rejects(service.computerStart(req),{code:"UNAUTHORIZED"});
+  assert.equal(service.screen(pending).kind,"computer");
+  const proof=finish(pending,next);
+  await assert.rejects(service.finish(proof),{code:"UNAUTHORIZED"});
+  assert.deepEqual(await service.computerFinish(proof),{status:"pending"});
+  await assert.rejects(wx(pending,"someone-else"),{code:"IDENTITY_CONFLICT"});
+  await assert.rejects(keys.challenge(deviceId,next,volumeUUID),/微信/);
+  await wx(pending);
+  await assert.rejects(keys.challenge(deviceId,next,volumeUUID),/微信/);
+  await assert.rejects(service.computerFinish({...proof,installationId:input.installationId}),{code:"UNAUTHORIZED"});
+  assert.deepEqual(await service.computerFinish(proof),{status:"active",deviceId});
+  assert.equal((await wx(pending,undefined,"status")).status,"active");
+  assert.equal((await f.make().computerStart(startProof(next))).status,"trusted");
+  const login=await keys.challenge(deviceId,next,volumeUUID);
+  const code=await keys.verify(login.challengeId,sign(sample.key,Buffer.from(login.nonce,"base64url")));
+  assert.equal((await keys.redeem(code.loginCode)).userId,db.users[0].id);
+  assert.equal(db.users.length,1);
+  assert.equal(db.oneKeyDevices[0].trustedInstallations?.length,2);
+  assert.ok(!JSON.stringify(db.oneKeyDevices).includes(next));
+  const newComputer=random(), expired=await service.computerStart(startProof(newComputer));assert.equal(expired.status,"pending");
+  await wx(expired);
+  f.tick(300001);
+  assert.equal((await service.computerFinish(finish(expired,newComputer))).status,"expired");
+  await assert.rejects(keys.challenge(deviceId,newComputer,volumeUUID));
+  const waiting=await service.computerStart(startProof(newComputer));assert.equal(waiting.status,"pending");
+  await wx(waiting);
+  await keys.revoke(deviceId);
+  assert.equal((await service.computerFinish(finish(waiting,newComputer))).status,"revoked");
+  await assert.rejects(service.computerStart(startProof(next)),{code:"UNAUTHORIZED"});
+  await assert.rejects(keys.challenge(deviceId,next,volumeUUID));
+});

@@ -13,7 +13,7 @@ function receiver(store:Store,trust:Trust,clock:()=>number){
   return async(b:Form,sig:unknown)=>{
     const now=clock(),{action,appId,openId,payload,timestamp,requestId}=b;
     check(appId===trust.appId&&typeof openId==='string'&&/^[A-Za-z0-9_-]{8,128}$/.test(openId)&&
-      (action==='mine'||action==='resolve'||action==='order')&&typeof timestamp==='number'&&Number.isSafeInteger(timestamp)&&
+      (action==='mine'||action==='resolve'||action==='order'||action==='devices')&&typeof timestamp==='number'&&Number.isSafeInteger(timestamp)&&
       Math.abs(now-timestamp)<=60000&&typeof requestId==='string'&&/^[a-f0-9]{32}$/.test(requestId)&&
       typeof sig==='string'&&/^[A-Za-z0-9_-]{86}$/.test(sig)&&payload&&typeof payload==='object'&&!Array.isArray(payload),
       '请求验证失败','UNAUTHORIZED');
@@ -24,6 +24,17 @@ function receiver(store:Store,trust:Trust,clock:()=>number){
     check(!seen.has(requestId)&&seen.size<10000,'请求已使用','UNAUTHORIZED');seen.set(requestId,timestamp+60001);
     const subject=createHash('sha256').update(JSON.stringify(['wx',appId,openId])).digest('hex');
     const data=payload as Form;
+    // Lost Keys must be identifiable without a Key session, a purchase or a referral account.
+    if(action==='devices'){
+      check(Object.keys(data).length===0);
+      const db=await store.read(),owner=linkedUser(db,subject);
+      check(owner,'请先绑定 ONE 账号','NOT_LINKED');
+      const devices=db.oneKeyDevices
+        .filter(d=>d.userId===owner.id&&d.workspaceId===owner.defaultWorkspaceId)
+        .map(({serialNumber,status,createdAt,lastUsedAt,revokedAt})=>({serialNumber,status,createdAt,lastUsedAt,revokedAt}))
+        .sort((a,b)=>Number(a.status==='revoked')-Number(b.status==='revoked')||b.createdAt.localeCompare(a.createdAt));
+      return {oneNumber:owner.oneNumber,devices};
+    }
     if(action==='resolve')return resolveSeller(await store.read(),subject,data.code);
     if(action==='order'){
       await store.mutate(db=>{recordSale(db,subject,data,now);});return {ok:true};
@@ -62,7 +73,7 @@ export function salesReport(db:Database,now:number,grants:Trust['grants']=activa
   const sellerNumber=(id?:string)=>id?sellers.find(s=>s.userId===id)?.oneNumber??'待核对':'直销';
   const orders=(b?.orders??[]).map(o=>({
     orderNo:o.orderNo,seller:sellerNumber(o.sellerId),rateBps:o.rateBps,status:o.status,paidAt:o.paidAt,channel:o.channel,
-    releasedAt:o.releasedAt,units:o.units.map((u,i)=>({item:i+1,serial:u.serial,paidCents:u.cents,netCents:invoiceable(u),
+    releasedAt:o.releasedAt,orderOnly:o.orderOnly,units:o.units.map((u,i)=>({item:i+1,serial:u.serial,paidCents:u.cents,netCents:invoiceable(u),
       activeAt:u.activation?.at,oneNumber:u.activation?sellerOwner(db,u.activation)?.oneNumber:undefined}))
   })).sort((x,y)=>y.paidAt.localeCompare(x.paidAt));
   const assigned=new Set((b?.orders??[]).flatMap(o=>o.units.flatMap(u=>[u.serial,...u.retired??[]])));

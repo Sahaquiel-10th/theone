@@ -35,7 +35,14 @@ type activationPending struct {
 	TicketHash    string `json:"ticketHash"`
 }
 
+type activationChallenge struct {
+	ActivationID, Nonce, ExpiresAt, Scene, DisplayCode, Status string
+	AlreadyActive                                              bool
+}
+
 type keyActivation struct {
+	media         keyMedia
+	checkMedia    func() error
 	credential    string
 	moveExclusive func(string, string) error
 	post          func(string, map[string]string, any) error
@@ -145,7 +152,7 @@ func activationBytes32(value string) []byte {
 }
 
 func (a keyActivation) ticket() (string, error) {
-	if !a.required() {
+	if a.checkMedia() != nil || !a.required() {
 		return "", errActivationChanged
 	}
 	data, err := activationRead(a.sibling("activation-ticket.json"))
@@ -208,9 +215,13 @@ func (a keyActivation) publish(ticket, publicKey, device string) error {
 	if err != nil {
 		return err
 	}
-	if err = a.create(a.credential, map[string]any{
+	fields := map[string]any{
 		"version": 1, "deviceId": device, "publicKeyRaw": publicKey, "privateKeyRaw": base64.RawURLEncoding.EncodeToString(key.Seed()), "serverBaseUrl": activationOrigin,
-	}); err != nil {
+	}
+	if a.media.VolumeUUID != "" {
+		fields["volumeUUID"] = a.media.VolumeUUID
+	}
+	if err = a.create(a.credential, fields); err != nil {
 		return err
 	}
 	_ = os.Remove(a.sibling("activation-pending.json"))
@@ -229,14 +240,61 @@ func (a keyActivation) run(installation string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var challenge struct {
-		ActivationID, Nonce, ExpiresAt, Scene, DisplayCode string
-		AlreadyActive                                      bool
+	var challenge activationChallenge
+	fields := map[string]string{"ticket": ticket, "installationId": installation, "publicKeyRaw": publicKey}
+	if a.media.VolumeUUID != "" {
+		fields["volumeUUID"] = a.media.VolumeUUID
 	}
-	err = a.post("start", map[string]string{"ticket": ticket, "installationId": installation, "publicKeyRaw": publicKey}, &challenge)
+	if err = a.post("start", fields, &challenge); err != nil {
+		return "", err
+	}
+	device, err := a.finish(installation, challenge, "finish", "", func() (ed25519.PrivateKey, error) { return a.keyOnDisk(ticket, publicKey) })
 	if err != nil {
 		return "", err
 	}
+	if err = a.publish(ticket, publicKey, device); err != nil {
+		return "", err
+	}
+	return device, nil
+}
+
+func (a keyActivation) confirmComputer(installation, device string, keyOnDisk func() (ed25519.PrivateKey, error)) error {
+	if a.media.VolumeUUID == "" {
+		return nil
+	}
+	if !activationInstallPattern.MatchString(installation) || !activationDevicePattern.MatchString(device) || a.checkMedia() != nil {
+		return errActivationChanged
+	}
+	var random [18]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return errActivationUnavailable
+	}
+	nonce := base64.RawURLEncoding.EncodeToString(random[:])
+	message := []byte("ONE-COMPUTER-V1\n" + device + "\n" + installation + "\n" + a.media.VolumeUUID + "\n" + nonce)
+	key, err := keyOnDisk()
+	if err != nil {
+		return err
+	}
+	signature := base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, message))
+	fields := map[string]string{"deviceId": device, "installationId": installation, "volumeUUID": a.media.VolumeUUID, "nonce": nonce, "signature": signature}
+	var challenge activationChallenge
+	if err = a.post("computer/start", fields, &challenge); err != nil {
+		return err
+	}
+	if err = a.checkMedia(); err != nil {
+		return err
+	}
+	if challenge.Status == "trusted" {
+		return nil
+	}
+	if challenge.Status != "pending" || challenge.AlreadyActive {
+		return errActivationUnavailable
+	}
+	_, err = a.finish(installation, challenge, "computer/finish", device, keyOnDisk)
+	return err
+}
+
+func (a keyActivation) finish(installation string, challenge activationChallenge, endpoint, expected string, keyOnDisk func() (ed25519.PrivateKey, error)) (string, error) {
 	expiry, err := time.Parse(time.RFC3339Nano, challenge.ExpiresAt)
 	if err != nil || activationBytes32(challenge.Nonce) == nil || !activationIDPattern.MatchString(challenge.ActivationID) {
 		return "", errActivationUnavailable
@@ -248,7 +306,10 @@ func (a keyActivation) run(installation string) (string, error) {
 		if !activationIDPattern.MatchString(challenge.Scene) || !activationCodePattern.MatchString(challenge.DisplayCode) {
 			return "", errActivationUnavailable
 		}
-		if _, err = a.keyOnDisk(ticket, publicKey); err != nil {
+		if err = a.checkMedia(); err != nil {
+			return "", err
+		}
+		if _, err = keyOnDisk(); err != nil {
 			return "", err
 		}
 		if err = a.open(activationOrigin + "/activate#" + challenge.Scene + "." + challenge.DisplayCode); err != nil {
@@ -260,13 +321,16 @@ func (a keyActivation) run(installation string) (string, error) {
 		if !expiry.After(time.Now()) {
 			return "", errActivationExpired
 		}
-		key, err := a.keyOnDisk(ticket, publicKey)
+		if err = a.checkMedia(); err != nil {
+			return "", err
+		}
+		key, err := keyOnDisk()
 		if err != nil {
 			return "", err
 		}
 		signature := base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, proof))
 		var result struct{ Status, DeviceID string }
-		err = a.post("finish", map[string]string{"activationId": challenge.ActivationID, "installationId": installation, "signature": signature}, &result)
+		err = a.post(endpoint, map[string]string{"activationId": challenge.ActivationID, "installationId": installation, "signature": signature}, &result)
 		if err != nil {
 			return "", err
 		}
@@ -274,10 +338,16 @@ func (a keyActivation) run(installation string) (string, error) {
 		case "pending":
 			a.pause(2500 * time.Millisecond)
 		case "active":
-			if !activationDevicePattern.MatchString(result.DeviceID) {
+			if result.DeviceID == "" {
+				result.DeviceID = expected
+			}
+			if !activationDevicePattern.MatchString(result.DeviceID) || (expected != "" && expected != result.DeviceID) {
 				return "", errActivationUnavailable
 			}
-			if err = a.publish(ticket, publicKey, result.DeviceID); err != nil {
+			if err = a.checkMedia(); err != nil {
+				return "", err
+			}
+			if _, err = keyOnDisk(); err != nil {
 				return "", err
 			}
 			return result.DeviceID, nil

@@ -10,7 +10,7 @@ type Unit = {cents:number;serial?:string;retired?:string[];activation?:Owner & {
   adjustments:{at:string;cents:number;reference:string}[]};
 export type SaleStatus='paid'|'shipped'|'delivered'|'refunding'|'refunded';
 export type Sale = {orderNo:string;buyerHash:string;sellerId?:string;workspaceId:string;rateBps:number;
-  units:Unit[];syncRevision?:number;paidAt:string;status:SaleStatus;events:{status:SaleStatus;at:string}[];releasedAt?:string;channel:'shop'|'manual'};
+  units:Unit[];orderOnly?:true;syncRevision?:number;paidAt:string;status:SaleStatus;events:{status:SaleStatus;at:string}[];releasedAt?:string;channel:'shop'|'manual'};
 export type SalesRefund=Owner & {id:string;orderId:string;amountFen:number;createdAt:string};
 export type SalesLine={source:string;kind:'hardware'|'principal'|'membership';cents:number;baseCents:number;at:string;rateBps:number};
 export type Statement=Owner & {month:string;lines:SalesLine[];status:'issued'|'held'|'reviewed'|'paid';issuedAt:string;receipt?:string;history:{at:string;action:string;actor:string}[]};
@@ -138,6 +138,7 @@ function unitFor(db:Database,p:Form){
 }
 export function assignSerial(db:Database,p:Form,now:number,grants:readonly {serial:string}[]=activationTrust.grants){
   const {order,unit}=unitFor(db,p);
+  check(!order.orderOnly,'这笔购买已按订单核对，无需关联设备','CONFLICT');
   const serial=typeof p.serial==='string'?p.serial.trim().toUpperCase():'';
   check(grants.some(g=>g.serial===serial),'库存里没有这个设备序列号');
   check(!order.status.startsWith('refund')&&invoiceable(unit)>0,'请先处理退款或争议订单','CONFLICT');
@@ -191,9 +192,21 @@ export function manualSale(db:Database,p:Form,now:number){
   const buyerHash=createHash('sha256').update('ONE-OFFLINE-BUYER/'+buyerReference).digest('hex');
   recordSale(db,buyerHash,{orderNo,code,paidAt,unitCents,rateBps:atSale?.bps??0,status:'paid'},now,'manual');
 }
+// Preserve the old fulfilment checks on partially allocated legacy orders.
+// A commercial receipt for new stock never assigns the recipient of a gift.
+export function confirmDeliveryMode(o:Sale,p:Form) {
+  const standalone=!o.units.some(u=>u.serial || u.activation || u.retired?.length);
+  if(standalone) {
+    check(o.orderOnly || p.orderOnly===true,'请确认本单无需关联设备');
+    o.orderOnly=true;
+  } else {
+    check(!o.orderOnly && !p.orderOnly && o.units.every(u=>!invoiceable(u)||u.serial),'请核对旧批次已配号的订单件数');
+  }
+}
 export function confirmOffline(db:Database,p:Form,now:number){
   const o=orderByNo(db,p.orderNo);
-  check(o.channel==='manual'&&o.status==='paid'&&p.confirm===true&&o.units.every(u=>!invoiceable(u)||u.serial),'请核对线下设备交付');
+  check(o.channel==='manual'&&o.status==='paid'&&p.confirm===true,'请核对线下设备交付');
+  confirmDeliveryMode(o,p);
   editBook(db,now);o.status='delivered';o.events.push({at:stamp(now),status:'delivered'});
 }
 export function refundOffline(db:Database,p:Form,now:number){

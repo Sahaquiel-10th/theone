@@ -38,6 +38,8 @@ export function installActivationRoutes(app:Express, keyAuth:readonly RequestHan
       }
     });
   }
+  post("/computer/start",req=>service.computerStart(req.body));
+  post("/computer/finish",req=>service.computerFinish(req.body));
   post("/check",req=>service.check(req.body));
   post("/start",req=>service.start(req.body));
   post("/finish",req=>service.finish(req.body));

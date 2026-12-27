@@ -132,7 +132,13 @@ if (credentialData) {
   fs.mkdirSync(path.join(outputRoot, ".one"), { recursive: true });
   fs.writeFileSync(path.join(outputRoot, ".one/credential.json"), credentialData, { mode: 0o600 });
 }
-fs.writeFileSync(path.join(outputRoot, "使用 ONE.txt"), "首次在电脑上使用时，插入 ONE Key 并双击 ONE 图标。\n\nONE 会在当前用户目录安装一个不含私钥的在场检测器。此后 U 盘插着即可使用；拔出后新请求立即停用；重新插入或电脑休眠唤醒后会自动恢复，不需要刷新网页。电脑重启后请再双击一次。\n第一次从对话进入执行时，选择一次允许 Codex 工作的文件夹；后续不需要重复安装或选择。\n如果提示凭证不存在，请确认隐藏目录 .one 中存在 credential.json。\n普通 U 盘凭证可以被复制；遗失后请管理员立即在 ONE 超管后台挂失。\n");
+fs.writeFileSync(path.join(outputRoot, "使用 ONE.txt"), `插入 ONE Key，双击盘里的 ONE 图标。请保留原盘上的文件，复制到电脑里的启动器无法使用。
+
+首次激活新版 Key 或在新电脑上使用时，请按网页提示用微信确认。已激活的旧版 Key 可以继续使用。
+使用期间请保持原盘插在电脑上。拔出后页面会锁定，重新插入原盘即可恢复。如果没有恢复，请再双击一次盘里的 ONE。
+需要处理本机文件时，按提示选择允许 ONE 使用的文件夹。
+如果遗失 ONE Key，请及时联系管理员挂失。
+`);
 // Icon generation may leave Finder/resource-fork metadata that codesign rejects.
 execFileSync("/usr/bin/xattr", ["-cr", app], { stdio: "inherit" });
 // AppleDouble sidecars become ordinary files when a zip is expanded onto a

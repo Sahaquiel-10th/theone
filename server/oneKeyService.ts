@@ -1,3 +1,4 @@
+import { acceptsMedia, factorySerial, trustedComputer } from "./oneKeyMedia.js";
 import { activateKeyMembership } from "./memberships.js";
 import crypto from "node:crypto";
 import type { Store } from "./db.js";
@@ -20,6 +21,7 @@ export class OneKeyService {
   async provision(params: { workspaceId: string; userId: string; serialNumber: string }, authorize?: (db: Database)=>void) {
     const serialNumber = params.serialNumber.trim();
     if (!serialNumber || serialNumber.length > 80) throw new Error("ONE Key 序列号须为 1 至 80 个字符");
+    if (factorySerial.test(serialKey(serialNumber))) throw new Error("此编号用于在线制盘，请在制作器中领号");
     const pair = crypto.generateKeyPairSync("ed25519");
     const publicKey = pair.publicKey.export({ type: "spki", format: "pem" }).toString();
     const privateJwk = pair.privateKey.export({ format: "jwk" });
@@ -43,12 +45,13 @@ export class OneKeyService {
     };
   }
 
-  async challenge(deviceId: string, installationId: string) {
+  async challenge(deviceId: string, installationId: string, volumeUUID?: unknown) {
     requireInstallationId(installationId);
     const nonce = crypto.randomBytes(32).toString("base64url");
     return this.store.mutate((db) => {
       const device = db.oneKeyDevices.find((item) => item.id === deviceId && item.status === "active");
       if (!device) throw new Error("ONE Key 不存在或已挂失");
+      if (!acceptsMedia(device, installationId, volumeUUID)) throw new Error("请从原盘打开 ONE，并在新电脑上完成微信确认");
       const createdAt = now();
       const challenge = { id: uid("chl"), deviceId, installationId, nonce, attempts: 0, createdAt, expiresAt: new Date(Date.now() + challengeTtlMs).toISOString() };
       db.deviceChallenges.push(challenge);
@@ -63,7 +66,7 @@ export class OneKeyService {
       if (!challenge || challenge.usedAt || Date.parse(challenge.expiresAt) <= Date.now()) return { error: "设备验证已过期或不可用" } as const;
       const installationId = requireInstallationId(challenge.installationId);
       const device = db.oneKeyDevices.find((item) => item.id === challenge.deviceId && item.status === "active");
-      if (!device) return { error: "ONE Key 不存在或已挂失" } as const;
+      if (!device || !trustedComputer(device, installationId)) return { error: "ONE Key 不存在或已挂失" } as const;
       let valid = false;
       try {
         valid = crypto.verify(null, Buffer.from(challenge.nonce, "base64url"), device.publicKey, Buffer.from(signature, "base64url"));
@@ -94,7 +97,7 @@ export class OneKeyService {
       const device = activeSessionKey(db, code.userId, code.workspaceId, code.deviceId);
       const user = db.users.find((item) => item.id === code.userId && item.enabled);
       const member = db.workspaceMembers.find((item) => item.workspaceId === code.workspaceId && item.userId === code.userId && item.status !== "disabled");
-      if (!device || !user || !member || !db.workspaces.some(w=>w.id===code.workspaceId&&w.status==='active')) return { error: "ONE Key 绑定已失效" } as const;
+      if (!device || !trustedComputer(device, installationId) || !user || !member || !db.workspaces.some(w=>w.id===code.workspaceId&&w.status==='active')) return { error: "ONE Key 绑定已失效" } as const;
       for(const order of (db.rechargeOrders??[]).filter(o=>o.workspaceId===code.workspaceId&&o.userId===code.userId&&o.status==='paid'&&o.product?.kind==='key'&&o.fulfilledDeviceId===device.id&&!o.membershipActivatedAt))activateKeyMembership(db,{workspaceId:code.workspaceId,userId:code.userId},order.id);
       code.usedAt = now();
       return { userId: user.id, role: keySessionRole(user, device), workspaceId: code.workspaceId, deviceId: device.id, installationId } as const;

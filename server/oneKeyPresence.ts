@@ -1,3 +1,4 @@
+import { acceptsMedia } from "./oneKeyMedia.js";
 import {executionProjectKey,originalProjectTask,projectFolderKey,projectStorageKey,projectFolderCapability} from './projectFolder.js';
 import crypto from "node:crypto";
 import {proposalMatches,proposalTask,currentCheck,type ProposalOwner} from './localProposal.js';
@@ -614,7 +615,7 @@ export class OneKeyPresence {
     const state = this.states.get(socket);
     if (!state) return;
     let message: {
-      type?: string; challengeId?: string; signature?: string; taskId?: string;
+      type?: string; volumeUUID?: unknown; challengeId?: string; signature?: string; taskId?: string;
       kind?: string; text?: string; providerThreadId?: string; targetName?: string; status?: string; round?: number;
       requestId?: string; ok?: boolean; output?: string; error?: string; capabilities?: unknown;
       platform?: unknown; architecture?: unknown; launcherVersion?: unknown; updateProtocol?: unknown; version?: unknown; attemptId?: string; state?: string;
@@ -623,7 +624,7 @@ export class OneKeyPresence {
     if (message.type === "auth_response" && !state.authenticated && message.challengeId === state.authChallengeId && message.signature) {
       const db = await this.store.read();
       const device = db.oneKeyDevices.find((item) => item.id === state.deviceId && item.status === "active");
-      if (!device || !verifySignature(device.publicKey, state.authNonce, message.signature)) { socket.close(4003, "Invalid signature"); return; }
+      if (!device || !acceptsMedia(device, state.installationId, message.volumeUUID) || !verifySignature(device.publicKey, state.authNonce, message.signature)) { socket.close(4003, "Invalid signature"); return; }
       clearTimeout(state.authTimeout);
       state.authenticated = true;
       state.runtimeOwner = {userId: device.userId, workspaceId: device.workspaceId};

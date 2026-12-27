@@ -1,6 +1,6 @@
 import type {Database} from './types.js';
 import {referralConsumption} from './referralConsumption.js';
-import {check,editBook,invoiceable,orderByNo,sellerOwner,stamp,type Form,type SalesLine,type Statement} from './referrals.js';
+import {check,confirmDeliveryMode,editBook,invoiceable,orderByNo,sellerOwner,stamp,type Form,type SalesLine,type Statement} from './referrals.js';
 
 const offset=8*3600_000;
 export const localMonth=(t:number)=>stamp(t+offset).slice(0,7);
@@ -16,7 +16,8 @@ export const totals=(lines:SalesLine[])=>{
 };
 export function releaseHardware(db:Database,p:Form,now:number){
   const o=orderByNo(db,p.orderNo);
-  check(o.status==='delivered'&&o.units.every(u=>!invoiceable(u)||u.serial)&&p.confirm===true,'请先完成配号，核实签收和售后状态');
+  check(o.status==='delivered'&&p.confirm===true,'请先核实签收和售后状态');
+  confirmDeliveryMode(o,p);
   if(!o.releasedAt){editBook(db,now);o.releasedAt=stamp(now);}
 }
 export function recordPaymentRefund(db:Database,p:Form,now:number){

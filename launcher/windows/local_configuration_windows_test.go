@@ -79,7 +79,7 @@ func TestWindowsSettingsKeepsProofsLiveAndReusesChangedFolder(t *testing.T) {
 	var choices atomic.Int32
 	result := make(chan error, 1)
 	go func() {
-		result <- serveProofsWithWorkspaceChooser(client, credential, "settings-key-a", func(runtimeUpdateArtifact, string, func(string)) error {
+		result <- serveProofsWithWorkspaceChooser(client, credential, "settings-key-a", loadFixtureCredential, func(runtimeUpdateArtifact, string, func(string)) error {
 			return errors.New("no runtime installation in settings test")
 		}, func() (string, error) {
 			if choices.Add(1) > 1 {
@@ -212,7 +212,7 @@ func TestWindowsDisconnectedSettingsPickerCannotSaveLater(t *testing.T) {
 	defer releaseOnce.Do(func() { close(release) })
 	result := make(chan error, 1)
 	go func() {
-		result <- serveProofsWithWorkspaceChooser(client, credential, "disconnected-key", func(runtimeUpdateArtifact, string, func(string)) error { return nil }, func() (string, error) {
+		result <- serveProofsWithWorkspaceChooser(client, credential, "disconnected-key", loadFixtureCredential, func(runtimeUpdateArtifact, string, func(string)) error { return nil }, func() (string, error) {
 			close(entered)
 			<-release
 			return selected, nil

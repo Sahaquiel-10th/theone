@@ -99,8 +99,7 @@ test('monthly statements close only once on Beijing 5th; adjustments net once an
   assert.throws(()=>act('held'));
   assert.equal(ownReport(db,sales,feb+50).totalCents,1995);
 });
-test('wechat gateway authenticates actor and action, rejects replay, arbitrary orders, stale edit or another workspace',async t=>{
-  const {db,sales,order}=base();
+async function wechatGateway(t:import('node:test').TestContext,db:Database){
   const store={read:async()=>db,mutate:async<T>(fn:(d:Database)=>T)=>{const copy=structuredClone(db);const v=fn(copy);Object.assign(db,copy);return v;}};
   const key=crypto.generateKeyPairSync('ed25519');
   const verificationKey=key.publicKey.export({format:'der',type:'spki'}).toString('base64');
@@ -120,6 +119,56 @@ test('wechat gateway authenticates actor and action, rejects replay, arbitrary o
     const headers={'X-ONE-Signature':crypto.sign(null,Buffer.from(msg),key.privateKey).toString('base64url')};
     return {body,headers};
   }
+  return {post,signed,url};
+}
+
+test('signed WeChat device list only shows Keys belonging to the linked personal owner, without sales or order effects',async t=>{
+  const {db,buyer,friend}=base();
+  delete db.referralBook;
+  buyer.analyticsExcluded=true;
+  const device={id:'original',serialNumber:'ONE-USB-1000',userId:buyer.id,workspaceId:buyer.defaultWorkspaceId,
+    publicKey:'not-for-wechat',status:'active' as const,createdAt:stamp(now),lastUsedAt:stamp(now+1)};
+  db.oneKeyDevices.push(
+    {...device,id:'lost',serialNumber:'OLD',status:'revoked',revokedAt:stamp(now+2)},
+    device,{...device,id:'elsewhere',serialNumber:'PRIVATE-A',workspaceId:friend.defaultWorkspaceId},
+    {...device,id:'someone',serialNumber:'PRIVATE-B',userId:friend.id});
+  const {post,signed}=await wechatGateway(t,db);
+  const route='referrals/wechat';
+  const ask=async(payload:object={},openId?:string)=>{
+    const w=signed('devices',payload,openId);
+    return (await post(route,w.body,w.headers)).json();
+  };
+  const original=structuredClone(db);
+  const w=signed('devices');
+  assert.equal((await post(route,{...w.body,openId:'wx-user-friend'},w.headers)).status,403);
+  const response=await post(route,w.body,w.headers);
+  assert.match(response.headers.get('cache-control')||'',/no-store/);
+  assert.deepEqual(await response.json(),{oneNumber:buyer.oneNumber,devices:[
+    {serialNumber:'ONE-USB-1000',status:'active',createdAt:stamp(now),lastUsedAt:stamp(now+1)},
+    {serialNumber:'OLD',status:'revoked',createdAt:stamp(now),lastUsedAt:stamp(now+1),revokedAt:stamp(now+2)}
+  ]});
+  assert.equal((await post(route,w.body,w.headers)).status,403);
+  assert.deepEqual(await ask({},'wx-user-friend'),{oneNumber:friend.oneNumber,devices:[]});
+  assert.deepEqual(await ask({userId:friend.id,workspaceId:friend.defaultWorkspaceId}),{error:'INVALID_REQUEST'});
+  assert.deepEqual(db,original);
+  const denied={error:'NOT_LINKED'};
+  assert.deepEqual(await ask({},'unbound-wechat'),denied);
+  friend.wechatBinding!.subjectHash=subject('buyer');
+  assert.deepEqual(await ask(),denied);
+  friend.wechatBinding!.subjectHash=subject('friend');
+  buyer.wechatBinding!.workspaceId=friend.defaultWorkspaceId;
+  assert.deepEqual(await ask(),denied);
+  buyer.wechatBinding!.workspaceId=buyer.defaultWorkspaceId;
+  buyer.enabled=false;
+  assert.deepEqual(await ask(),denied);
+  buyer.enabled=true;
+  db.workspaceMembers.find(m=>m.userId===buyer.id)!.status='disabled';
+  assert.deepEqual(await ask(),denied);
+});
+
+test('wechat gateway authenticates actor and action, rejects replay, arbitrary orders, stale edit or another workspace',async t=>{
+  const {db,sales,order}=base();
+  const {post,signed,url}=await wechatGateway(t,db);
   const route='referrals/wechat',w=signed('order',order);
   assert.equal((await post(route,w.body)).status,403);
   assert.equal((await post(route,{...w.body,openId:'another-person'},w.headers)).status,403);
@@ -164,4 +213,31 @@ test('offline order data is minimised, subject remains unbound until activation,
   assert.equal(prev.bills[0].month,'2026-12');assert.equal(prev.totalCents,1495);
   assert.deepEqual(db,before);
   assert.equal(closeDue(db,jan),1);assert.equal(ownReport(db,sales,jan+1).totalCents,1495);
+});
+
+test('sales without a Key can settle hardware after delivery without binding an account or changing a legacy order',async()=>{
+  const {manualSale,confirmOffline,refundOffline}=await import('./referrals.js');
+  const {db,order,sales}=base();
+  const online=recordSale(db,subject('buyer'),order,now+100);
+  const receipt={orderNo:order.orderNo,orderOnly:true,confirm:true};
+  assert.throws(()=>releaseHardware(db,{...receipt,confirm:false},now+110));
+  releaseHardware(db,receipt,now+120);
+  assert.ok(online.orderOnly);
+  assert.throws(()=>assignSerial(db,{...receipt,item:1,serial:'TEST-A'},now+130,grants));
+  const offline={orderNo:'OFF-NEW01',buyerReference:'BUYER-001',unitCents:[39900],code:order.code,
+    paidAt:stamp(now+110),orderOnly:true,confirm:true};
+  manualSale(db,offline,now+150);
+  assert.throws(()=>releaseHardware(db,offline,now+160));
+  confirmOffline(db,offline,now+170);
+  releaseHardware(db,offline,now+180);
+  const calc=()=>totals(project(db,now+300).lines.get(sales.id)??[]);
+  assert.equal(calc().hardwareCents,3*1995);
+  refundOffline(db,{...offline,item:1,cents:39900,reference:'REF-NEW01'},now+200);
+  assert.equal(calc().hardwareCents,2*1995);
+  assert.equal(calc().powerCents,0);
+  assert.deepEqual(db.referralBook!.bindings,[]);
+  assert.equal(db.oneKeyDevices.length,0);
+  const mixed=recordSale(db,subject('buyer'),{...order,orderNo:'OTHER-001'},now+220);
+  assignSerial(db,{orderNo:mixed.orderNo,item:1,serial:'TEST-A'},now+230,grants);
+  assert.throws(()=>releaseHardware(db,{...receipt,orderNo:mixed.orderNo},now+250));
 });

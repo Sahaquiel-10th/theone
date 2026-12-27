@@ -116,7 +116,7 @@ class MySqlStore implements Store {
         result = fn(after);
         const assign = prepareOneNumberChanges(before, after);
         // Never expose a newly allocated number from the cache before commit.
-        if (assign || before.referralBook?.revision !== after.referralBook?.revision) this.state = before;
+        if (assign || before.factoryBook?.revision !== after.factoryBook?.revision || before.referralBook?.revision !== after.referralBook?.revision) this.state = before;
         await persistRelationalState(this.pool, before, after, assign);
         this.state = after;
       } catch (error) {
@@ -200,6 +200,8 @@ async function loadRelationalState(pool: mysql.Pool): Promise<Database | null> {
   // A separate JSON row lets restricted installations use the existing v2 schema.
   const [books] = await pool.query<mysql.RowDataPacket[]>("SELECT record_json FROM system_settings WHERE id = 'one_sales_v1' LIMIT 1");
   if (books.length) result.referralBook = parseJsonColumn(books[0].record_json) as Database["referralBook"];
+  const [factory] = await pool.query<mysql.RowDataPacket[]>("SELECT record_json FROM system_settings WHERE id = 'one_factory_v1' LIMIT 1");
+  if (factory.length) result.factoryBook = parseJsonColumn(factory[0].record_json) as Database["factoryBook"];
   if (settingsRows.length) result.settings = parseJsonColumn(settingsRows[0].record_json) as Database["settings"];
   return result;
 }
@@ -279,7 +281,7 @@ async function persistRelationalState(pool: mysql.Pool, before: Database, after:
           // change ownership, revive a revoked Key or overwrite another row.
           const old = JSON.parse(previousById.get(item.id)!);
           if (old.serialNumber !== item.serialNumber || old.userId !== item.userId ||
-              old.workspaceId !== item.workspaceId || old.publicKey !== item.publicKey || old.accessScope !== item.accessScope ||
+              old.workspaceId !== item.workspaceId || old.publicKey !== item.publicKey || old.accessScope !== item.accessScope || old.volumeUUID !== item.volumeUUID ||
               (old.status === "revoked" && item.status !== "revoked")) {
             throw new Error("不可修改已签发设备的身份或恢复已挂失的设备");
           }
@@ -312,6 +314,18 @@ async function persistRelationalState(pool: mysql.Pool, before: Database, after:
           "UPDATE system_settings SET record_json=? WHERE id='one_sales_v1' AND JSON_EXTRACT(record_json, '$.revision')=?",
           [stableJson(book), before.referralBook.revision]);
         if (saved.affectedRows !== 1) throw new Error("销售账本已更新，请重新加载");
+      }
+    }
+    if (before.factoryBook?.revision !== after.factoryBook?.revision) {
+      const book = after.factoryBook;
+      if (!book || book.revision <= (before.factoryBook?.revision ?? 0)) throw new Error("制盘记录版本错误");
+      if (!before.factoryBook) {
+        await connection.execute("INSERT INTO system_settings (id,record_json) VALUES ('one_factory_v1', ?)", [stableJson(book)]);
+      } else {
+        const [saved] = await connection.execute<mysql.ResultSetHeader>(
+          "UPDATE system_settings SET record_json=? WHERE id='one_factory_v1' AND JSON_EXTRACT(record_json, '$.revision')=?",
+          [stableJson(book), before.factoryBook.revision]);
+        if (saved.affectedRows !== 1) throw new Error("制盘记录已更新，请重新加载");
       }
     }
     if (stableJson(before.settings) !== stableJson(after.settings)) {
@@ -423,6 +437,7 @@ function migrateDatabase(raw: Record<string, any>): Database {
   }
 
   const database: Database = {
+    factoryBook: raw.factoryBook,
     referralBook: raw.referralBook,
     users,
     workspaces,

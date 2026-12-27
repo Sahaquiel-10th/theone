@@ -1,5 +1,6 @@
 import Foundation
 import CryptoKit
+import Security
 import Darwin
 
 // No redirect, cookie jar, URL cache, or configurable origin for factory tickets.
@@ -45,7 +46,12 @@ struct KeyActivation {
     private let pending: URL
     private var directory: URL { credential.deletingLastPathComponent() }
 
-    init(credential: URL) {
+    private let volumeUUID: String?
+    private let checkMedia: () throws -> Void
+
+    init(credential: URL, volumeUUID: String?, checkMedia: @escaping () throws -> Void) {
+        self.volumeUUID = volumeUUID
+        self.checkMedia = checkMedia
         self.credential = credential
         let directory = credential.deletingLastPathComponent()
         ticketURL = directory.appendingPathComponent("activation-ticket.json")
@@ -121,6 +127,7 @@ struct KeyActivation {
     }
 
     private func loadTicket() throws -> String {
+        try checkMedia()
         guard required, let parsed = try? JSONDecoder().decode(Ticket.self, from: read(ticketURL)),
               parsed.version == 1, (try? bytes32(parsed.ticket)) != nil else { throw ActivationError.changed }
         return parsed.ticket
@@ -156,33 +163,84 @@ struct KeyActivation {
 
     private func publish(ticket: String, publicKey: String, device: String) throws {
         let key = try keyOnDisk(ticket: ticket, publicKey: publicKey)
-        let data = try JSONSerialization.data(withJSONObject: [
+        var fields: [String: Any] = [
             "version": 1, "deviceId": device, "serverBaseUrl": Self.origin,
             "publicKeyRaw": publicKey, "privateKeyRaw": encode(key.rawRepresentation)
-        ])
-        try create(data, at: credential)
+        ]
+        fields["volumeUUID"] = volumeUUID
+        try create(JSONSerialization.data(withJSONObject: fields), at: credential)
         try? FileManager.default.removeItem(at: pending)
     }
 
     typealias Post = (URL, Data) async throws -> Data
     @MainActor
+    private func api(_ endpoint: String, _ fields: [String: String], post: Post) async throws -> Data {
+        let url = URL(string: "\(Self.origin)/api/one-key/activation/\(endpoint)")!
+        do {
+            let response = try await post(url, JSONEncoder().encode(fields))
+            try Task.checkCancellation()
+            return response
+        } catch let failure as ActivationError { throw failure }
+        catch is CancellationError { throw CancellationError() }
+        catch { throw ActivationError.unavailable }
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        guard let value = try? JSONDecoder().decode(type, from: data) else { throw ActivationError.unavailable }
+        return value
+    }
+
+    @MainActor
     func run(installation: String, open: (URL) -> Bool, post: Post = ActivationTransport.post,
              pause: () async throws -> Void = { try await Task.sleep(for: .seconds(2.5)) }) async throws -> String {
-        func api<T: Decodable>(_ endpoint: String, _ fields: [String: String]) async throws -> T {
-            let url = URL(string: "\(Self.origin)/api/one-key/activation/\(endpoint)")!
-            do {
-                let bytes = try await post(url, JSONEncoder().encode(fields))
-                return try JSONDecoder().decode(T.self, from: bytes)
-            } catch let failure as ActivationError { throw failure }
-            catch { throw ActivationError.unavailable }
-        }
         guard matches(installation, "[0-9a-f]{32}") else { throw ActivationError.changed }
         let ticket = try loadTicket()
         let publicKey = try prepare(ticket: ticket)
         _ = try keyOnDisk(ticket: ticket, publicKey: publicKey)
-        let challenge: Challenge = try await api("start", [
-            "ticket": ticket, "publicKeyRaw": publicKey, "installationId": installation
-        ])
+        var fields = ["ticket": ticket, "publicKeyRaw": publicKey, "installationId": installation]
+        fields["volumeUUID"] = volumeUUID
+        let challenge = try decode(Challenge.self, from: await api("start", fields, post: post))
+        let device = try await finish(challenge, installation: installation, endpoint: "finish", open: open,
+            key: { try keyOnDisk(ticket: ticket, publicKey: publicKey) }, post: post, pause: pause)
+        try publish(ticket: ticket, publicKey: publicKey, device: device)
+        return device
+    }
+
+    // Never copy login material to this computer. On each poll re-read the
+    // same device from its original USB. The browser receives only the scene.
+    @MainActor
+    func confirmComputer(installation: String, device: String, open: (URL) -> Bool,
+                         key: () throws -> Curve25519.Signing.PrivateKey,
+                         post: Post = ActivationTransport.post,
+                         pause: () async throws -> Void = { try await Task.sleep(for: .seconds(2.5)) }) async throws {
+        guard let volumeUUID else { return }
+        guard matches(installation, "[0-9a-f]{32}"), matches(device, "[A-Za-z0-9_-]{1,128}") else {
+            throw ActivationError.changed
+        }
+        try checkMedia()
+        var random = Data(count: 18)
+        guard random.withUnsafeMutableBytes({ SecRandomCopyBytes(kSecRandomDefault, 18, $0.baseAddress!) }) == errSecSuccess
+        else { throw ActivationError.unavailable }
+        let nonce = encode(random)
+        let proof = Data("ONE-COMPUTER-V1\n\(device)\n\(installation)\n\(volumeUUID)\n\(nonce)".utf8)
+        let fields = ["deviceId": device, "installationId": installation, "volumeUUID": volumeUUID,
+                      "nonce": nonce, "signature": encode(try key().signature(for: proof))]
+        let response = try await api("computer/start", fields, post: post)
+        try checkMedia()
+        let status = try decode(Result.self, from: response).status
+        if status == "trusted" { return }
+        guard status == "pending" else { throw ActivationError.unavailable }
+        let challenge = try decode(Challenge.self, from: response)
+        guard challenge.alreadyActive != true else { throw ActivationError.unavailable }
+        _ = try await finish(challenge, installation: installation, endpoint: "computer/finish", expected: device,
+                             open: open, key: key, post: post, pause: pause)
+    }
+
+    @MainActor
+    private func finish(_ challenge: Challenge, installation: String, endpoint: String, expected: String? = nil,
+                        open: (URL) -> Bool, key: () throws -> Curve25519.Signing.PrivateKey,
+                        post: Post, pause: () async throws -> Void) async throws -> String {
+        try Task.checkCancellation()
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         guard matches(challenge.activationId, "[A-Za-z0-9_-]{24}"),
@@ -194,22 +252,28 @@ struct KeyActivation {
             guard matches(challenge.scene, "[A-Za-z0-9_-]{24}"), matches(challenge.displayCode, "[0-9]{4}"),
                   let url = URL(string: "\(Self.origin)/activate#\(challenge.scene).\(challenge.displayCode)")
             else { throw ActivationError.unavailable }
-            _ = try keyOnDisk(ticket: ticket, publicKey: publicKey)
+            try checkMedia()
+            _ = try key()
             guard open(url) else { throw ActivationError("无法打开激活页。请检查默认浏览器设置，再双击 ONE。") }
         }
         let proof = Data("ONE-ACTIVATE-V1\n\(challenge.activationId)\n\(installation)\n\(challenge.nonce)".utf8)
         for _ in 0..<240 {
             try Task.checkCancellation()
             guard expiry > Date() else { throw ActivationError.expired }
-            let signature = try keyOnDisk(ticket: ticket, publicKey: publicKey).signature(for: proof)
-            let answer: Result = try await api("finish", [
+            try checkMedia()
+            let signature = try key().signature(for: proof)
+            let fields = [
                 "activationId": challenge.activationId, "installationId": installation, "signature": encode(signature)
-            ])
+            ]
+            let response = try await api(endpoint, fields, post: post)
+            let answer = try decode(Result.self, from: response)
             switch answer.status {
             case "pending": try await pause()
             case "active":
-                guard let device = answer.deviceId, matches(device, "[A-Za-z0-9_-]{1,128}") else { throw ActivationError.unavailable }
-                try publish(ticket: ticket, publicKey: publicKey, device: device)
+                try checkMedia()
+                _ = try key()
+                guard let device = answer.deviceId ?? expected, matches(device, "[A-Za-z0-9_-]{1,128}"),
+                      expected == nil || expected == device else { throw ActivationError.unavailable }
                 return device
             case "expired": throw ActivationError.expired
             case "revoked": throw ActivationError("这枚 ONE Key 已停用，请联系管理员。")

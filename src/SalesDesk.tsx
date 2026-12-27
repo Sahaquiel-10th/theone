@@ -47,7 +47,7 @@ export function MySales({api}:Props){
   </>;
 }
 
-const sections=['订单配号','推荐人与费率','长期归属','月度账单'] as const;
+const sections=['订单与分成','推荐人与费率','长期归属','月度账单'] as const;
 export function SalesDesk({api}:Props){
   const [tab,setTab]=useState<number>(0),[data,setData]=useState<Report>(),[pending,setPending]=useState(false);
   const [version,setVersion]=useState(0),[error,setError]=useState(''),[notice,setNotice]=useState('');
@@ -80,9 +80,9 @@ export function SalesDesk({api}:Props){
       <button type="button" disabled={pending} onClick={()=>{setNotice('');setVersion(v=>v+1);}}><RefreshCw size={14}/>刷新</button>
     </header>
     {data&&<div className="sales-run">
-      <div><strong>{units.filter(u=>!u.serial).length}</strong> 件待配号</div>
-      <div>{units.filter(u=>u.activeAt).length} / {units.length} 件已激活</div>
-      <div>{data.inventory.length} 台可配库存</div>
+      <div><strong>{units.length}</strong> 件有效购买</div>
+      <div>{data.orders.filter(o=>o.status==='delivered'&&!o.releasedAt).length} 单待核对售后</div>
+      <div>{data.orders.filter(o=>o.releasedAt).length} 单已核对</div>
       <div>待核对 {data.reviewCount} 项</div>
     </div>}
     <nav className="settings-tabs sales-tabs" aria-label="销售管理">{sections.map((name,i)=>
@@ -117,10 +117,10 @@ export function SalesDesk({api}:Props){
       </article>)}
       {tab===3&&slice(bills).map(b=><Bill key={b.userId+b.month+b.status} bill={b} save={save}/>)}
       {!count&&<div className="sales-empty">{q?'没有找到符合条件的记录。':[
-        '等待呆猫同步已付款订单。配号时请按订单件号核对设备序列号。',
+        '等待呆猫同步已付款订单。新盘由制作器领号，订单只负责购买和分成。',
         '用已有 ONE 号设置推荐人，用户也可以在「我的推荐」自行生成推荐码。',
-        '已配号设备首次激活后，在这里核对用户和原推荐人。后续复购不会覆盖已有归属。',
-        '暂无可结算明细。签收后请在订单配号中完成售后核对。'
+        '这里保留旧批次已确认的推荐关系。新盘激活不会改动已有归属。',
+        '暂无可结算明细。签收后请在订单与分成中完成售后核对。'
       ][tab]}</div>}
       <Pagination total={count} page={page} onChange={setPage}/>
     </fieldset>}
@@ -146,18 +146,21 @@ function SellerForm({save,sellers}:{save:Save;sellers:Report['sellers']}){
     </form></>;
 }
 function OrderRow({order:o,inventory,save}:{order:Report['orders'][number];inventory:string[];save:Save}){
-  const canShip=!o.status.startsWith('refund');
+  const canShip=!o.status.startsWith('refund')&&!o.orderOnly;
+  const orderOnly=!o.units.some(u=>u.serial);
+  const complete=orderOnly||o.units.every(u=>!u.netCents||u.serial);
   return <article className="sales-record">
     <div className="sales-row"><b>{o.orderNo}</b><strong>{delivery[o.status]}</strong></div>
     <div className="sales-meta">{when(o.paidAt)}　{o.seller==='直销'?'直销':'销售 '+o.seller}　成交费率 {pct(o.rateBps)}</div>
+    {orderOnly&&<p>新盘无需配号。设备归属由用户首次微信激活确定。</p>}
     {o.units.map(u=><div className="sales-piece" key={u.item}>
       <span>第 {u.item} 件　{cash(u.netCents)}{u.paidCents!==u.netCents&&<small>　已退 {cash(u.paidCents-u.netCents)}</small>}</span>
-      {u.serial?<b>{u.serial}</b>:canShip&&u.netCents>0?<form className="sales-row" onSubmit={e=>{
+      {u.serial?<b>{u.serial}</b>:canShip&&u.netCents>0&&inventory.length>0?<details className="quiet-details"><summary>仅旧批次配号</summary><form className="sales-row" onSubmit={e=>{
         e.preventDefault();void save({action:'assign',orderNo:o.orderNo,item:u.item,serial:new FormData(e.currentTarget).get('serial')},'已配号，请按序列号核对出库。');
       }}>
         <select required name="serial" aria-label={'第'+u.item+'件序列号'} defaultValue=""><option value="">{inventory.length?'选择序列号':'暂无可用库存'}</option>
           {inventory.map(n=><option key={n}>{n}</option>)}</select><button disabled={!inventory.length}>确认配号</button>
-      </form>:<span>暂停配号</span>}
+      </form></details>:null}
       {u.serial&&!u.activeAt&&canShip&&u.netCents>0&&inventory.length>0&&<details>
         <summary>更换配号</summary>
         <form className="sales-form" onSubmit={e=>{e.preventDefault();void save({action:'assign',orderNo:o.orderNo,item:u.item,previous:u.serial,serial:new FormData(e.currentTarget).get('serial')},'已更换配号，原盘不能再激活');}}>
@@ -166,8 +169,8 @@ function OrderRow({order:o,inventory,save}:{order:Report['orders'][number];inven
         </form></details>}
       {u.serial&&<small>{u.activeAt?'激活账号 '+(u.oneNumber??'待核对'):'尚未激活'}</small>}
     </div>)}
-    {o.channel==='manual'&&o.status==='paid'&&o.units.every(u=>!u.netCents||u.serial)&&
-      <form className="sales-row" onSubmit={e=>{e.preventDefault();void save({action:'offlineDelivery',orderNo:o.orderNo,confirm:true},'线下签收已登记');}}>
+    {o.channel==='manual'&&o.status==='paid'&&complete&&
+      <form className="sales-row" onSubmit={e=>{e.preventDefault();void save({action:'offlineDelivery',orderNo:o.orderNo,orderOnly,confirm:true},'线下签收已登记');}}>
         <label><input type="checkbox" required/> 已核实客户收货</label><button>登记签收</button>
       </form>}
     {o.channel==='manual'&&o.status!=='refunded'&&<details className="quiet-details">
@@ -182,8 +185,9 @@ function OrderRow({order:o,inventory,save}:{order:Report['orders'][number];inven
         <label><input type="checkbox" required/> 已核实退款</label><button>登记冲减</button>
       </form>
     </details>}
-    {o.releasedAt?<p>售后已核对　{when(o.releasedAt)}</p>:o.status==='delivered'&&o.units.every(u=>!u.netCents||u.serial)&&
-      <form className="sales-row" onSubmit={e=>{e.preventDefault();void save({action:'release',orderNo:o.orderNo,confirm:true},'已核对，符合条件的佣金已计入试算。');}}>
+    {!complete&&canShip&&<p>这笔旧批次订单只配了部分设备，请核对其余件号。</p>}
+    {o.releasedAt?<p>售后已核对　{when(o.releasedAt)}</p>:o.status==='delivered'&&complete&&
+      <form className="sales-row" onSubmit={e=>{e.preventDefault();void save({action:'release',orderNo:o.orderNo,orderOnly,confirm:true},'已核对，符合条件的佣金已计入试算。');}}>
         <label><input required type="checkbox"/> 已核实签收、退款及售后期</label><button>计入月结</button>
       </form>}
   </article>;
@@ -220,7 +224,7 @@ function OfflineEntry({save}:{save:Save}){
     <form className="sales-form" onSubmit={async e=>{
       e.preventDefault();const f=e.currentTarget,d=new FormData(f);
       const read=(k:string)=>String(d.get(k)??'').trim().toUpperCase();
-      if(valid&&await save({action:'manual',orderNo:'OFF-'+read('order'),buyerReference:read('buyer'),code:read('code'),paidAt:read('paid')+'+08:00',unitCents:pieces,confirm:true},'线下收款已登记，请按件配号。')){
+      if(valid&&await save({action:'manual',orderNo:'OFF-'+read('order'),buyerReference:read('buyer'),code:read('code'),paidAt:read('paid')+'+08:00',unitCents:pieces,confirm:true},'线下收款已登记。客户收货后，请登记签收。')){
         f.reset();setAmounts('');
       }
     }}>

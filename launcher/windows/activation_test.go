@@ -18,7 +18,7 @@ func TestKeyActivation(t *testing.T) {
 	nonce := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{34}, 32))
 	installation := strings.Repeat("a", 64)
 	id, scene := strings.Repeat("i", 24), strings.Repeat("s", 24)
-	for _, mode := range []string{"normal", "retry", "removed", "swapped", "replacement", "expired", "revoked", "badScene", "badState", "old", "missing", "publishFailure"} {
+	for _, mode := range []string{"normal", "factory", "retry", "removed", "swapped", "replacement", "expired", "revoked", "badScene", "badState", "old", "missing", "publishFailure"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), ".one")
 			if err := os.Mkdir(dir, 0700); err != nil {
@@ -28,6 +28,10 @@ func TestKeyActivation(t *testing.T) {
 			ticketFile := filepath.Join(dir, "activation-ticket.json")
 			pending := filepath.Join(dir, "activation-pending.json")
 			starts, finishes, opens, pauses := 0, 0, 0, 0
+			count := 0
+			if mode == "factory" {
+				count = 1
+			}
 			publicKey := ""
 			write := func(path string, value any) {
 				body, err := json.Marshal(value)
@@ -35,7 +39,7 @@ func TestKeyActivation(t *testing.T) {
 					t.Fatal("fixture write failed")
 				}
 			}
-			activation := keyActivation{credential: credential, moveExclusive: func(source, target string) error {
+			activation := keyActivation{checkMedia: func() error { return nil }, credential: credential, moveExclusive: func(source, target string) error {
 				if !activationAbsent(target) || mode == "publishFailure" && target == credential {
 					return errors.New("cannot publish")
 				}
@@ -64,7 +68,10 @@ func TestKeyActivation(t *testing.T) {
 				switch endpoint {
 				case "start":
 					starts++
-					if len(fields) != 3 || fields["ticket"] != ticket || fields["installationId"] != installation {
+					if mode == "factory" && fields["volumeUUID"] != fixtureUUID {
+						t.Fatal("missing FAT UUID")
+					}
+					if len(fields) != 3+count || fields["ticket"] != ticket || fields["installationId"] != installation {
 						t.Fatal("unexpected enrollment body")
 					}
 					if publicKey == "" {
@@ -110,6 +117,9 @@ func TestKeyActivation(t *testing.T) {
 				}
 				return json.Unmarshal(data, out)
 			}}
+			if mode == "factory" {
+				activation.media = keyMedia{1, "test", fixtureUUID}
+			}
 			if activation.required() {
 				t.Fatal("must not activate without a ticket")
 			}
@@ -133,13 +143,13 @@ func TestKeyActivation(t *testing.T) {
 				device, err = activation.run(installation)
 			}
 			switch mode {
-			case "normal", "retry":
+			case "normal", "factory", "retry":
 				if err != nil || device != "dev_test" || !activationAbsent(pending) || activation.required() {
 					t.Fatalf("activation failed: %v", err)
 				}
 				data, err := os.ReadFile(credential)
 				var saved map[string]any
-				if err != nil || json.Unmarshal(data, &saved) != nil || len(saved) != 5 || saved["deviceId"] != device || saved["version"] != float64(1) || saved["serverBaseUrl"] != activationOrigin || saved["publicKeyRaw"] != publicKey {
+				if err != nil || json.Unmarshal(data, &saved) != nil || len(saved) != 5+count || mode == "factory" && saved["volumeUUID"] != fixtureUUID || saved["deviceId"] != device || saved["version"] != float64(1) || saved["serverBaseUrl"] != activationOrigin || saved["publicKeyRaw"] != publicKey {
 					t.Fatal("bad V1 output")
 				}
 				private := ed25519.NewKeyFromSeed(activationBytes32(saved["privateKeyRaw"].(string)))
