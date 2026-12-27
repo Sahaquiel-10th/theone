@@ -44,6 +44,71 @@ struct MakerConfirmation: Equatable {
     }
 }
 
+/// A recovery confirmation is valid only for this drive and this set of temporary files.
+struct MakerRecovery: Equatable {
+    let stamp: String
+    let serial: String
+    let volume: String
+    let recoveryId: String
+
+    init?(scan: [String: String], expected: [String: String]) {
+        guard scan["state"] == "recovery", let stamp = scan["stamp"], !stamp.isEmpty,
+              let serial = scan["serial"], serial.wholeMatch(of: #/ONE-USB-F[0-9]{6}-[0-9]{4}/#) != nil,
+              let volume = scan["volume"], !volume.isEmpty,
+              let token = scan["recoveryId"], !token.isEmpty,
+              expected.isEmpty || (expected["volume"] == volume && expected["serial"] == serial)
+        else { return nil }
+        self.stamp = stamp
+        self.serial = serial
+        self.volume = volume
+        self.recoveryId = token
+    }
+
+    func fields(confirmed: MakerRecovery?) -> [String: String]? {
+        guard confirmed == self else { return nil }
+        return ["stamp": stamp, "recoveryId": recoveryId]
+    }
+}
+
+/// Only the exact directory named by the worker may be granted access.
+struct MakerDirectory: Equatable {
+    struct Cleanup: Equatable {
+        let device: String
+        let volume: String
+    }
+    let mount: String
+    let trash: Bool
+    let cleanup: Cleanup?
+    var path: String { trash ? mount + "/.Trashes" : mount }
+    var root: URL { URL(fileURLWithPath: mount, isDirectory: true) }
+
+    init?(reply: [String: String], action: String, expected: [String: String] = [:]) {
+        guard let mount = reply["mount"], mount.hasPrefix("/Volumes/"),
+              !["", ".", ".."].contains(String(mount.dropFirst(9))),
+              !mount.dropFirst(9).contains("/"), !mount.utf8.contains(where: { $0 < 32 || $0 == 127 }),
+              let state = reply["state"], ["rootAccess", "trashAccess"].contains(state)
+        else { return nil }
+        self.mount = mount
+        trash = state == "trashAccess"
+        if trash, reply["trashCanClean"] == "yes", ["scan", "verify", "recover"].contains(action) {
+            guard let device = reply["trashDevice"], let number = dev_t(device),
+                  number > 0, String(number) == device,
+                  let volume = reply["volume"], UUID(uuidString: volume)?.uuidString == volume,
+                  volume != "00000000-0000-0000-0000-000000000000",
+                  let serial = reply["serial"], serial.wholeMatch(of: #/ONE-USB-F[0-9]{6}-[0-9]{4}/#) != nil,
+                  expected.isEmpty || (expected["volume"] == volume && expected["serial"] == serial)
+            else { return nil }
+            cleanup = Cleanup(device: device, volume: volume)
+        } else {
+            cleanup = nil
+        }
+    }
+
+    func matches(_ url: URL) -> Bool {
+        url.isFileURL && url.path == path
+    }
+}
+
 /// A single private child owns the pairing secret and the exclusive receipt lock.
 private final class Worker {
     let process = Process()
@@ -90,10 +155,20 @@ private final class Factory: ObservableObject {
     @Published var voucher = ""
     @Published var eraseDigits = ""
     @Published var pending: MakerConfirmation?
+    @Published var pendingRecovery: MakerRecovery?
+    @Published private(set) var setAsideNotice = ""
     var original: String? { access["reissueSerial"] }
     var plan: MakerConfirmation? { MakerConfirmation(scan: drive, grant: original) }
-    private var blockedMount = ""
-    private var selectedMount = ""
+    var recovery: MakerRecovery? { MakerRecovery(scan: drive, expected: expected) }
+    private var blocked: MakerDirectory?
+    private var selected = ""
+    var canCleanTrash: Bool { blocked?.cleanup != nil }
+    var canSetAside: Bool {
+        !working && !sessionExpired && original == nil && !exhausted &&
+        (["recovery", "replug"].contains(phase) ||
+         (["error", "rootAccess", "trashAccess"].contains(phase) &&
+          ["scan", "verify", "recover", "eject", "resume", "blank", "finished"].contains(failedAt)))
+    }
     var supplier: Bool { access["limit"] != nil }
     var initialize: Bool { drive["initialize"] == "yes" }
     var protectedIndex: Bool { drive["protectedIndex"] == "yes" }
@@ -114,22 +189,43 @@ private final class Factory: ObservableObject {
     private var lastAction = ""
     private var sessionStarted: Date?
     var sessionExpired: Bool { sessionStarted.map { Date().timeIntervalSince($0) >= 4 * 3600 } ?? true }
-    var serial: String { expected["serial"] ?? drive["serial"] ?? "" }
+    private var reportedSerial: String?
+    var serial: String { expected["serial"] ?? reportedSerial ?? drive["serial"] ?? "" }
     var version: String { Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "" }
     var working: Bool { writesInProgress }
     var id: String { pairing["id"] ?? "" }
 
     init() { signal(SIGPIPE, SIG_IGN); request("") }
 
+    private func resetDrive() {
+        poll?.cancel()
+        pending = nil
+        pendingRecovery = nil
+        setAsideNotice = ""
+        eraseDigits = ""
+        failedAt = ""
+        reportedSerial = nil
+        blocked = nil
+        selected = ""
+        drive = [:]
+        expected = [:]
+    }
+
+    func setAside() {
+        guard !busy && canSetAside else { return }
+        let identity = serial.isEmpty ? "这只盘" : " " + serial
+        resetDrive()
+        setAsideNotice = "请先在访达（Finder）安全弹出\(identity)。\n请单独存放，暂勿出货。之后可在本机用原授权继续复检。\n换盘后点「检测目标盘」。"
+        phase = "approved"
+    }
+
     func switchAccess() {
         guard !busy && !working else { return }
-        poll?.cancel()
+        resetDrive()
         sessionStarted = nil
         voucher = ""
         pairing = [:]
         access = [:]
-        eraseDigits = ""
-        drive = [:]
         phase = "initial"
     }
 
@@ -139,26 +235,56 @@ private final class Factory: ObservableObject {
         }
     }
 
-    func chooseRoot() {
-        guard phase == "rootAccess", !busy, !blockedMount.isEmpty else { return }
-        let target = URL(fileURLWithPath: blockedMount, isDirectory: true)
+    private var trashHelp: String { "请回到原电脑核对这只盘的废纸篓和权限，保留文件，暂勿出货。" }
+
+    func chooseDirectory() {
+        guard ["rootAccess", "trashAccess"].contains(phase), !busy, let target = blocked else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = false
         panel.allowsMultipleSelection = false
         panel.resolvesAliases = false
-        panel.directoryURL = target
-        panel.message = "选择「" + target.lastPathComponent + "」根目录，然后重新检测。此操作不会写入或格式化。"
-        panel.prompt = "选择这只盘"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        guard url.isFileURL, url.path == blockedMount else {
-            notice = "所选位置不符。请在侧栏点「" + target.lastPathComponent + "」，不要选择子文件夹。"
+        panel.showsHiddenFiles = target.trash
+        panel.directoryURL = target.root
+        if target.trash {
+            panel.message = "只选「\(target.root.lastPathComponent)」中的 .Trashes。\n" + (canCleanTrash
+                ? "确认后只移除本盘空废纸篓目录和系统标记，不清除任何废弃文件。"
+                : "仅授权访问，不清空废纸篓。")
+            panel.prompt = canCleanTrash ? "确认清理空目录" : "选择 .Trashes"
+        } else {
+            panel.message = "选择「\(target.root.lastPathComponent)」根目录，然后重新检测。此操作不会写入或格式化。"
+            panel.prompt = "选择这只盘"
+        }
+        guard panel.runModal() == .OK, let url = panel.url else {
+            if target.trash { notice = "未选择 .Trashes。\(trashHelp)" }
             return
+        }
+        guard blocked == target, target.matches(url) else {
+            notice = target.trash ? "请选择原盘根目录下的 .Trashes。\(trashHelp)"
+                : "所选位置不符。请在侧栏点「\(target.root.lastPathComponent)」，不要选择子文件夹。"
+            return
+        }
+        if let cleanup = target.cleanup {
+            guard phase == "trashAccess", failedAt != "probe", !sessionExpired else {
+                phase = "expired"
+                notice = "授权已过期。请按原方式重新授权，保留原盘。"
+                return
+            }
+            writesInProgress = true
+            defer { writesInProgress = false }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                try TrashCleanup.removeEmpty(mount: target.mount, device: cleanup.device, volume: cleanup.volume)
+            } catch {
+                notice = "未能确认废纸篓为空，已暂停。\(trashHelp)"
+                return
+            }
         }
         // Never direct the worker to a path supplied by a picker. Scan the
         // physical media again and request a fresh confirmation before writes.
-        selectedMount = blockedMount
+        selected = target.path
         retry()
     }
 
@@ -168,10 +294,10 @@ private final class Factory: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
-    func request(_ action: String, confirmed: MakerConfirmation? = nil) {
+    func request(_ action: String, confirmed: MakerConfirmation? = nil, recovering: MakerRecovery? = nil) {
         guard !busy else { return }
         poll?.cancel()
-        if ["blank", "verify", "resume", "scan", "finished", "eject"].contains(action) && sessionExpired {
+        if ["blank", "verify", "recover", "resume", "scan", "finished", "eject"].contains(action) && sessionExpired {
             notice = "本次授权已超时。请按原方式重新授权，再插入原盘继续。"
             phase = "expired"
             return
@@ -189,6 +315,15 @@ private final class Factory: ObservableObject {
             body["code"] = code
             voucher = ""
         }
+        if action == "recover" {
+            guard phase == "recovery", let fields = recovery?.fields(confirmed: recovering) else {
+                notice = "确认信息与当前盘不符。请重新检测，核对原盘后再继续。"
+                failedAt = "scan"
+                phase = "error"
+                return
+            }
+            body.merge(fields) { _, new in new }
+        }
         if action == "blank" {
             guard phase == "blank", !exhausted,
                   let fields = plan?.fields(confirmed: confirmed, digits: eraseDigits) else {
@@ -200,13 +335,15 @@ private final class Factory: ObservableObject {
             body.merge(fields) { _, new in new }
         }
         eraseDigits = ""
+        pending = nil
+        pendingRecovery = nil
         if action == "scan" {
             body["expected"] = expected["volume"]
         }
-        if ["resume", "blank", "verify", "eject", "finished"].contains(action) {
-            if action != "blank" { body["stamp"] = drive["stamp"] }
+        if ["resume", "blank", "verify", "recover", "eject", "finished"].contains(action) {
+            if !["blank", "recover"].contains(action) { body["stamp"] = drive["stamp"] }
             writesInProgress = true
-            phase = (action == "verify") ? "checking" : (["eject", "finished"].contains(action) ? "ejecting" : "writing")
+            phase = ["verify", "recover"].contains(action) ? "checking" : (["eject", "finished"].contains(action) ? "ejecting" : "writing")
         }
         busy = true
         let command = body
@@ -223,6 +360,8 @@ private final class Factory: ObservableObject {
     }
 
     private func receive(_ reply: Reply) {
+        blocked = nil
+        reportedSerial = reply["serial"]
         if reply["limit"] != nil {
             for field in ["limit", "remaining", "batchLabel"] { access[field] = reply[field] }
         }
@@ -235,6 +374,7 @@ private final class Factory: ObservableObject {
             later("status")
         case "pending": phase = "pair"; later("status")
         case "approved":
+            resetDrive()
             if reply["limit"] == nil { access = [:] }
             access["reissueSerial"] = reply["reissueSerial"]
             sessionStarted = Date()
@@ -245,28 +385,34 @@ private final class Factory: ObservableObject {
             sessionStarted = nil
             notice = reply["message"] ?? "请按原方式重新授权。如有未完成的盘，使用原来的授权继续。"
             phase = "expired"
-        case "rootAccess":
+        case "rootAccess", "trashAccess":
             failedAt = lastAction
-            guard let mount = reply["mount"], mount.hasPrefix("/Volumes/"),
-                  !mount.dropFirst(9).isEmpty, !mount.dropFirst(9).contains("/"),
-                  ![".", ".."].contains(String(mount.dropFirst(9))) else {
+            let identity = expected.isEmpty && ["verify", "recover"].contains(lastAction) ? drive : expected
+            guard let target = MakerDirectory(reply: reply, action: lastAction, expected: identity) else {
                 phase = "error"
                 notice = "无法核对挂载位置。请确认只连接一只目标盘。"
                 return
             }
-            blockedMount = mount
-            notice = selectedMount == mount
+            blocked = target
+            if target.trash {
+                notice = selected == target.path ? "仍无法检查 .Trashes。\(trashHelp)"
+                    : "请选择「\(target.root.lastPathComponent)」里的 .Trashes 文件夹。"
+                phase = "trashAccess"
+                return
+            }
+            notice = selected == target.path
                 ? "仍无法读写根目录。请检查这只盘能否写入，以及「隐私与安全性 → 文件与文件夹」中 ONE 制作器的可移除宗卷权限。请勿自行格式化。"
                 : reply["message"] ?? "请选择目标盘根目录后重新检测。"
             phase = "rootAccess"
         case "wait":
-            selectedMount = ""
+            selected = ""
             phase = expected.isEmpty ? "waiting" : "replug"
             later("scan", 2)
-        case "probe", "blank", "resume", "eject", "finished":
-            selectedMount = ""
+        case "probe", "blank", "resume", "eject", "finished", "recovery":
+            selected = ""
             drive = reply
-            if reply["state"] == "blank" && plan == nil {
+            if (reply["state"] == "blank" && plan == nil) ||
+                (reply["state"] == "recovery" && (lastAction != "scan" || recovery == nil)) {
                 failedAt = "scan"
                 notice = "授权与目标盘无法匹配。请核对原盘和授权码，再重新检测。"
                 phase = "error"
@@ -281,7 +427,7 @@ private final class Factory: ObservableObject {
             phase = "replug"
             later("scan", 5)
         case "done":
-            count += (lastAction == "verify" ? 1 : 0)
+            count += (["verify", "recover"].contains(lastAction) ? 1 : 0)
             expected = reply
             phase = "done"
         default:
@@ -297,8 +443,7 @@ private final class Factory: ObservableObject {
     }
 
     func next() {
-        expected = [:]
-        drive = [:]
+        resetDrive()
         scan()
     }
 
@@ -337,6 +482,7 @@ private struct FactoryView: View {
         case "initial": return "开始制作 ONE Key"
         case "pair": return "在授权页输入这六位数字"
         case "approved":
+            if !f.setAsideNotice.isEmpty { return "这只盘已暂存" }
             if f.original != nil { return f.exhausted ? "返工盘已领号" : "已授权单盘返工" }
             return f.exhausted ? "这批额度已用完" : "制作已授权"
         case "expired": return "需要重新授权"
@@ -345,6 +491,8 @@ private struct FactoryView: View {
         case "probeError": return "只读检测未通过"
         case "probe": return f.protectedIndex ? "有受保护的系统索引" : "只读检测通过"
         case "rootAccess": return "需要访问这只盘"
+        case "trashAccess": return "需要检查盘内废纸篓"
+        case "recovery": return "复检前打开过 ONE"
         case "blank":
             if f.exhausted { return "请核对已领号的原盘" }
             if !f.initialize { return "已格式化，可继续制作" }
@@ -366,6 +514,7 @@ private struct FactoryView: View {
         case "initial": return "新盘输入制盘码或用管理员 Key 授权。\n已激活的测试盘，请在原制盘电脑输入管理员生成的返工码。"
         case "pair": return "用管理员 Key 登录 ONE，输入下方数字并授权。\n仅在本机浏览器操作，请勿转发。"
         case "approved":
+            if !f.setAsideNotice.isEmpty { return f.setAsideNotice }
             if f.original != nil {
                 return f.exhausted ? "只连接刚才领号的原盘，完成复检。无需再次格式化。"
                     : "请在原制盘电脑上只连接指定测试盘。先退出盘上的 ONE，确认盘内没有需要保留的文件。"
@@ -377,6 +526,11 @@ private struct FactoryView: View {
         case "probe":
             return protectedWarning + "本次未联网、未写入，未使用额度。正式制作新盘时需先确认格式化。"
         case "expired": return f.notice
+        case "trashAccess":
+            return f.notice + "\n" + (f.canCleanTrash
+                ? "确认后只移除本盘空废纸篓目录和系统标记，不清除任何废弃文件。"
+                : "只授权访问，不清空废纸篓。")
+        case "recovery": return "请先退出这只盘上的 ONE。\n服务器确认尚未放行后，只清理本次激活临时文件。\n保留原号，不重复占用额度，不会格式化。"
         case "waiting":
             if let serial = f.original { return "只连接 \(serial) 对应的原盘。检测不会清空内容。" }
             return "新盘需为可识别硬件序列号的 MBR 单分区 FAT32 U 盘。也可插回在本机制作的原盘继续。"
@@ -388,12 +542,12 @@ private struct FactoryView: View {
             }
             return protectedWarning + "将清空此盘并格式化为 FAT32，设置 The One 卷名和图标，写入双端启动器。首次激活赠 1 个月普通会员（99 元档）。"
         case "resume": return "使用本机回执继续。已有文件会逐一核对，遇到不一致就停止。"
-        case "eject": return "弹出后请拔下原盘，等 5 秒再插回，制作器会自动复检。"
+        case "eject": return "弹出后请拔下原盘，等 5 秒再插回，制作器会自动复检。\n放行前请勿打开盘上的 ONE。"
         case "finished": return "不再重复发号。可以再次核对文件后安全弹出。"
         case "writing": return (f.initialize ? "正在核对授权、格式化并验证新的卷标识。" : "") + "将写入启动器和图标、在线领取编号并回读。完成后会自动弹出。"
         case "checking": return "正在校验原盘、启动器签名和专属凭证。通过后会自动放行并弹出。"
         case "ejecting": return "请稍候，看到弹出成功提示后再拔盘。"
-        case "replug": return "请拔下这只 ONE，等 5 秒再插回。\n制作器会自动复检、放行并再次弹出。"
+        case "replug": return "请拔下这只 ONE，等 5 秒再插回。放行前请勿打开盘上的 ONE。\n制作器会自动复检，通过后再次弹出。"
         case "done":
             if f.original != nil { return "返工复检通过，已安全弹出。新买家首次激活赠 1 个月普通会员。原账号已领的会员保留，不重复赠送。" }
             return f.gift ? "复检通过，已安全弹出。用户首次微信激活时将获赠 1 个月普通会员（99 元档）。" : "复检通过，已安全弹出。用户首次打开时即可微信激活。"
@@ -441,7 +595,8 @@ private struct FactoryView: View {
                         .accessibilityLabel("输入原设备号的最后四位数字以确认返工")
                 }.padding(.top, 16)
             }
-        } else if ["replug", "done"].contains(f.phase) {
+        } else if ["replug", "done", "recovery", "error", "trashAccess", "rootAccess", "startup"].contains(f.phase),
+                  !f.serial.isEmpty {
             Text(f.serial).font(.system(size: 23, weight: .medium, design: .monospaced))
                 .foregroundStyle(yellow).textSelection(.enabled)
         } else if ["probing", "waiting", "writing", "checking", "ejecting"].contains(f.phase) {
@@ -483,18 +638,24 @@ private struct FactoryView: View {
         case "resume", "eject", "finished":
             primary(f.phase == "resume" ? "继续制作" : "核验并弹出") { f.request(f.phase) }
             Button("重新检测") { f.scan() }
+        case "recovery":
+            primary("清理并继续复检") { f.pendingRecovery = f.recovery }
+            Button("重新检测") { f.scan() }
         case "done":
-            if f.exhausted || f.original != nil { primary("更换授权") { f.expected = [:]; f.drive = [:]; f.switchAccess() } }
+            if f.exhausted || f.original != nil { primary("更换授权") { f.switchAccess() } }
             else { primary("制作下一只") { f.next() } }
             Button("完成") { NSApp.terminate(nil) }
-        case "rootAccess":
-            primary("选择目标盘") { f.chooseRoot() }
+        case "rootAccess", "trashAccess":
+            primary(f.phase == "trashAccess" ? "选择 .Trashes" : "选择目标盘") { f.chooseDirectory() }
             Button("重新检测") { f.retry() }.disabled(f.busy)
             Button("返回授权") { f.switchAccess() }.disabled(f.busy)
         case "error":
             primary("重新检查") { f.retry() }
             Button("重新授权") { f.switchAccess() }
         default: EmptyView()
+        }
+        if f.canSetAside {
+            Button("暂存这只，继续下一只") { f.setAside() }.disabled(f.busy)
         }
     }
     var body: some View {
@@ -517,10 +678,10 @@ private struct FactoryView: View {
                 .fixedSize(horizontal: false, vertical: true).padding(.top, 12)
             details.padding(.top, 24)
             Spacer()
-            HStack(spacing: 18) {
+            HStack(spacing: 14) {
                 actions
                 Spacer()
-                if f.count != 0 { Text("本次已放行 \(f.count) 只").foregroundStyle(muted) }
+                if f.count != 0 && !f.canSetAside { Text("本次已放行 \(f.count) 只").foregroundStyle(muted) }
             }
             .buttonStyle(.plain)
             .frame(height: 44)
@@ -537,6 +698,14 @@ private struct FactoryView: View {
         } message: { decision in
             let identity = decision.original.map { "原设备号 " + $0 + "\n" } ?? ""
             Text(verbatim: "\(identity)\(diskSummary)\n\(protectedWarning)盘上所有内容将被清空，无法撤销。请确认已选对目标盘，没有其他业务文件或需要保留的资料。")
+        }
+        .alert("已退出这只盘上的 ONE？",
+               isPresented: Binding(get: { f.pendingRecovery != nil }, set: { if !$0 { f.pendingRecovery = nil } }),
+               presenting: f.pendingRecovery) { decision in
+            Button("取消", role: .cancel) {}
+            Button("清理并继续复检", role: .destructive) { f.request("recover", recovering: decision) }
+        } message: { decision in
+            Text(verbatim: "\(decision.serial)\n服务器确认未放行后，只清理本次激活临时文件并重新校验。不会格式化、换号或重复占用额度。")
         }
         .foregroundStyle(.white).background(slate)
         .preferredColorScheme(.dark)

@@ -88,6 +88,54 @@ test("factory privileges require a live unrestricted admin key, a single correct
   assert.equal(db.factoryBook,undefined);
 });
 
+test("inspection never allocates or releases, and requires the exact unbound reservation and issuing scope",async()=>{
+  const {service,db,data,admin,other,pair,create,tick,store}=fixture();
+  const key=await pair(), alien=await pair(other);
+  const body={...data,serial:"ONE-USB-F261227-0001"};
+  await assert.rejects(service.inspection(key,body),{code:"CONFLICT"});
+  assert.equal(db.factoryBook,undefined);
+  const receipt=await service.write(key,data,false);
+  const initial=structuredClone(db);
+  store.mutate=async()=>assert.fail("inspection must be read-only");
+  assert.deepEqual(await service.inspection(key,body),receipt);
+  await assert.rejects(service.inspection(alien,body),{code:"CONFLICT"});
+  for(const field of Object.keys(body)){
+    const missing:Record<string,unknown>={...body};
+    delete missing[field];
+    await assert.rejects(service.inspection(key,missing),{code:field==="sourceVolumeUUID"?"CONFLICT":"INVALID"});
+    await assert.rejects(service.inspection(key,{...body,[field]:null}),{code:"INVALID"});
+  }
+  const different=freshMedia();
+  for(const invalid of [{sourceVolumeUUID:data.volumeUUID},{serial:"wrong"},{requestId:"xyz"},{version:"1"},
+    {digest:"z".repeat(64)},{profile:"other"},{hardwareHash:""},{volumeUUID:""},{workspaceId:admin.workspaceId}])
+    await assert.rejects(service.inspection(key,{...body,...invalid}),{code:"INVALID"});
+  for(const mismatch of [{requestId:different.requestId},{hardwareHash:different.hardwareHash},{digest:different.digest},
+    {serial:"ONE-USB-F261227-0002"},{version:"0.4.38"},{volumeUUID:different.volumeUUID},
+    {sourceVolumeUUID:different.sourceVolumeUUID}])
+    await assert.rejects(service.inspection(key,{...body,...mismatch}),{code:"CONFLICT"});
+  const restart=create();
+  await assert.rejects(restart.inspection(key,body),{code:"EXPIRED"});
+  assert.deepEqual(await restart.inspection(await pair(admin,restart),body),receipt);
+  assert.deepEqual(db,initial);
+  for(const bound of [{serialNumber:body.serial.toLowerCase()},{volumeUUID:body.volumeUUID}]){
+    db.oneKeyDevices.push({...db.oneKeyDevices[1],id:"bound",status:"revoked",...bound});
+    await assert.rejects(service.inspection(key,body),{code:"CONFLICT"});
+    db.oneKeyDevices.pop();
+  }
+  const entry=db.factoryBook!.entries[0];
+  db.factoryBook!.entries.push({...entry,...different,profile:entry.profile});
+  await assert.rejects(service.inspection(key,body),{code:"CONFLICT"});
+  db.factoryBook!.entries.pop();
+  delete entry.sourceVolumeUUID; // Receipt from before the format measurement was recorded.
+  await assert.rejects(service.inspection(key,body),{code:"CONFLICT"});
+  const {sourceVolumeUUID,...oldBody}=body;
+  assert.deepEqual(await service.inspection(key,oldBody),receipt);
+  db.oneKeyDevices[0].status="revoked";
+  await assert.rejects(service.inspection(key,oldBody),{code:"FORBIDDEN"});
+  tick(4*3600*1000);
+  await assert.rejects(service.inspection(key,oldBody),{code:"EXPIRED"});
+});
+
 test("station quota counts unique reservations only. Releasing the last one is still possible",async()=>{
   const {service,pair,db}=fixture();
   const key=await pair();
@@ -95,6 +143,7 @@ test("station quota counts unique reservations only. Releasing the last one is s
   for(let i=1;i<100;i++)await service.write(key,data(),false);
   const last=data(),{serial}=await service.write(key,last,false);
   await assert.rejects(service.write(key,data(),false),{code:"LIMIT"});
+  assert.deepEqual(await service.inspection(key,{...last,serial}),{serial,status:"reserved"});
   assert.equal((await service.write(key,{...last,serial},true)).status,"ready");
   assert.equal(db.factoryBook?.entries.length,100);
 });
@@ -128,7 +177,19 @@ test("factory HTTP endpoints require interactive admin consent and a separate st
     const result=await reply.json();
     assert.equal(result.status,"reserved");
     assert.equal((await post("inventory",{},auth)).status,403);
+    const receipt={...data,serial:result.serial};
+    assert.equal((await post("inspection",receipt,{"x-test-admin":"1"})).status,401);
+    assert.equal((await post("inspection",{...receipt,serial:undefined},auth)).status,400);
+    const checked=await post("inspection",receipt,auth);
+    assert.equal(checked.status,200);
+    assert.match(checked.headers.get("cache-control")!,/no-store/);
+    assert.deepEqual(await checked.json(),{status:"reserved",serial:result.serial});
     assert.equal((await (await post("release",{...data,serial:result.serial},auth)).json()).status,"ready");
+    const ready=await post("inspection",receipt,auth);
+    const unknown=await post("inspection",{...freshMedia(),serial:"ONE-USB-F261227-1234"},auth);
+    assert.equal(ready.status,409);
+    assert.equal(unknown.status,409);
+    assert.deepEqual(await ready.json(),await unknown.json());
   }finally{server.close();}
 });
 
@@ -172,7 +233,13 @@ test("factory vouchers survive a restart; two stations share one durable quota; 
   const otherBatch=await next.createCode(voucherSpec,admin),alternate=secret();
   await next.redeem({code:otherBatch.code,sessionSecret:alternate});
   await assert.rejects(next.write(alternate,release,true),{code:"CONFLICT"});
+  const snapshot=structuredClone(db), inspect={...d,serial:first.serial};
+  assert.deepEqual(await next.inspection(newToken,inspect),{serial:first.serial,status:"reserved"});
+  await assert.rejects(next.inspection(alternate,inspect),{code:"CONFLICT"});
+  await assert.rejects(next.inspection(await pair(admin,next),inspect),{code:"CONFLICT"});
+  assert.deepEqual(db,snapshot);
   assert.equal((await next.write(newToken,release,true)).status,"ready");
+  await assert.rejects(next.inspection(newToken,inspect),{code:"CONFLICT"});
   assert.equal((await next.write(newToken,release,true)).status,"ready");
   const listing=await next.codes(admin);
   assert.equal(listing.items[1].used,1);
@@ -198,6 +265,7 @@ test("factory voucher invalidation applies to open stations; no batch access via
   assert.ok(revoked.item.revokedAt);
   assert.deepEqual(await service.revokeCode({id:item.id},admin),revoked);
   await assert.rejects(service.status({pairId,sessionSecret}),{code:"VOUCHER"});
+  await assert.rejects(service.inspection(sessionSecret,{...d,serial}),{code:"VOUCHER"});
   await assert.rejects(service.write(sessionSecret,{...d,serial},true),{code:"VOUCHER"});
   await assert.rejects(service.redeem({code,sessionSecret:secret()}),{code:"VOUCHER"});
   assert.equal(db.factoryBook!.entries[0].readyAt,undefined);
@@ -479,6 +547,11 @@ test("reissue verifies old disk before erase, resumes after code rotation, and n
   assert.deepEqual(db.oneKeyDevices.find(d=>d.id===proof.reissueDeviceId)?.trustedInstallations,["old-machine"]);
   await assert.rejects(service.write(token,freshMedia(),false),{code:"REISSUE"});
   const release={...replacement,serial:issued.serial};
+  const snapshot=structuredClone(db);
+  assert.deepEqual(await service.inspection(token,release),{serial:issued.serial,status:"reserved"});
+  await assert.rejects(service.inspection(sessionSecret,release),{code:"VOUCHER"});
+  for(const unauthorized of [supplier,normal])await assert.rejects(service.inspection(unauthorized,release),{code:"CONFLICT"});
+  assert.deepEqual(db,snapshot);
   for(const unauthorized of [supplier,normal])await assert.rejects(service.write(unauthorized,release,true),{code:"CONFLICT"});
   tick(86400001);
   const restart=create();
@@ -486,8 +559,10 @@ test("reissue verifies old disk before erase, resumes after code rotation, and n
   const last=await restart.createReissue({...request,expectedRevision:2},admin);
   const resumed=secret(), renewed=await restart.redeem({code:last.code,sessionSecret:resumed});
   assert.equal(renewed.remaining,0);
+  assert.deepEqual(await restart.inspection(resumed,release),{serial:issued.serial,status:"reserved"});
   assert.deepEqual(await restart.write(resumed,replacement,false),issued);
   for(let i=0;i<2;i++)assert.equal((await restart.write(resumed,release,true)).status,"ready");
+  await assert.rejects(restart.inspection(resumed,release),{code:"CONFLICT"});
   await assert.rejects(restart.createReissue({...request,expectedRevision:3},admin),{code:"CONFLICT"});
   const current=(await restart.inventory(admin)).items;
   const [after]=current;

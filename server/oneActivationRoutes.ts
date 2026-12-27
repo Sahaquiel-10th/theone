@@ -4,6 +4,7 @@ import { ActivationError, OneActivation } from "./oneActivation.js";
 
 const messages: Record<string,string> = {
   UNAUTHORIZED:"激活凭证无效，请检查当前 ONE Key。",
+  INSPECTION_REQUIRED:"这只 ONE Key 尚未通过制盘复检。请交回制盘人员，在原制作电脑上用 ONE 制作器完成复检后再打开。",
   ALREADY_CLAIMED:"这份资格已使用或正在另一台电脑上激活，请回到原电脑确认。",
   SCENE_EXPIRED:"激活码已过期，请重新打开 ONE。",
   CODE_MISMATCH:"核对数字不一致，请重新扫码。",

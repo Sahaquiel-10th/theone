@@ -436,12 +436,53 @@ export class OneFactory {
       };
     }).reverse()};
   }
-  async write(secret:unknown,body:Input,release:boolean) {
+  private station(secret:unknown) {
     const h=secretHash(secret);
     this.prune();
     const pair=[...this.pairs.values()].find(p=>p.hash===h);
     const admin=pair?.admin;
     guard(pair && admin,"EXPIRED",401);
+    return {pair,admin};
+  }
+  // A station may recover a pre-release double-click only against its exact
+  // durable receipt. Never use reserve as a probe: a miss could issue a new Key.
+  async inspection(secret:unknown,body:Input) {
+    const {pair,admin}=this.station(secret);
+    const {requestId,volumeUUID,digest,version,serial,profile,hardwareHash,sourceVolumeUUID}=body;
+    guard(Object.keys(body).every(k=>["requestId","volumeUUID","digest","version","serial","profile",
+      "hardwareHash","sourceVolumeUUID"].includes(k)) &&
+      typeof requestId==="string" && uuid.test(requestId) && validVolume(volumeUUID) &&
+      typeof digest==="string" && /^[0-9a-f]{64}$/.test(digest) &&
+      typeof serial==="string" && /^ONE-USB-F\d{6}-\d{4}$/.test(serial) &&
+      typeof version==="string" && /^\d{1,3}\.\d{1,3}\.\d{1,4}$/.test(version) &&
+      profile==="the-one-v1" && validHardware(hardwareHash) &&
+      (sourceVolumeUUID===undefined || (validVolume(sourceVolumeUUID) && sourceVolumeUUID!==volumeUUID)));
+    const db=await this.store.read(), now=this.now();
+    guard(pair.expires>now,"EXPIRED",401);
+    authorize(db,admin);
+    sessionBatch(db,pair,now);
+    const original=sessionOriginal(db,pair,now);
+    const entries=db.factoryBook?.entries??[];
+    const matches=entries.filter(e=>e.requestId===requestId || e.serial===serial ||
+      e.digest===digest || e.volumeUUID===volumeUUID);
+    const [entry]=matches;
+    guard(matches.length===1 && own(admin,entry) && entry.deviceId===admin.deviceId &&
+      entry.batchId===pair.batchId && entry.replaces===original?.serial &&
+      (!original || (original.reissue.checkedAt && original.reissue.replacedBy===serial &&
+        original.volumeUUID===sourceVolumeUUID && original.hardwareHash===hardwareHash)) &&
+      entry.requestId===requestId && entry.serial===serial && entry.digest===digest &&
+      entry.volumeUUID===volumeUUID && entry.sourceVolumeUUID===sourceVolumeUUID &&
+      entry.hardwareHash===hardwareHash && entry.version===version && entry.profile===profile &&
+      entry.readyAt===undefined && !entry.reissue && !entry.giftGrantedAt &&
+      !entries.some(e=>e!==entry && e!==original &&
+        (e.hardwareHash===hardwareHash || e.volumeUUID===sourceVolumeUUID || e.sourceVolumeUUID===volumeUUID)) &&
+      !activationTrust.grants.some(g=>g.digest===digest || g.serial===serial) &&
+      !db.oneKeyDevices.some(d=>d.serialNumber.trim().normalize("NFKC").toUpperCase()===serial ||
+        d.volumeUUID===volumeUUID),"CONFLICT",409);
+    return {status:"reserved" as const,serial};
+  }
+  async write(secret:unknown,body:Input,release:boolean) {
+    const {pair,admin}=this.station(secret);
     const {requestId,volumeUUID,digest,version,serial,profile,hardwareHash,sourceVolumeUUID}=body;
     if(!release) {
       guard(profile==="the-one-v1" || (!pair.batchId && profile===undefined));
@@ -546,6 +587,7 @@ export function installFactoryRoutes(app:Express,admin:readonly RequestHandler[]
     return factory.approve(r.body,scope(r));
   },true);
   post("inventory",r=>factory.inventory(scope(r),r.body.batchId),true);
-  for(const op of ["reserve","release"])post(op,r=>factory.write(
-    /^Bearer ([A-Za-z0-9_-]{43})$/.exec(r.get("Authorization")??"")?.[1],r.body,op==="release"));
+  const bearer=(r:Request)=>/^Bearer ([A-Za-z0-9_-]{43})$/.exec(r.get("Authorization")??"")?.[1];
+  post("inspection",r=>factory.inspection(bearer(r),r.body));
+  for(const op of ["reserve","release"])post(op,r=>factory.write(bearer(r),r.body,op==="release"));
 }

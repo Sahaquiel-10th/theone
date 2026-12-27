@@ -314,8 +314,8 @@ test("the returned pilot can retire only its own Key, once, under the original a
   assert.deepEqual(db,done);
 });
 
-test("factory release, first activation, new computer and revocation are bound to one device and WeChat owner",async()=>{
-  const f=fixture(),{db,service,keys,wx}=f;
+function reservedFactoryFixture(){
+  const f=fixture(),{db}=f;
   const sample=f.samples[0],ticket=random(),volumeUUID=crypto.randomUUID().toUpperCase();
   const input={...sample.input,ticket,volumeUUID};
   const serial="ONE-USB-F261227-0001";
@@ -324,8 +324,41 @@ test("factory release, first activation, new computer and revocation are bound t
     userId:"operator",workspaceId:"station",deviceId:"admin",requestId:crypto.randomUUID(),sessionHash:"test",
     createdAt:new Date().toISOString()
   }]};
+  return {...f,sample,input,serial,volumeUUID};
+}
+
+test("activation HTTP gives a QC handoff only for the exact unreleased ticket and volume",async t=>{
+  const {service,db,input,serial}=reservedFactoryFixture();
+  const app=express();
+  app.use(express.json());
+  installActivationRoutes(app,[],service);
+  const server=app.listen(0,"127.0.0.1");await once(server,"listening");t.after(()=>{server.close();});
+  const address=server.address();assert.ok(address && typeof address!=="string");
+  const post=(path:string,body:object)=>fetch("http://127.0.0.1:"+address.port+"/api/one-key/activation/"+path,
+    {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  const initial=structuredClone(db);
+  const pending=await post("start",input);
+  assert.equal(pending.status,409);
+  assert.equal(pending.headers.get("cache-control"),"private, no-store");
+  const hint=await pending.json();
+  assert.deepEqual(Object.keys(hint).sort(),["code","error"]);
+  assert.equal(hint.code,"INSPECTION_REQUIRED");
+  assert.match(hint.error,/未通过制盘复检.*交回制盘人员/);
+  assert.ok(!hint.error.includes(serial));
+  assert.deepEqual(await (await post("check",input)).json(),{status:"unavailable"});
+  for(const change of [{ticket:random()},{volumeUUID:crypto.randomUUID().toUpperCase()},{volumeUUID:undefined}]){
+    const unknown=await post("start",{...input,...change});
+    assert.equal(unknown.status,403);
+    assert.equal((await unknown.json()).code,"UNAUTHORIZED");
+  }
+  assert.deepEqual(db,initial);
+});
+
+test("factory release, first activation, new computer and revocation are bound to one device and WeChat owner",async()=>{
+  const f=reservedFactoryFixture(),{db,service,keys,wx,sample,input,serial,volumeUUID}=f;
   assert.deepEqual(await service.check(input),{status:"unavailable"});
-  await assert.rejects(service.start(input),{code:"UNAUTHORIZED"});
+  await assert.rejects(service.start(input),{code:"INSPECTION_REQUIRED"});
+  assert.ok(db.factoryBook);
   db.factoryBook.entries[0].readyAt=new Date().toISOString();
   assert.deepEqual(await service.check(input),{status:"ready",serial});
   const copied=crypto.randomUUID().toUpperCase();
@@ -422,7 +455,9 @@ test("supplier reserve and release give one benefit to the activating customer, 
     digest:crypto.createHash("sha256").update(ticket).digest("hex")};
   const {serial}=await factory.write(sessionSecret,request,false);
   const input={...samples[0].input,ticket,volumeUUID};
-  await assert.rejects(service.start(input),{code:"UNAUTHORIZED"});
+  await assert.rejects(service.start(input),{code:"INSPECTION_REQUIRED"});
+  assert.deepEqual(await factory.inspection(sessionSecret,{...request,serial}),{status:"reserved",serial});
+  await assert.rejects(service.start(input),{code:"INSPECTION_REQUIRED"});
   await factory.write(sessionSecret,{...request,serial},true);
   const [stock]=(await factory.inventory(admin)).items;
   assert.equal(stock.gift,"standard-monthly");

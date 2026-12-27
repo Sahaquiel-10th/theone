@@ -18,7 +18,7 @@ import worker
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 NAME = "ONE 制作器"
-BUILD = "0.4.37"
+BUILD = "0.4.38"
 
 
 def run(*args):
@@ -92,18 +92,27 @@ def build(version, destination, temp):
         "NSRemovableVolumesUsageDescription": "制作 ONE Key 需要检测目标盘，确认后格式化新盘或指定的返工盘，并写入启动器、图标及专属凭证。"
     }
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+    swift = [HERE / "Factory.swift", HERE / "TrashCleanup.swift"]
     run("/usr/bin/swiftc", "-D", "FACTORY_TESTS", "-parse-as-library",
-        HERE / "Factory.swift", HERE / "FactoryTests.swift", "-o", temp / "confirmation-tests")
+        *swift, HERE / "FactoryTests.swift", "-o", temp / "confirmation-tests")
     run(temp / "confirmation-tests")
-    sources = []
-    for arch in ("arm64", "x86_64"):
-        target = temp / arch
-        run("/usr/bin/swiftc", "-O", "-parse-as-library", "-target", arch + "-apple-macosx13.0",
-            HERE / "Factory.swift", "-o", target)
-        sources.append(target)
-    run("/usr/bin/lipo", "-create", *sources, "-output", executable / "Factory")
+    run("/usr/bin/swiftc", "-parse-as-library", HERE / "TrashCleanup.swift",
+        HERE / "TrashCleanupTests.swift", "-o", temp / "trash-tests")
+    run(temp / "trash-tests")
+    for name, files in (("Factory", swift), ("PendingProof", [HERE / "PendingProof.swift"])):
+        slices = []
+        for arch in ("arm64", "x86_64"):
+            target = temp / (name + "-" + arch)
+            run("/usr/bin/swiftc", "-O", "-parse-as-library", "-target", arch + "-apple-macosx13.0",
+                *files, "-o", target)
+            slices.append(target)
+        run("/usr/bin/lipo", "-create", *slices, "-output", executable / name)
+        for arch in ("arm64", "x86_64"):
+            run("/usr/bin/lipo", executable / name, "-verify_arch", arch)
+    run("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", executable / "PendingProof")
     run("/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", app)
     run("/usr/bin/codesign", "--verify", "--strict", "--deep", app)
+    run("/usr/bin/codesign", "--verify", "--strict", executable / "PendingProof")
     # Check the actual payload structure with fake media, never touching diskutil or the network.
     run("/usr/bin/python3", "-B", HERE / "test_worker.py", "--payload", resources)
     # Boot only the local IPC worker under a disposable HOME. Immediate EOF

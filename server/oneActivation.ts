@@ -109,12 +109,18 @@ export class OneActivation {
     this.prune();
     return [...this.sessions.values()].find(s=>s.scene===scene && !s.recovering);
   }
-  private grant(db:Database,ticket:string,volumeUUID:unknown) {
+  private grant(db:Database,ticket:string,volumeUUID:unknown,starting=false) {
     const digest=hash(ticket), serial=this.serialByDigest.get(digest);
     if(serial)return {serial,volumeUUID:undefined};
     const entry=db.factoryBook?.entries.find(e=>e.digest===digest);
-    if(entry?.readyAt && entry.volumeUUID && entry.volumeUUID===volumeUUID)
-      return {serial:entry.serial,volumeUUID:entry.volumeUUID};
+    if(entry?.volumeUUID && entry.volumeUUID===volumeUUID) {
+      if(entry.readyAt)return {serial:entry.serial,volumeUUID:entry.volumeUUID};
+      // Only an exact pre-release ticket and volume can receive this hint.
+      // The public QC check must stay indistinguishable from a missing ticket.
+      if(starting && entry.readyAt===undefined &&
+        !db.oneKeyDevices.some(d=>d.serialNumber.trim().normalize("NFKC").toUpperCase()===entry.serial ||
+          d.volumeUUID===entry.volumeUUID))throw new ActivationError("INSPECTION_REQUIRED",409);
+    }
   }
   // A QC read must never open a session, reserve a ticket or disclose its owner.
   async check({ticket,volumeUUID}:Input) {
@@ -133,7 +139,7 @@ export class OneActivation {
   }
   async start({ticket,publicKeyRaw,installationId,volumeUUID}:Input) {
     guard(encoded(ticket,32) && encoded(publicKeyRaw,32) && validInstallationId(installationId));
-    const db=await this.store.read(), grant=this.grant(db,ticket,volumeUUID);
+    const db=await this.store.read(), grant=this.grant(db,ticket,volumeUUID,true);
     guard(grant,"UNAUTHORIZED",403);
     const {serial}=grant;
     const publicKey=crypto.createPublicKey({format:"jwk",key:{kty:"OKP",crv:"Ed25519",x:publicKeyRaw}})

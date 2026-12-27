@@ -26,6 +26,8 @@ HOST = "theone.aiarrival.cn"
 TICKET = "activation-ticket.json"
 MEDIA = "media.json"
 CREDENTIAL = "credential.json"
+PENDING = "activation-pending.json"
+PROOF_TOOL = Path(__file__).resolve().parents[1] / "MacOS" / "PendingProof"
 SERIAL = r"ONE-USB-F[0-9]{6}-[0-9]{4}"
 APP = "ONE for Mac.app"
 EXE = "ONE for Windows.exe"
@@ -54,6 +56,14 @@ class RootAccess(Stop):
     def __init__(self, mount):
         super().__init__("无法访问这只盘的根目录。请选择这只盘本身，不要进入子文件夹。")
         self.mount = mount
+
+
+class TrashAccess(Stop):
+    """Only the selected volume's Mac trash may trigger this chooser."""
+
+    def __init__(self):
+        super().__init__("系统限制了对这只盘废纸篓的访问。请先核实里面没有需要保留的文件。")
+        self.details = {}
 
 
 @contextlib.contextmanager
@@ -380,6 +390,36 @@ INDEX_PATTERNS = {
 }
 
 
+def check_trash_marker(folder, name):
+    # The factory's FAT32 test volume produces exactly this empty AppleDouble
+    # template. Only the final 8 bytes of com.apple.provenance vary. A magic
+    # header alone would also match arbitrary resource forks and Finder data.
+    data = read(folder, name, 4096)
+    require(len(data) == 4096 and sha(data[:155] + bytes(8) + data[163:]) ==
+            "3979ba0116b46e9cee3f057878563a819a769802cd2e01dc84495293e7b45948",
+            "废纸篓的目录标记异常。请保留原盘检查。")
+
+
+def check_mac_trash(folder, has_marker):
+    message = "废纸篓中有文件或未知内容。请先在原电脑核对，勿直接清空。"
+    try:
+        node = os.stat(".Trashes", dir_fd=folder, follow_symlinks=False)
+        require(stat.S_ISDIR(node.st_mode) and node.st_dev == os.fstat(folder).st_dev, message)
+        if has_marker:
+            check_trash_marker(folder, "._.Trashes")
+        with opened(".Trashes", folder) as sub:
+            names = set(os.listdir(sub))
+            directories = {n for n in names if re.fullmatch(r"[0-9]{1,10}", n)}
+            require(names - directories <= {"._" + n for n in directories}, message)
+            for uid in directories:
+                with opened(uid, sub) as trash:
+                    require(not os.listdir(trash), message)
+                if "._" + uid in names:
+                    check_trash_marker(sub, "._" + uid)
+    except PermissionError:
+        raise TrashAccess() from None
+
+
 def check_root(folder, allowed):
     others = set(os.listdir(folder)) - allowed
     # A private index may be listable at the root but deny open(2). Verify
@@ -395,15 +435,11 @@ def check_root(folder, allowed):
             with opened("System Volume Information", folder):
                 pass
         others.remove("System Volume Information")
-    for name in others & {".Trashes", "$RECYCLE.BIN"}:
+    if "$RECYCLE.BIN" in others:
         with permission_hint("无法确认废纸篓是否为空。请先在原电脑核对废纸篓，或换一只空白盘。"):
-            with opened(name, folder) as sub:
-                for uid in os.listdir(sub):
-                    # Finder can create an empty per-user trash folder on insertion.
-                    require(name == ".Trashes" and re.fullmatch(r"[0-9]{1,10}", uid), "废纸篓不为空，隔离此盘。")
-                    with opened(uid, sub) as trash:
-                        require(not os.listdir(trash), "废纸篓不为空，隔离此盘。")
-        others.remove(name)
+            with opened("$RECYCLE.BIN", folder) as sub:
+                require(not os.listdir(sub), "废纸篓不为空，隔离此盘。")
+        others.remove("$RECYCLE.BIN")
     if ".DS_Store" in others:
         require(read(folder, ".DS_Store", 4 * 1024 * 1024).startswith(b"\x00\x00\x00\x01Bud1"),
                 "Finder 元数据异常。")
@@ -413,6 +449,9 @@ def check_root(folder, allowed):
         require(len(data) >= 38 and data.startswith(b"\x00\x05\x16\x07\x00\x02\x00\x00"),
                 "卷图标的 AppleDouble 信息异常。")
         others.remove(name)
+    if ".Trashes" in others and others <= {".Trashes", "._.Trashes"}:
+        check_mac_trash(folder, "._.Trashes" in others)
+        return
     require(not others, "发现已有文件，未覆盖。请保留原盘，换一只空白盘。")
 
 
@@ -531,6 +570,8 @@ def post(action, body, secret=None):
                 raise Stop("兑换码额度已用完。仍可复检已领号的盘。制作新盘请更换兑换码。")
             if action == "redeem" and res.status not in (429,):
                 raise AuthRequired("兑换码无效或已停用，请核对后重新输入。")
+            if res.status == 409 and action == "inspection":
+                raise Stop("无法确认原编号仍在等待复检，未清理。请在管理后台核对放行和激活记录。")
             if res.status == 409:
                 raise Stop("服务端记录与本次制作冲突，请保留原盘并核对设备编号。")
             if res.status == 429:
@@ -585,9 +626,11 @@ def ensure_dir(folder, name):
 
 
 def files(folder, tree, write=False, root=True):
-    if root:
+    # Before any write, reject extra content first. On a read-only comparison,
+    # report a broken launcher before offering a Mac trash permission prompt.
+    if root and write:
         check_root(folder, set(tree) | {".one"})
-    else:
+    elif not root:
         require(set(os.listdir(folder)) <= set(tree), "Mac 启动器内有未知文件。")
     for name, expected in tree.items():
         if isinstance(expected, dict):
@@ -597,20 +640,70 @@ def files(folder, tree, write=False, root=True):
             with opened(name, folder) as sub:
                 files(sub, expected, write, False)
         else:
-            check_or_add(folder, name, expected, write)
+            if write:
+                check_or_add(folder, name, expected, True)
+                continue
+            component = ("Mac 启动器" if not root else
+                         "Windows 启动器" if name == EXE else "卷图标或启动配置")
+            try:
+                check_or_add(folder, name, expected, False)
+            except Stop:
+                raise Stop(component + "与母版不一致。请隔离此盘，暂勿出货，不要覆盖重做。") from None
+    if root and not write:
+        check_root(folder, set(tree) | {".one"})
 
 
-def validate_ticket(dot, receipt, reissue=False):
+def validate_ticket(dot, receipt, reissue=False, pending=False):
     names = set(os.listdir(dot))
     if reissue:
         require(names == {TICKET, MEDIA, CREDENTIAL}, "返工盘的文件不完整或有额外内容，未格式化。")
     else:
         require(CREDENTIAL not in names, "这只盘已经激活。如需返工，请从管理后台申请本盘专用返工码。")
-        require(names <= {TICKET, MEDIA}, "设备目录有额外文件，请保留原盘排查。")
+        if pending:
+            require(names == {TICKET, MEDIA, PENDING}, "临时激活记录或设备文件发生变化，未清理。")
+        else:
+            require(PENDING not in names, "盘上有未完成的激活记录。请退出 ONE，用原授权重新检测，勿自行删除。")
+            require(names <= {TICKET, MEDIA}, "设备目录有额外文件，请保留原盘排查。")
     raw = read(dot, TICKET)
     token = parse(raw).get("ticket", "")
     require(re.fullmatch(r"[A-Za-z0-9_-]{43}", token) and ticket_bytes(token) == raw
             and sha(token.encode()) == receipt["digest"], "盘上凭证与本机回执不一致。")
+
+
+def pending_key_matches(seed, public):
+    try:
+        return subprocess.run([str(PROOF_TOOL)], input=seed + public, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, env={}, timeout=5).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        raise Stop("无法核实临时记录。请重新打开完整的制作器，保留原盘。") from None
+
+
+def pending_proof(dot, r):
+    # Never serialize the seed, public key or proof into IPC, the ledger or a request.
+    message = "临时激活记录与原盘不符或已损坏，未清理。请保留原盘核对。"
+    before = file_identity(dot, PENDING)
+    raw = read(dot, PENDING, 1024)
+    record = parse(raw)
+    require(isinstance(record, dict) and set(record) ==
+            {"version", "privateKeyRaw", "publicKeyRaw", "ticketHash"}
+            and type(record["version"]) is int and record["version"] == 1, message)
+
+    def field(name):
+        value = record[name]
+        require(isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{43}", value), message)
+        data = base64.urlsafe_b64decode(value + "=")
+        require(base64.urlsafe_b64encode(data).decode().rstrip("=") == value, message)
+        return data
+
+    require(field("ticketHash").hex() == r["digest"] and
+            pending_key_matches(field("privateKeyRaw"), field("publicKeyRaw")), message)
+    require(before == file_identity(dot, PENDING), message)
+    return sha(raw), before
+
+
+def file_identity(folder, name):
+    st = os.stat(name, dir_fd=folder, follow_symlinks=False)
+    return st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
 
 def binding(r):
@@ -665,7 +758,11 @@ def mounted(drive):
             os.listdir(folder)
         except PermissionError:
             raise RootAccess(drive.mount) from None
-        yield folder
+        try:
+            yield folder
+        except TrashAccess as error:
+            error.details.update(mount=drive.mount, trashDevice=str(drive.fsid))
+            raise
 
 
 class Station:
@@ -676,6 +773,8 @@ class Station:
         self.batch_id = None
         self.reissue = None
         self.selection = None
+        self.recovery = None
+        self.current_serial = None
         self.ledger = ledger
         self.media = media
         self.gateway = gateway
@@ -718,6 +817,8 @@ class Station:
             require(valid_uuid(r["sourceVolumeUUID"]) and r["sourceVolumeUUID"] != d.volume and
                     r.get("hardwareHash") and can_initialize(d), "本机初始化记录不匹配，请保留原盘核对。")
         require(r["version"] == self.version, "请使用原版本制作器复检或恢复。")
+        if r["stage"] in ("reserved", "written", "ready"):
+            self.current_serial = r["serial"]
         return r
 
     def pending(self, d):
@@ -809,6 +910,8 @@ class Station:
 
     def inspect(self, expected=None):
         self.selection = None
+        self.recovery = None
+        recovery = None
         try:
             d = self.media.scan()
         except NoDrive:
@@ -826,15 +929,23 @@ class Station:
                 check_root(folder, set())
                 state = "resume"
             else:
-                with opened(".one", folder) as dot:
-                    if r["stage"] != "starting" or os.listdir(dot):
-                        validate_ticket(dot, r)
                 state = {"written": "verify" if r["connection"] != d.connection else "eject",
                          "ready": "finished"}.get(r["stage"], "resume")
+                with opened(".one", folder) as dot:
+                    pending = (PENDING in os.listdir(dot) and state == "verify"
+                               and r.get("profile") == PROFILE and r.get("hardwareHash") and can_initialize(d))
+                    if r["stage"] != "starting" or os.listdir(dot):
+                        validate_ticket(dot, r, pending=bool(pending))
+                if pending:
+                    proof = self.verify(folder, d, r, pending=True)
+                    recovery = (d, r, proof, random_token())
+                    state = "recovery"
         still_same(self.media, d)
         if mode:
             self.selection = (d, mode)
+        self.recovery = recovery
         return {"state": state, **drive_summary(d, mode),
+                **({"recoveryId": recovery[-1]} if recovery else {}),
                 "stamp": stamp(d), "serial": (r or {}).get("serial", "")}
 
     def start(self, d, initialize, protected, original):
@@ -941,14 +1052,46 @@ class Station:
         # Older .34 receipts precede the Windows volume icon and the gift.
         return {k: v for k, v in self.tree.items() if k not in (ICO, INF)}
 
-    def verify(self, folder, d, r):
-        files(folder, self.payload(r))
+    def verify(self, folder, d, r, pending=False):
         with opened(".one", folder) as dot:
-            validate_ticket(dot, r)
+            validate_ticket(dot, r, pending=pending)
             check_or_add(dot, MEDIA, binding(r), False)
+            proof = pending_proof(dot, r) if pending else None
+        try:
+            files(folder, self.payload(r))
+        except TrashAccess as error:
+            if (r["stage"] == "written" and r["connection"] != d.connection and
+                    r.get("hardwareHash") and r.get("profile") == PROFILE and can_initialize(d)):
+                still_same(self.media, d)
+                require(self.receipt(d) == r, "原盘回执已改变，未清理。")
+                error.details.update(trashCanClean="yes", serial=r["serial"], volume=d.volume)
+            raise
         self.media.check_icon(d)
         self.media.signature(d)
         still_same(self.media, d)
+        return proof
+
+    def recover(self, folder, d, r, selection, recovery_id):
+        # Never reserve, reissue, format or repair bytes on the recovery path.
+        message = "复检对象或临时记录已改变，未清理。请重新检测原盘。"
+        require(selection and selection[0] == d and selection[1] == r and
+                recovery_id == selection[3] and r["stage"] == "written" and
+                d.connection != r["connection"], message)
+        proof = selection[2]
+        require(self.verify(folder, d, r, pending=True) == proof, message)
+        reply = self.gateway("inspection", {k: r[k] for k in
+                             ("requestId", "volumeUUID", "sourceVolumeUUID", "digest", "version",
+                              "profile", "hardwareHash", "serial") if k in r})
+        require(reply == {"status": "reserved", "serial": r["serial"]},
+                "未确认原编号仍待复检，未清理。请联系管理员核对。")
+        require(self.verify(folder, d, r, pending=True) == proof and self.receipt(d) == r, message)
+        with opened(".one", folder) as dot:
+            validate_ticket(dot, r, pending=True)
+            check_or_add(dot, MEDIA, binding(r), False)
+            require(file_identity(dot, PENDING) == proof[1] and sha(read(dot, PENDING, 1024)) == proof[0]
+                    and set(os.listdir(dot)) == {TICKET, MEDIA, PENDING}, message)
+            os.unlink(PENDING, dir_fd=dot)
+            flush_folder(dot)
 
     def reserve(self, r):
         reply = self.gateway("reserve", {key: r[key] for key in
@@ -957,6 +1100,7 @@ class Station:
                 reply["serial"] != self.reissue and reply["serial"] == r.get("serial", reply["serial"]),
                 "未收到一致的预留编号，请检查原盘。")
         r.update(serial=reply["serial"])
+        self.current_serial = r["serial"]
         self.store(r, "reserved")
 
     def produce(self, d, r):
@@ -990,7 +1134,7 @@ class Station:
         return {"state": "done" if r["stage"] == "ready" else "replug",
                 "serial": r["serial"], "volume": d.volume, "profile": r.get("profile", "")}
 
-    def process(self, action, confirmed, initialize=False, protected=False):
+    def process(self, action, confirmed, initialize=False, protected=False, recovery_id=None, selection=None):
         d = self.media.scan()
         require(stamp(d) == confirmed, "当前盘与确认的盘不同，请重新检查。")
         r = self.receipt(d)
@@ -1005,6 +1149,9 @@ class Station:
             return self.produce(d, r)
         require(r and r["stage"] in ("written", "ready"), "此盘没有已写入回执。")
         with mounted(d) as folder:
+            if action == "recover":
+                self.recover(folder, d, r, selection, recovery_id)
+                action = "verify"
             self.verify(folder, d, r)
             if action == "verify":
                 require(r["stage"] == "written" and d.connection != r["connection"],
@@ -1045,7 +1192,7 @@ class Session:
 
     def gateway(self, action, body):
         response = self.send(action, body, self.secret)
-        if self.batch:
+        if self.batch and action != "inspection":
             self.update_batch(response)
         return response
 
@@ -1080,6 +1227,9 @@ class Session:
 
     def command(self, req):
         action = req["action"]
+        # Consume the previous scan on every request, even if authorization
+        # refresh fails before the request reaches the drive.
+        recovery, self.station.recovery = self.station.recovery, None
         if action in ("pair", "redeem", "probe"):
             self.active = False
             self.batch = {}
@@ -1117,7 +1267,7 @@ class Session:
         initialize = req.get("initialize") == "yes"
         if action == "blank":
             require(req.get("reissueSerial") == self.station.reissue, "请核对本次返工的原设备编号。")
-        elif action in ("status", "resume", "verify"):
+        elif action in ("status", "resume", "verify", "recover"):
             result = self.refresh()
             if action == "status":
                 return {"state": result["status"], **self.batch}
@@ -1125,13 +1275,15 @@ class Session:
             raise AuthRequired("请先授权本机。")
         if action == "scan":
             return {**self.station.inspect(req.get("expected")), **self.batch}
-        require(action in ("blank", "resume", "eject", "verify", "finished"), "操作不支持。")
-        return {**self.station.process(action, req["stamp"], initialize, req.get("protectedIndex") == "yes"),
+        require(action in ("blank", "resume", "eject", "verify", "finished", "recover"), "操作不支持。")
+        return {**self.station.process(action, req["stamp"], initialize, req.get("protectedIndex") == "yes",
+                                       req.get("recoveryId"), recovery),
                 **self.batch}
 
 
 def respond(session, line):
     action = ""
+    session.station.current_serial = None
     try:
         request = parse(line)
         action = request.get("action", "")
@@ -1140,14 +1292,16 @@ def respond(session, line):
         return {"state": "auth", "message": str(error)}
     except RootAccess as error:
         return {"state": "rootAccess", "mount": error.mount, "message": str(error)}
+    except TrashAccess as error:
+        return {"state": "trashAccess", **error.details, "message": str(error)}
     except Stop as error:
-        return {"state": "error", "message": str(error)}
+        message = str(error)
     except PermissionError:
         if action in ("scan", "probe"):
             message = "未能读取盘内文件或本机回执。请在原制作电脑核对文件权限，保留原盘。"
         elif action in ("blank", "resume"):
             message = "制作中读写被拒绝。请核对原盘和本机回执目录的写权限，再插入原盘继续。"
-        elif action in ("verify", "finished", "eject"):
+        elif action in ("verify", "recover", "finished", "eject"):
             message = "复检或弹出时访问被拒绝。请关闭占用原盘的文件，再重新检查，勿强拔。"
         else:
             message = "本机系统操作被拒绝。请检查制作器的运行权限。"
@@ -1155,7 +1309,8 @@ def respond(session, line):
         message = "读写或系统检查未完成。请保留原盘，核对连接后重试。"
     except Exception:
         message = "回执或设备信息不完整，请保留原盘和本机记录。"
-    return {"state": "error", "message": message}
+    serial = session.station.current_serial
+    return {"state": "error", "message": message, **({"serial": serial} if serial else {})}
 
 
 def serve():

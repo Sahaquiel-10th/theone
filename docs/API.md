@@ -89,7 +89,7 @@ Launcher 声明设备与 installationId 后完成签名认证。每次受保护�
 - `codes/update` 传 id、label、limit、expectedUpdatedAt（取 updatedAt 或初始 createdAt）及可选 extendDays。用量由已领号记录计算，改名和续期不会重置。过期后从当前时间起算延期。
 - `codes/revoke` 永久停用。已结束且没有待复检记录时可 `codes/archive`。仅未领号的批次允许 `codes/delete`，同时停用。用 `codes/restore` 恢复归档或回收站记录，不能复活已停用的码。以上操作均按 id 定位并记录审计。
 
-### 制作器 0.4.37 · 工位授权与制盘
+### 制作器 0.4.38 · 工位授权与制盘
 
 以下工位接口均为 `POST /api/factory/…`，使用 JSON。工位会话最长 4 小时，不能超过对应授权码有效期。禁止把制盘码、返工码、会话密钥或盘内凭证写进 URL、日志或工单。
 
@@ -97,6 +97,13 @@ Launcher 声明设备与 installationId 后完成签名认证。每次受保护�
 2. `status` 以 `{pairId,sessionSecret}` 查授权。确认清空后、格式化前增加 `preflight: "the-one-v1"`、`sourceVolumeUUID` 和 `hardwareHash`（USB 序列号的 SHA-256 摘要）。返工加 `reissueDeviceId` 和 `reissueDigest` 核对原设备与资格摘要，服务端记录核验结果。格式化后再次预检，带上新的 `volumeUUID`。工位要求响应含 `status: "approved"`、匹配的 `profile` 及 `formatRequired: true`。预检不占名额。
 3. `reserve` 和 `release` 用 `Authorization: Bearer <sessionSecret>`。新领号调用 `reserve` 提交 `requestId, sourceVolumeUUID, volumeUUID, hardwareHash, digest, profile, version`。其中 `digest` 是新激活资格摘要，`version` 是内置启动器版本 0.4.34。服务器核对授权、额度、介质与摘要，返回 `serial` 和 `reserved`。同一授权范围、相同申请及介质重试复用原号。旧版已领号的申请仍可按原回执完成，新申请缺格式化前后记录或硬件摘要会被拒绝。
 4. 工位断电重插并回读通过后，`release` 提交 `requestId, volumeUUID, digest, serial`。服务端确认匹配后返回 `ready` 并开放微信激活。返工放行时旧号清除可信电脑记录并退出设备清单，保留审计历史。库存改为只列新号，状态 `ready`，未绑定。新号继承原批次归属，已用名额不变，激活数按新号状态统计。管理员可在授权范围内用 `replaces` 匹配原号，原号不能用于推断新买家归属或授予权限。新买家首次激活赠普通会员 1 个月（99 元档），原账号已领取过同一只盘的赠送时不重复发放，管理清单返回 `giftAlreadyGranted: true`。
+
+#### 放行前误开启动器
+
+- `POST /api/one-key/activation/start` 收到有效厂制票据，卷 UUID 匹配且未放行、未绑定时，返回 `409 INSPECTION_REQUIRED`，提示交回制盘人员复检。此时不创建扫码会话。未知票据或卷不符仍返回 `403 UNAUTHORIZED`，公开的 `/api/one-key/activation/check` 对未放行盘只返回 `{"status":"unavailable"}`。
+- `POST /api/factory/inspection` 使用 `Authorization: Bearer <sessionSecret>`。仅提交原回执的 `requestId, volumeUUID, digest, serial, hardwareHash, version, profile, sourceVolumeUUID`。仅原记录没有 `sourceVolumeUUID` 时省略该字段。不得传入临时文件内容、密钥或额外字段。`version` 仍是启动器版本 0.4.34。
+- 服务器核验当前管理员、工作区、授权 Key 和原制盘批次或返工权限。唯一匹配且尚未放行、未绑定的记录返回 `{"status":"reserved","serial":"<原设备号>"}`。即使剩余名额为零也可查。只读查询不续期、不领号、不扣额度、不放行。参数错误返回 400，授权无效或过期返回 401 或 403。记录不存在、有冲突、已放行或已绑定均返回 `409 CONFLICT`，不返回设备详情。
+- 工位先验证原盘、回执、双端程序和凭证完整性，并要求操作员确认。仅查询成功且设备号一致时可清理本次 `activation-pending.json`，随后重新校验并用原号调用 `release`。查询失败或结果不确定时保留原盘和回执，不用 `reserve` 试探状态。
 
 ## 账号资料与内测反馈（本轮）
 

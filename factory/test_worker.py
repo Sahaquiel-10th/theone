@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import uuid
+import zlib
 from types import SimpleNamespace
 
 import worker as w
@@ -15,7 +16,28 @@ import worker as w
 PAYLOAD = None
 if len(sys.argv) > 1 and sys.argv[1] == "--payload":
     PAYLOAD = Path(sys.argv[2])
+    w.PROOF_TOOL = PAYLOAD.parent / "MacOS" / "PendingProof"
     del sys.argv[1:3]
+
+
+# Synthetic Ed25519 vector. The packaged tests must run the signed helper.
+SEED = bytes(range(32))
+PUBLIC = bytes.fromhex("03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8")
+
+
+def pending_record(digest):
+    def encode(raw):
+        return w.base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+    return dict(version=1, privateKeyRaw=encode(SEED), publicKeyRaw=encode(PUBLIC),
+                ticketHash=encode(bytes.fromhex(digest)))
+
+
+# Empty directory AppleDouble collected on a disposable FAT32 image, provenance zeroed.
+MARKER = zlib.decompress(w.base64.b64decode(
+    "eNrt1zEKwjAUBuCXgogI3XSS8k7QwRt4ABG0g2sMKZbGpKRV8CYewzN5kZpqUXARV/k/+EnykzdkDA2mQ4qIllLxasNb7nUd"
+    "jULmRPE1rOEc34hEQl8tsmz93HUTdAkZf1wR736i3CGVVWV0Wnl30lZapUlEBAAAAAAAAPAT0echyfZFzV7X7uiV5tz5kgvba"
+    "NsUzkpjzmx03vDOSFt2/+C/e/+rnlHStne2yCRL"))
 
 
 def master():
@@ -130,6 +152,12 @@ class Fake:
             return {"status": self.status, "profile": self.profile,
                     "formatRequired": self.format_required, **self.batch}
         assert auth == self.secrets[-1]
+        if action == "inspection":
+            assert body == dict(self.request, serial=self.serial)
+            if self.timeout == action:
+                self.timeout = None
+                raise w.Stop("network")
+            return {"serial": self.serial, "status": "reserved"}
         if action == "reserve":
             assert set(body) <= {"requestId", "volumeUUID", "sourceVolumeUUID", "digest", "version", "hardwareHash", "profile"}
             if self.batch:
@@ -191,6 +219,10 @@ class TestTransport(unittest.TestCase):
 
 class TestStation(unittest.TestCase):
     def setUp(self):
+        if PAYLOAD is None:
+            proof = patch.object(w, "pending_key_matches", lambda a, b: (a, b) == (SEED, PUBLIC))
+            proof.start()
+            self.addCleanup(proof.stop)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
@@ -453,6 +485,49 @@ class TestStation(unittest.TestCase):
         self.assertFalse((self.final / ".DS_Store").exists())
         self.assertFalse((self.final / ".Trashes/501").exists())
 
+    def test_paired_empty_trash_only_never_unlinks_on_scan_or_verify(self):
+        self.step("blank")
+        self.media.replug()
+        trash = self.final / ".Trashes"
+        trash.mkdir()
+        sidecar = trash / "._501"
+        sidecar.write_bytes(MARKER)
+        with self.assertRaises(w.Stop):
+            self.step("verify")
+        user = trash / "501"
+        user.mkdir()
+        for path in (sidecar, self.final / "._.Trashes"):
+            path.write_bytes(MARKER[:-1] + b"X")
+            with self.assertRaises(w.Stop):
+                self.step("verify")
+            path.write_bytes(MARKER[:155] + b"anything" + MARKER[163:])
+        hidden = user / ".keep"
+        hidden.write_bytes(b"important")
+        with self.assertRaises(w.Stop):
+            self.step("verify")
+        self.assertEqual(hidden.read_bytes(), b"important")
+        self.assertNotIn("release", [a for a, _ in self.gateway.calls])
+        hidden.unlink()
+        self.assertEqual(self.step("verify")["state"], "done")
+        self.assertTrue(user.is_dir() and sidecar.is_file())
+
+    def test_trash_picker_only_offers_empty_cleanup_on_written_replugged_media(self):
+        self.step("blank")
+        (self.final / ".Trashes").mkdir()
+        with self.denied_open({".Trashes"}):
+            def request(action):
+                return w.respond(self.session, w.encode(dict(action=action, stamp=w.stamp(self.media.drive))))
+
+            self.assertNotIn("trashCanClean", request("eject"))
+            self.media.replug()
+            result = request("verify")
+            self.assertEqual((result["state"], result["trashCanClean"], result["volume"], result["trashDevice"]),
+                             ("trashAccess", "yes", self.media.drive.volume, str(self.final.stat().st_dev)))
+            self.assertNotIn("release", [a for a, _ in self.gateway.calls])
+            (self.final / ".one" / w.CREDENTIAL).write_bytes(b"real")
+            self.assertEqual(request("verify")["state"], "error")
+        self.assertTrue((self.final / ".Trashes").is_dir())
+
     def test_unknown_file_and_existing_credential(self):
         for name in ("family.png", ".one", w.EXE, ".hidden", "._.one", w.ICNS):
             p = self.original / name
@@ -526,6 +601,152 @@ class TestStation(unittest.TestCase):
         (self.final / ".one" / w.MEDIA).write_bytes(b'{"serial":')
         self.authorize()
         self.assertEqual(self.step("resume")["state"], "replug")
+
+    def early_open(self, replug=True):
+        self.step("blank")
+        if replug:
+            self.media.replug()
+        path = self.final / ".one" / w.PENDING
+        path.write_bytes(w.encode(pending_record(self.gateway.request["digest"])))
+        return path
+
+    def recovery_fields(self):
+        reply = self.do("scan")
+        self.assertEqual(reply["state"], "recovery")
+        self.assertEqual(reply["serial"], self.gateway.serial)
+        self.assertNotIn("privateKeyRaw", str(reply))
+        return {k: reply[k] for k in ("stamp", "recoveryId")}
+
+    def test_early_open_needs_confirmation_same_batch_no_new_reservation_at_zero(self):
+        code = "a" * 32
+        self.do("redeem", code=code)
+        pending = self.early_open(replug=False)
+        with self.assertRaises(w.Stop):
+            self.do("scan")
+        self.media.replug()
+        self.do("redeem", code="b" * 32)
+        with self.assertRaises(w.Stop):
+            self.do("scan")
+        self.do("redeem", code=code)
+        first = self.recovery_fields()
+        with self.assertRaises(w.Stop):
+            self.do("verify", stamp=first["stamp"])
+        with self.assertRaises(w.Stop):
+            self.do("recover", **first)
+        self.assertTrue(pending.exists())
+        self.assertNotIn("inspection", [a for a, _ in self.gateway.calls])
+        last = self.recovery_fields()
+        self.assertNotEqual(first, last)
+        result = self.do("recover", **last)
+        self.assertEqual((result["state"], result["remaining"], result["serial"]),
+                         ("done", "0", self.gateway.serial))
+        self.assertFalse(pending.exists())
+        self.assertEqual(self.media.formats, 1)
+        self.assertEqual([a for a, _ in self.gateway.calls if a in ("reserve", "inspection", "release")],
+                         ["reserve", "inspection", "release"])
+        self.assertNotIn(pending_record("")["privateKeyRaw"], str(self.gateway.calls))
+        self.assertNotIn(pending_record("")["privateKeyRaw"], next(self.records.iterdir()).read_text())
+
+    def test_no_clean_if_pending_is_invalid_unpaired_or_activated(self):
+        pending = self.early_open()
+        raw = pending.read_bytes()
+        record = w.parse(raw)
+        for change in ({"version": True}, {"extra": "data"}, {"privateKeyRaw": record["publicKeyRaw"]},
+                       {"ticketHash": record["publicKeyRaw"]}, {"publicKeyRaw": "/" * 43}):
+            invalid = w.encode({**record, **change})
+            pending.write_bytes(invalid)
+            with self.assertRaises(w.Stop):
+                self.do("scan")
+            self.assertEqual(pending.read_bytes(), invalid)
+        pending.write_bytes(raw)
+        for name in ("unknown", w.CREDENTIAL):
+            extra = pending.with_name(name)
+            extra.write_bytes(b"leave-intact")
+            with self.assertRaises(w.Stop):
+                self.do("scan")
+            self.assertEqual(extra.read_bytes(), b"leave-intact")
+            extra.unlink()
+        self.assertEqual(pending.read_bytes(), raw)
+        self.assertNotIn("inspection", [a for a, _ in self.gateway.calls])
+        pending.unlink()
+        self.step("verify")
+        pending.write_bytes(raw)
+        with self.assertRaises(w.Stop):
+            self.do("scan")
+        self.assertTrue(pending.exists())
+
+    def test_same_size_corruption_blocks_recovery_and_release(self):
+        pending = self.early_open()
+        for key, component in ((w.EXE, "Windows"), (w.PATHS[1], "Mac")):
+            binary = self.final / key
+            raw = binary.read_bytes()
+            binary.write_bytes(bytes(b ^ 1 for b in raw[:12]) + raw[12:])
+            with self.assertRaisesRegex(w.Stop, component + ".*隔离"):
+                self.do("scan")
+            reply = w.respond(self.session, w.encode({"action": "scan"}))
+            self.assertEqual((reply["state"], reply["serial"]), ("error", self.gateway.serial))
+            binary.write_bytes(raw)
+        self.assertTrue(pending.exists())
+        self.assertFalse(any(a in ("inspection", "release") for a, _ in self.gateway.calls))
+
+    def test_recovery_refuses_wrong_token_expiry_swaps_and_confirmation_replays(self):
+        pending = self.early_open()
+        fields = self.recovery_fields()
+        with self.assertRaises(w.Stop):
+            self.do("recover", stamp=fields["stamp"], recoveryId="wrong")
+        with self.assertRaises(w.Stop):
+            self.do("recover", **fields)
+        fields = self.recovery_fields()
+        self.media.replug()
+        with self.assertRaises(w.Stop):
+            self.do("recover", **fields)
+        fields = self.recovery_fields()
+        self.gateway.status = "expired"
+        with self.assertRaises(w.AuthRequired):
+            self.do("recover", **fields)
+        self.assertTrue(pending.exists())
+        self.assertNotIn("inspection", [a for a, _ in self.gateway.calls])
+
+    def test_recovery_revalidates_media_record_and_service_before_deleting(self):
+        pending = self.early_open()
+        original = self.media.drive
+        raw = pending.read_bytes()
+        credential = pending.with_name(w.CREDENTIAL)
+
+        def intercept(action, body, auth=None):
+            result = self.gateway(action, body, auth)
+            if action == "inspection":
+                change(result)
+            return result
+
+        self.session.send = intercept
+        for change in (lambda r: r.update(status="ready"),
+                       lambda r: r.update(serial="ONE-USB-F261227-0002"),
+                       lambda r: pending.write_bytes(raw + b" "),
+                       lambda r: credential.write_bytes(b"real"),
+                       lambda r: self.media.replug()):
+            fields = self.recovery_fields()
+            with self.assertRaises(w.Stop):
+                self.do("recover", **fields)
+            self.assertTrue(pending.exists())
+            if credential.exists():
+                self.assertEqual(credential.read_bytes(), b"real")
+                credential.unlink()
+            self.media.drive = original
+            pending.write_bytes(raw)
+        self.assertNotIn("release", [a for a, _ in self.gateway.calls])
+
+    def test_recovery_network_loss_before_and_after_removal(self):
+        pending = self.early_open()
+        for step in ("inspection", "release"):
+            self.gateway.timeout = step
+            with self.assertRaisesRegex(w.Stop, "network"):
+                self.do("recover", **self.recovery_fields())
+            self.assertEqual(pending.exists(), step == "inspection")
+        self.authorize()
+        self.assertEqual(self.step("verify")["state"], "done")
+        self.assertEqual(self.media.formats, 1)
+        self.assertEqual(sum(a == "reserve" for a, _ in self.gateway.calls), 1)
 
     def test_tamper_or_swapped_volume_rejected(self):
         first = self.step("blank")
@@ -743,7 +964,13 @@ class TestStation(unittest.TestCase):
             (self.original / name).mkdir()
             with self.denied_open({name}):
                 result = w.respond(self.session, request)
-                self.assertEqual(result["state"], "error")
+                self.assertEqual(result["state"], "trashAccess" if name == ".Trashes" else "error")
+                self.assertNotIn("trashCanClean", result)
+                if name == ".Trashes":
+                    probe = w.respond(w.Session(self.ledger, self.media, master(), self.gateway),
+                                      w.encode({"action": "probe"}))
+                    self.assertEqual(probe["state"], "trashAccess")
+                    self.assertNotIn("trashCanClean", probe)
                 self.assertNotIn("private-contents", str(result))
                 self.assertNotIn("根目录", result["message"])
         with patch.object(self.session, "command", side_effect=PermissionError("do-not-echo")):

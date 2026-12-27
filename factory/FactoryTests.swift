@@ -42,6 +42,64 @@ struct FactoryTests {
             missing.removeValue(forKey: key)
             precondition(MakerConfirmation(scan: missing, grant: serial) == nil)
         }
-        print("Factory erase confirmation checks passed")
+        let expected = ["serial":serial, "volume":"A"]
+        let paused = ["state":"recovery", "stamp":"disk-a", "serial":serial, "volume":"A", "recoveryId":"token"]
+        let recovery = MakerRecovery(scan: paused, expected: expected)!
+        precondition(MakerRecovery(scan: paused, expected: [:]) == recovery)
+        precondition(MakerRecovery(scan: paused, expected: ["volume":"B", "serial":serial]) == nil)
+        precondition(MakerRecovery(scan: paused, expected: ["volume":"A", "serial":"ONE-USB-F261227-0002"]) == nil)
+        precondition(recovery.fields(confirmed: nil) == nil)
+        precondition(recovery.fields(confirmed: recovery) == ["stamp":"disk-a", "recoveryId":"token"])
+        for key in paused.keys {
+            var missing = paused
+            missing.removeValue(forKey: key)
+            precondition(MakerRecovery(scan: missing, expected: [:]) == nil)
+        }
+        for (key, value) in ["stamp":"disk-b", "volume":"B", "recoveryId":"changed", "serial":"ONE-USB-F261227-0002"] {
+            var changed = paused
+            changed[key] = value
+            let different = MakerRecovery(scan: changed, expected: [:])!
+            precondition(different.fields(confirmed: recovery) == nil)
+        }
+
+        let mount = "/Volumes/The One"
+        let volume = "AAAAAAAA-BBBB-CCCC-DDDD-111122223333"
+        let trash = ["state":"trashAccess", "mount":mount, "trashCanClean":"yes", "trashDevice":"12",
+                     "volume":volume, "serial":serial]
+        let directory = MakerDirectory(reply: trash, action: "scan")!
+        precondition(directory.cleanup == .init(device: "12", volume: volume))
+        let same = ["volume":volume, "serial":serial]
+        precondition(MakerDirectory(reply: trash, action: "verify", expected: same) == directory)
+        precondition(MakerDirectory(reply: trash, action: "verify", expected: expected) == nil)
+        precondition(MakerDirectory(reply: trash, action: "recover", expected: ["volume":volume]) == nil)
+        precondition(directory.matches(URL(fileURLWithPath: mount + "/.Trashes", isDirectory: true)))
+        for wrong in [mount, mount + "/.Trashes/501", "/Volumes/Other/.Trashes", "/.Trashes"] {
+            precondition(!directory.matches(URL(fileURLWithPath: wrong, isDirectory: true)))
+        }
+        for action in ["probe", "blank", "finished", "eject", "status", ""] {
+            precondition(MakerDirectory(reply: trash, action: action)!.cleanup == nil)
+        }
+        var access = trash
+        access["state"] = "rootAccess"
+        let root = MakerDirectory(reply: access, action: "scan")!
+        precondition(root.cleanup == nil && root.matches(directory.root))
+        access = trash
+        access["trashCanClean"] = nil
+        precondition(MakerDirectory(reply: access, action: "scan")!.cleanup == nil)
+        for invalid in ["/", "/Volumes/", "/Volumes/.", "/Volumes/..", "/Volumes/A/B", "/Volumes/A\0B"] {
+            access["mount"] = invalid
+            precondition(MakerDirectory(reply: access, action: "scan") == nil)
+        }
+        for invalid in ["", "-1", "0", "01", "1234.0", "NaN"] {
+            access = trash
+            access["trashDevice"] = invalid
+            precondition(MakerDirectory(reply: access, action: "scan") == nil)
+        }
+        for invalid in ["", "A", volume.lowercased(), "00000000-0000-0000-0000-000000000000"] {
+            access = trash
+            access["volume"] = invalid
+            precondition(MakerDirectory(reply: access, action: "verify") == nil)
+        }
+        print("Factory erase, recovery confirmation and directory selection checks passed")
     }
 }
