@@ -5,6 +5,7 @@ import {
   Refresh, shortBatchId, time, useFactoryList, type Batch, type MadeKey
 } from "./FactoryAdmin";
 import { confirmAction } from "./ConfirmAction";
+import { ReissueDialog, type ReissueTarget } from "./ReissueDialog";
 import { Pagination } from "./SettingsControls";
 import { adminOwnerLabel, formatOneNumber, keyNumber, type AdminKey, type keyInventory, type OneAccount } from "./oneNumber";
 import { KEY_LOST_EVENT, SESSION_EVENT, type api } from "./oneApi";
@@ -23,6 +24,23 @@ type Device = {
   serial: string; status: MadeKey["status"]; source?: keyof typeof sources;
   bound?: Bound; made?: MadeKey;
 };
+
+// A stale directory, missing owner or missing server permission must not turn
+// a legacy device, ordinary loss report or the current admin Key into a test unit.
+export function reissueTarget(row: Device): ReissueTarget | undefined {
+  const { device, owner } = row.bound ?? {};
+  const made = row.made;
+  if (made?.canReissue !== true || !device || !owner || device.isCurrent !== false ||
+    device.source !== "factory" || device.userId !== owner.id || device.workspaceId !== owner.defaultWorkspaceId ||
+    device.serialNumber !== made.serial || row.serial !== made.serial || device.status !== made.status ||
+    !made.readyAt || !made.hardwareRecorded || made.replaces) return;
+  const stage = made.reissueStatus;
+  if (stage === undefined) {
+    if (made.status !== "active" || made.replacedBy) return;
+  } else if ((stage !== "pending" && stage !== "reserved") || made.status !== "revoked" ||
+    !!made.replacedBy !== (stage === "reserved")) return;
+  return { serial: made.serial, owner: adminOwnerLabel(owner), stage, expectedRevision: made.reissueRevision ?? 0 };
+}
 
 // The factory ledger is scoped to the operator. Only an exact issuance serial can
 // connect a binding to that ledger. A batch never falls back to the full directory.
@@ -110,6 +128,7 @@ function DeviceList({ inventory, initialScope, initialDeviceId, request, reload,
   const [page, setPage] = useState(1);
   const [busy, setBusy] = useState(false);
   const [invalid, setInvalid] = useState(false);
+  const [reissue, setReissue] = useState<ReissueTarget>();
   const lifetime = useRef<AbortController | null>(null);
   useEffect(() => {
     const controller = new AbortController();
@@ -186,7 +205,7 @@ function DeviceList({ inventory, initialScope, initialDeviceId, request, reload,
       }} />
     </div>
     {notice && <p role="status" className="key-message">{notice}</p>}
-    {invalid && <p role="alert">绑定状态未能更新，已暂停挂失。请点刷新重试。</p>}
+    {invalid && <p role="alert">绑定状态未能更新，已暂停挂失和返工。请点刷新重试。</p>}
     {error && <p role="alert">{batch ? "未能读取本批次设备。" : "制盘记录读取失败，目前只显示已绑定设备。"}请确认管理员 Key 已连接，点刷新重试。</p>}
     {!(batch && (error || loading)) && <>
       <div className="key-result-count" role="status">
@@ -196,24 +215,37 @@ function DeviceList({ inventory, initialScope, initialDeviceId, request, reload,
       {batch && scoped.length > 0 && scoped.length < batch.used &&
         <p role="alert">这批已领 {batch.used} 把，设备记录不完整，请刷新核对。</p>}
       {matching.slice((page - 1) * pageSize, page * pageSize).map(row =>
-        <DeviceRow key={row.bound?.device.id ?? row.serial} row={row} disabled={busy || invalid} revoke={revoke} />)}
+        <DeviceRow key={row.bound?.device.id ?? row.serial} row={row} disabled={busy || invalid || loading}
+          revoke={revoke} reissue={setReissue} />)}
       <Pagination page={page} size={pageSize} total={matching.length} onChange={setPage} />
       {!loading && !matching.length && <p className="key-empty">{filtered ? "没有匹配的设备，试试清除筛选。" :
         batch ? batchEmptyMessage(batch, Date.now()) :
           deviceId ? "设备或归属已变更，请重新核对账号。" : "暂无设备记录。"}</p>}
     </>}
     {batch && loading && <p role="status">正在读取本批次设备…</p>}
+    {reissue && <ReissueDialog target={reissue} request={request} close={message => {
+      setReissue(undefined);
+      if (message) {
+        // A successful revocation (including a lost response) leaves the active list.
+        if (status === "active") { setStatus(""); setSearch(reissue.serial); setPage(1); }
+        setNotice(message);
+        setBusy(true);
+        void reloadDevices().finally(() => setBusy(false));
+      }
+    }}/>}
   </section>;
 }
 
-function DeviceRow({ row, disabled, revoke }: {
+function DeviceRow({ row, disabled, revoke, reissue }: {
   row: Device; disabled: boolean; revoke: (device: AdminKey, owner: OneAccount) => void;
+  reissue: (target: ReissueTarget) => void;
 }) {
   const [open, setOpen] = useState(false);
   const { made, bound, status } = row;
   const { device, owner } = bound ?? {};
   const number = device ? keyNumber(device) : row.serial;
   const boundStatus = status === "active" || status === "revoked";
+  const target = open && reissueTarget(row);
   return <article className="key-item">
     <div className="key-item-line">
       <button type="button" className="key-disclosure key-device-summary" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -224,6 +256,7 @@ function DeviceRow({ row, disabled, revoke }: {
           {owner.profile?.displayName && <small>登录名 {owner.username}</small>}
         </> : boundStatus ? "账号与空间待核对" : "尚未绑定"}</span>
         <span><strong>{factoryState[status]}</strong>
+          {made?.reissueStatus && <small>{{ pending: "待返工", reserved: "返工待复检", replaced: "已返工" }[made.reissueStatus]}</small>}
           {device?.isCurrent && <small>请换另一把管理员 Key 挂失</small>}
           {device ? <small>绑定于 {time(device.createdAt)}</small>
           : made && <small>领号于 {time(made.createdAt)}</small>}</span>
@@ -239,6 +272,9 @@ function DeviceRow({ row, disabled, revoke }: {
         {!made && <small>{row.source === "legacy" ? "历史设备沿用原绑定，管理编号和原号都可搜索。" : "暂无制盘详情"}</small>}
       </div>
       {made && <FactoryRecord row={made} />}
+      {target && <button type="button" disabled={disabled} onClick={() => reissue(target)}>
+        {target.stage ? "重新生成返工码" : "生成返工码"}
+      </button>}
     </div>}
   </article>;
 }

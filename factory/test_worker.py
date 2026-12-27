@@ -49,11 +49,16 @@ class Media:
     def check_initialize(self, d, temporary):
         assert self.drive == d and w.can_initialize(d)
 
-    def initialize(self, d, temporary):
+    def initialize(self, d, temporary, validate):
         assert self.drive == d
+        with w.mounted(d) as directory:
+            validate(directory)
         self.formats += 1
         new = Path(d.mount).with_name(temporary)
-        os.rename(d.mount, new)
+        # A simulated format presents an empty root. Preserve the entire old
+        # directory in this test's isolated temporary tree for assertions.
+        os.rename(d.mount, Path(d.mount).with_name("former-" + str(self.formats)))
+        new.mkdir()
         self.drive = replace(d, mount=str(new), volume=str(uuid.uuid4()).upper())
         return self.drive
 
@@ -85,7 +90,7 @@ class Media:
         self.ejects += 1
 
     def replug(self):
-        self.drive = replace(self.drive, connection="b" * 64, whole="disk9")
+        self.drive = replace(self.drive, connection=w.sha(self.drive.connection.encode()), whole="disk9")
 
 
 class Fake:
@@ -98,14 +103,18 @@ class Fake:
         self.status = "pending"
         self.batch = {}
         self.profile = w.PROFILE
+        self.reissue = None
+        self.format_required = True
 
     def __call__(self, action, body, auth=None):
         self.calls.append((action, body))
         if action == "redeem":
             self.secrets.append(body["sessionSecret"])
             self.status = "approved"
-            self.batch = {"batchId": str(uuid.UUID(hex=body["code"])),
+            self.batch = {"batchId": str(uuid.UUID(hex=body["code"].replace("-", "")[-32:])),
                           "label": "测试供应商", "remaining": 0 if self.request else 1, "limit": 1}
+            if self.reissue:
+                self.batch.update(reissueSerial=self.reissue)
             return {"pairId": "f" * 24, "status": self.status, **self.batch}
         if action == "pair":
             self.batch = {}
@@ -113,13 +122,16 @@ class Fake:
             return {"pairId": "f" * 24, "displayCode": "012345"}
         if action == "status":
             assert body["pairId"] == "f" * 24 and body["sessionSecret"] == self.secrets[-1]
-            assert set(body) <= {"pairId", "sessionSecret", "preflight", "hardwareHash", "volumeUUID"}
+            assert set(body) <= {"pairId", "sessionSecret", "preflight", "hardwareHash", "volumeUUID",
+                                 "sourceVolumeUUID", "reissueDeviceId", "reissueDigest"}
             if "preflight" in body:
                 assert body["preflight"] == w.PROFILE
-            return {"status": self.status, "profile": self.profile, **self.batch}
+                assert body["hardwareHash"] and w.valid_uuid(body["sourceVolumeUUID"])
+            return {"status": self.status, "profile": self.profile,
+                    "formatRequired": self.format_required, **self.batch}
         assert auth == self.secrets[-1]
         if action == "reserve":
-            assert set(body) <= {"requestId", "volumeUUID", "digest", "version", "hardwareHash", "profile"}
+            assert set(body) <= {"requestId", "volumeUUID", "sourceVolumeUUID", "digest", "version", "hardwareHash", "profile"}
             if self.batch:
                 self.batch["remaining"] = 0
             assert self.request in (None, body)
@@ -190,6 +202,7 @@ class TestStation(unittest.TestCase):
         self.original.mkdir()
         self.final = root / w.LABEL
         self.media = Media(self.original)
+        self.writable_blank()
         self.gateway = Fake()
         self.authorize()
 
@@ -211,7 +224,186 @@ class TestStation(unittest.TestCase):
     def step(self, expected):
         scan = self.do("scan")
         self.assertEqual(scan["state"], expected)
-        return self.do(expected, stamp=scan["stamp"])
+        args = {k: scan[k] for k in ("initialize", "protectedIndex", "reissueSerial") if k in scan}
+        return self.do(expected, stamp=scan["stamp"], **args)
+
+    def activated(self):
+        """Simulate a released, activated .36 disk on its original station."""
+        self.do("redeem", code="d" * 32)
+        old = self.step("blank")
+        self.media.replug()
+        self.assertEqual(self.step("verify")["state"], "done")
+        receipt = self.records / (old["volume"] + ".json")
+        r = json.loads(receipt.read_bytes())
+        del r["sourceVolumeUUID"]  # The old supplier release had no format requirement.
+        receipt.write_bytes(w.encode(r))
+        self.credential = self.final / ".one" / w.CREDENTIAL
+        self.credential.write_bytes(w.encode(dict(version=1, serverBaseUrl="https://" + w.HOST,
+            deviceId="dev_one_123", volumeUUID=old["volume"], privateKeyRaw=w.random_token(),
+            publicKeyRaw=w.random_token())))
+        self.code = "ONE-R-" + "-".join(["AB34"] * 8)
+        self.gateway = Fake()
+        self.gateway.reissue = old["serial"]
+        self.gateway.serial = "ONE-USB-F261227-0002"
+        return receipt, r
+
+    def reissue(self):
+        self.session = w.Session(self.ledger, self.media, master(), self.gateway)
+        return self.do("redeem", code=self.code.lower())
+
+    def test_activated_reissue_only_with_exact_confirmation_and_dual_preflight(self):
+        receipt, old = self.activated()
+        original = receipt.read_bytes()
+        credential = json.loads(self.credential.read_bytes())
+        with self.assertRaisesRegex(w.Stop, "已经激活"):
+            self.do("scan")  # Still authorized with the original supplier code.
+        approval = self.reissue()
+        self.assertEqual(self.gateway.calls[-1][1]["code"], self.code)
+        scan = self.do("scan")
+        self.assertEqual((scan["state"], scan["initialize"]), ("blank", "yes"))
+        for args in ({}, {"initialize": "yes"}, {"initialize": "yes", "reissueSerial": self.gateway.serial},
+                     {"reissueSerial": old["serial"]}):
+            with self.assertRaises(w.Stop):
+                self.do("blank", stamp=scan["stamp"], **args)
+        self.assertEqual(self.media.formats, 1)
+        self.assertEqual(len(self.gateway.calls), 1)
+        result = self.step("blank")
+        self.assertEqual(result["state"], "replug")
+        self.assertEqual(self.media.formats, 2)
+        self.assertNotEqual(result["volume"], old["volumeUUID"])
+        self.assertEqual(result["serial"], self.gateway.serial)
+        self.assertFalse(self.credential.exists())
+        self.media.replug()
+        done = self.step("verify")
+        self.assertEqual(done["state"], "done")
+        self.assertEqual(receipt.read_bytes(), original)
+        new = json.loads((self.records / (result["volume"] + ".json")).read_bytes())
+        before, after = [body for name, body in self.gateway.calls if name == "status" and "preflight" in body]
+        self.assertEqual(before["reissueDeviceId"], credential["deviceId"])
+        self.assertEqual(before["reissueDigest"], old["digest"])
+        self.assertNotIn("volumeUUID", before)
+        for body in (before, after, self.gateway.request, new):
+            self.assertEqual(body["sourceVolumeUUID"], old["volumeUUID"])
+            self.assertEqual(body["hardwareHash"], old["hardwareHash"])
+            if body is not before:
+                self.assertEqual(body["volumeUUID"], result["volume"])
+                self.assertNotIn("reissueDeviceId", body)
+                self.assertNotIn("reissueDigest", body)
+        for reply in (approval, scan, result, done):
+            self.assertEqual(reply["reissueSerial"], old["serial"])
+            for secret in (credential["deviceId"], old["digest"], old["hardwareHash"], new["digest"], self.code):
+                self.assertNotIn(secret, str(reply))
+        for key in ("privateKeyRaw", "publicKeyRaw"):
+            self.assertNotIn(credential[key], str([self.gateway.calls, approval, scan, result, done, new]))
+        self.assertEqual(self.do("scan")["state"], "finished")
+        with self.assertRaises(w.Stop):
+            self.do("blank", stamp=w.stamp(self.media.drive), initialize="yes", reissueSerial=old["serial"])
+        self.authorize()
+        with self.assertRaises(w.Stop):
+            self.do("scan")
+        self.assertEqual(self.media.formats, 2)
+
+    def test_reissue_refuses_wrong_grant_disk_receipt_hardware_or_mismatched_credentials(self):
+        receipt, old = self.activated()
+        with self.assertRaises(w.Stop):
+            self.session = w.Session(self.ledger, self.media, master(), self.gateway)
+            self.do("redeem", code="d" * 32)  # A supplier code cannot silently become a reissue.
+        self.gateway.reissue = None
+        with self.assertRaises(w.Stop):
+            self.reissue()
+        self.gateway.reissue = self.gateway.serial
+        self.reissue()
+        with self.assertRaises(w.Stop):
+            self.do("scan")
+        self.gateway.reissue = old["serial"]
+        self.reissue()
+        d = self.media.drive
+        for wrong in (replace(d, hardware_hash="a" * 64), replace(d, volume=str(uuid.uuid4()).upper())):
+            self.media.drive = wrong
+            with self.assertRaises(w.Stop):
+                self.do("scan")
+        self.media.drive = d
+        receipt.rename(receipt.with_suffix(".save"))
+        with self.assertRaises(w.Stop):
+            self.do("scan")
+        receipt.with_suffix(".save").rename(receipt)
+        dot = self.credential.parent
+        for file in (dot / w.TICKET, dot / w.MEDIA, self.final / w.EXE, self.credential):
+            data = file.read_bytes()
+            file.write_bytes(b'{}')
+            with self.assertRaises(w.Stop):
+                self.do("scan")
+            file.write_bytes(data)
+        for directory in (dot, self.final, self.final / w.APP):
+            extra = directory / "private.txt"
+            extra.write_bytes(b"personal")
+            with self.assertRaises(w.Stop):
+                self.do("scan")
+            extra.unlink()
+        scan = self.do("scan")
+        self.credential.write_bytes(w.encode({**json.loads(self.credential.read_bytes()), "deviceId": "other"}))
+        with self.assertRaises(w.Stop):
+            self.do("blank", stamp=scan["stamp"], initialize="yes", reissueSerial=old["serial"])
+        self.assertEqual(self.media.formats, 1)
+        self.assertFalse(any(a == "status" for a, _ in self.gateway.calls))
+
+    def test_reissue_preflight_refusal_and_recovery_across_both_boundaries(self):
+        receipt, old = self.activated()
+        self.reissue()
+        self.gateway.format_required = False
+        with self.assertRaises(w.Stop):
+            self.step("blank")
+        self.assertTrue(self.credential.exists())
+        self.assertEqual(self.media.formats, 1)
+        self.gateway.format_required = True
+        def offline_second_preflight(action, body, auth=None):
+            if action == "status" and "volumeUUID" in body:
+                raise w.Stop("network")
+            return self.gateway(action, body, auth)
+        self.session.send = offline_second_preflight
+        with self.assertRaisesRegex(w.Stop, "network"):
+            self.step("blank")
+        self.assertEqual(self.media.formats, 2)
+        self.assertIsNone(self.gateway.request)
+        self.authorize()
+        with self.assertRaises(w.Stop):
+            self.do("scan")
+        self.reissue()
+        prepared = self.media.drive
+        for wrong in (replace(prepared, hardware_hash="a" * 64),
+                      replace(prepared, volume=str(uuid.uuid4()).upper())):
+            self.media.drive = wrong
+            with self.assertRaises(w.Stop):
+                self.do("scan")
+        self.media.drive = prepared
+        self.assertEqual(self.do("scan")["initialize"], "no")
+        self.gateway.timeout = "reserve"
+        with self.assertRaisesRegex(w.Stop, "network"):
+            self.step("blank")
+        self.assertEqual(self.reissue()["remaining"], "0")
+        self.assertEqual(self.step("resume")["state"], "replug")
+        self.media.replug()
+        self.assertEqual(self.step("verify")["state"], "done")
+        self.assertEqual(self.media.formats, 2)
+        self.assertEqual(json.loads(receipt.read_bytes()), old)
+
+    def test_reissue_final_check_after_server_verification_blocks_new_user_data(self):
+        receipt, old = self.activated()
+        self.reissue()
+        extra = self.final / "personal.pdf"
+        def changed(d, temporary, validate):
+            extra.write_bytes(b"personal")
+            return w.MacUSB.initialize(self.media, d, temporary, validate)
+        with patch.object(self.media, "initialize", changed), patch.object(w, "run") as system:
+            with self.assertRaises(w.BeforeErase):
+                self.step("blank")
+            self.assertTrue(all(call.args[0] == "/usr/bin/codesign" for call in system.call_args_list))
+        self.assertEqual(extra.read_bytes(), b"personal")
+        self.assertEqual(list(self.records.iterdir()), [receipt])
+        self.assertIsNone(self.gateway.request)
+        self.assertTrue(self.credential.exists())
+        self.assertEqual(self.media.formats, 1)
+        self.assertEqual(json.loads(receipt.read_bytes()), old)
 
     def test_two_pass(self):
         first = self.step("blank")
@@ -242,7 +434,7 @@ class TestStation(unittest.TestCase):
         self.assertEqual(receipt.stat().st_mode & 0o777, 0o600)
         self.assertEqual(json.loads(receipt.read_bytes())["stage"], "ready")
 
-    def test_macos_metadata_preserved_and_nonempty_trash_protected(self):
+    def test_macos_metadata_cleared_only_after_confirmation_and_nonempty_trash_protected(self):
         for name in (".Spotlight-V100", ".fseventsd", "System Volume Information", "$RECYCLE.BIN"):
             (self.original / name).mkdir()
         trash = self.original / ".Trashes/501"
@@ -255,9 +447,11 @@ class TestStation(unittest.TestCase):
         ds = b"\x00\x00\x00\x01Bud1"
         (self.original / ".DS_Store").write_bytes(ds)
         (self.original / "._.").write_bytes(b"\x00\x05\x16\x07\x00\x02\x00\x00" + bytes(40))
+        self.assertEqual(self.do("scan")["initialize"], "yes")
+        self.assertEqual((self.original / ".DS_Store").read_bytes(), ds)
         self.step("blank")
-        self.assertEqual((self.final / ".DS_Store").read_bytes(), ds)
-        self.assertTrue((self.final / ".Trashes/501").is_dir())
+        self.assertFalse((self.final / ".DS_Store").exists())
+        self.assertFalse((self.final / ".Trashes/501").exists())
 
     def test_unknown_file_and_existing_credential(self):
         for name in ("family.png", ".one", w.EXE, ".hidden", "._.one", w.ICNS):
@@ -381,6 +575,8 @@ class TestStation(unittest.TestCase):
 
     def writable_blank(self):
         # Only fake media, filesystem utilization and hardware IDs here.
+        if self.media.drive.hardware_hash:
+            return self.media.drive
         self.media.drive = replace(self.media.drive, hardware_hash="c" * 64, fat32=True, mbr=True,
                                    physical_bytes=256000000, partition_bytes=255000000)
         capacity = patch.object(w.os, "fstatvfs", return_value=SimpleNamespace(
@@ -405,7 +601,7 @@ class TestStation(unittest.TestCase):
         self.gateway.calls.clear()
         with patch.object(w, "create", side_effect=AssertionError), self.denied_open({".Spotlight-V100"}):
             result = self.do("probe")
-            self.assertEqual(result, {"state": "probe", "initialize": "no", "protectedIndex": "yes",
+            self.assertEqual(result, {"state": "probe", "initialize": "yes", "protectedIndex": "yes",
                                       "capacity": "256 MB", "volume": disk.volume, "label": self.original.name,
                                       "disk": "disk2"})
             with self.assertRaisesRegex(w.Stop, "授权"):
@@ -422,7 +618,7 @@ class TestStation(unittest.TestCase):
         self.assertEqual((self.media.formats, self.media.renames, self.media.ejects), (0, 0, 0))
         self.assertEqual(set(os.listdir(self.original)), {".Spotlight-V100", "personal"})
 
-    def test_protected_index_no_erase_dual_preflight_and_replug(self):
+    def test_protected_index_explicit_erase_dual_preflight_and_replug(self):
         disk = self.writable_blank()
         self.do("redeem", code="d" * 32)
         index = self.original / ".Spotlight-V100"
@@ -431,26 +627,29 @@ class TestStation(unittest.TestCase):
         (self.original / ".fseventsd").mkdir()
         with self.denied_open({".Spotlight-V100", ".fseventsd"}):
             info = self.do("scan")
-            self.assertEqual((info["state"], info["initialize"], info["protectedIndex"]), ("blank", "no", "yes"))
+            self.assertEqual((info["state"], info["initialize"], info["protectedIndex"]), ("blank", "yes", "yes"))
             with self.assertRaisesRegex(w.Stop, "制作方式"):
                 self.do("blank", stamp=info["stamp"], initialize="yes")
             self.assertIsNone(self.gateway.request)
             self.assertFalse(os.listdir(self.records))
             self.gateway.profile = None
             with self.assertRaisesRegex(w.Stop, "新版"):
-                self.do("blank", stamp=info["stamp"])
+                self.step("blank")
             self.assertEqual(self.media.renames, 0)
             self.gateway.profile = w.PROFILE
-            status = self.do("blank", stamp=info["stamp"])
+            status = self.step("blank")
             self.assertEqual(status["state"], "replug")
-            query = [q for a, q in self.gateway.calls if a == "status" and "preflight" in q][-1]
-            for record in (query, self.gateway.request):
-                self.assertEqual((record["hardwareHash"], record["volumeUUID"]), (disk.hardware_hash, disk.volume))
+            first, second = [q for a, q in self.gateway.calls if a == "status" and "preflight" in q][-2:]
+            self.assertNotIn("volumeUUID", first)
+            for record in (first, second, self.gateway.request):
+                self.assertEqual((record["hardwareHash"], record["sourceVolumeUUID"]), (disk.hardware_hash, disk.volume))
+            self.assertNotEqual(disk.volume, second["volumeUUID"])
+            self.assertEqual(second["volumeUUID"], self.gateway.request["volumeUUID"])
             self.media.replug()
             self.assertEqual(self.step("verify")["state"], "done")
-            self.assertEqual(self.media.formats, 0)
-        self.assertEqual((self.final / index.name / "VolumeConfiguration.plist").read_bytes(), b"untouched")
-        self.assertEqual(os.listdir(self.records), [disk.volume + ".json"])
+            self.assertEqual(self.media.formats, 1)
+        self.assertFalse((self.final / index.name).exists())
+        self.assertEqual(os.listdir(self.records), [status["volume"] + ".json"])
 
     def test_deep_index_access_changes_never_switch_confirmed_mode(self):
         self.writable_blank()
@@ -461,11 +660,9 @@ class TestStation(unittest.TestCase):
             with self.assertRaisesRegex(w.Stop, "制作方式"):
                 self.do("blank", stamp=info["stamp"], initialize="yes")
             info = self.do("scan")
-            self.assertEqual((info["initialize"], info["protectedIndex"]), ("no", "yes"))
-            with w.opened(self.original) as folder, self.assertRaisesRegex(w.Stop, "未格式化"):
-                w.check_format_root(folder)
+            self.assertEqual((info["initialize"], info["protectedIndex"]), ("yes", "yes"))
         with self.assertRaisesRegex(w.Stop, "制作方式"):
-            self.do("blank", stamp=info["stamp"])
+            self.do("blank", stamp=info["stamp"], initialize="yes", protectedIndex="yes")
         self.assertEqual((self.media.renames, self.media.formats), (0, 0))
         self.assertFalse(os.listdir(self.records))
 
@@ -474,14 +671,14 @@ class TestStation(unittest.TestCase):
         info = self.do("scan")
         intent = self.records / ("init-" + disk.hardware_hash + ".json")
 
-        def last_gate(d, temporary):
+        def last_gate(d, temporary, validate):
             self.assertTrue(intent.exists())
             (self.original / ".Spotlight-V100").mkdir()
             with self.denied_open({".Spotlight-V100"}):
-                return w.MacUSB.initialize(self.media, d, temporary)
+                return w.MacUSB.initialize(self.media, d, temporary, validate)
 
         with patch.object(self.media, "initialize", last_gate), patch.object(w, "run") as system:
-            with self.assertRaises(w.IndexProtectedBeforeErase):
+            with self.assertRaises(w.BeforeErase):
                 self.do("blank", stamp=info["stamp"], initialize="yes")
             system.assert_not_called()
         self.assertFalse(intent.exists())
@@ -490,6 +687,7 @@ class TestStation(unittest.TestCase):
         self.assertEqual((self.media.renames, self.media.formats), (0, 0))
 
         # Even an apparently unchanged UUID must retain an uncertain intent.
+        info = self.do("scan")
         with patch.object(self.media, "initialize", side_effect=w.Stop("unknown")):
             with self.assertRaisesRegex(w.Stop, "unknown"):
                 self.do("blank", stamp=info["stamp"], initialize="yes")
@@ -668,6 +866,45 @@ class TestStation(unittest.TestCase):
         self.assertEqual(self.step("blank")["state"], "replug")
         self.assertEqual(self.media.formats, 1)
 
+    def test_interruption_before_pin_resumes_only_our_randomly_named_new_volume(self):
+        initialize = self.media.initialize
+        def interrupt(*args):
+            initialize(*args)
+            raise w.Stop("interrupted")
+        with patch.object(self.media, "initialize", interrupt), self.assertRaisesRegex(w.Stop, "interrupted"):
+            self.step("blank")
+        self.authorize()
+        target = self.media.drive
+        self.final.mkdir()
+        self.media.drive = replace(target, mount=str(self.final))
+        with self.assertRaisesRegex(w.Stop, "未能确认"):
+            self.do("scan")
+        self.final.rmdir()
+        self.media.drive = target
+        self.assertEqual(self.do("scan")["initialize"], "no")
+        self.gateway.format_required = False
+        with self.assertRaisesRegex(w.Stop, "新版"):
+            self.step("blank")
+        self.assertIsNone(self.gateway.request)
+        self.assertEqual(os.listdir(target.mount), [])
+        self.assertEqual(json.loads(next(self.records.iterdir()).read_bytes())["preparedVolume"], target.volume)
+        self.gateway.format_required = True
+        self.assertEqual(self.step("blank")["state"], "replug")
+        self.assertEqual(self.media.formats, 1)
+
+    def test_unchanged_uuid_never_repeats_format_or_allows_reservation(self):
+        initialize = self.media.initialize
+        def unchanged(d, temporary, validate):
+            self.media.drive = replace(initialize(d, temporary, validate), volume=d.volume)
+            return self.media.drive
+        with patch.object(self.media, "initialize", unchanged), self.assertRaisesRegex(w.Stop, "新卷标识"):
+            self.step("blank")
+        self.authorize()
+        with self.assertRaisesRegex(w.Stop, "未能确认"):
+            self.do("scan")
+        self.assertEqual(self.media.formats, 1)
+        self.assertIsNone(self.gateway.request)
+
     def test_label_conflict_does_not_leave_failed_initialization_record(self):
         self.writable_blank()
         scan = self.do("scan")
@@ -681,8 +918,8 @@ class TestStation(unittest.TestCase):
     def test_same_hardware_required_during_format(self):
         self.writable_blank()
         init = self.media.initialize
-        def swap(d, tmp):
-            self.media.drive = replace(init(d, tmp), hardware_hash="b" * 64)
+        def swap(d, tmp, validate):
+            self.media.drive = replace(init(d, tmp, validate), hardware_hash="b" * 64)
             return self.media.drive
         scan = self.do("scan")
         with patch.object(self.media, "initialize", swap):
@@ -691,15 +928,16 @@ class TestStation(unittest.TestCase):
         self.assertEqual(self.media.renames, 0)
         self.assertIsNone(self.gateway.request)
 
-    def test_no_serial_no_auto_format_no_forged_confirmation(self):
-        scan = self.do("scan")
-        self.assertEqual(scan["initialize"], "no")
-        with self.assertRaises(w.Stop):
-            self.do("blank", stamp=scan["stamp"], initialize="yes")
-        self.step("blank")
+    def test_no_serial_or_unsupported_disk_never_downgrades_to_unformatted_writes(self):
+        good = self.media.drive
+        for change in (dict(hardware_hash=""), dict(fat32=False), dict(mbr=False), dict(partition_bytes=1024)):
+            self.media.drive = replace(good, **change)
+            with self.assertRaises(w.Stop):
+                self.do("scan")
+            with self.assertRaises(w.Stop):
+                self.do("blank", stamp=w.stamp(self.media.drive), initialize="yes")
         self.assertEqual(self.media.formats, 0)
-        self.assertNotIn("hardwareHash", self.gateway.request)
-        self.assertEqual(self.gateway.request["profile"], w.PROFILE)
+        self.assertIsNone(self.gateway.request)
 
     def test_old_receipt_resumed_without_profile_or_renaming(self):
         self.gateway.timeout = "reserve"
@@ -707,21 +945,22 @@ class TestStation(unittest.TestCase):
             self.step("blank")
         receipt = next(self.records.iterdir())
         r = json.loads(receipt.read_text())
-        r.pop("profile")
+        for key in ("profile", "hardwareHash", "sourceVolumeUUID"):
+            r.pop(key)
+            self.gateway.request.pop(key)
         receipt.write_bytes(w.encode(r))
-        self.gateway.request.pop("profile")
         for name in (w.ICO, w.INF):
             (self.final / name).unlink()
         old = self.final.with_name("ONE")
         os.rename(self.final, old)
-        self.media.drive = replace(self.media.drive, mount=str(old))
+        self.media.drive = replace(self.media.drive, mount=str(old), hardware_hash="")
         self.authorize()
         resumed = self.step("resume")
         self.assertEqual(resumed["profile"], "")
         self.assertNotIn("profile", self.gateway.request)
         self.media.replug()
         self.assertEqual(self.step("verify")["state"], "done")
-        self.assertEqual(self.media.formats, 0)
+        self.assertEqual(self.media.formats, 1)
 
     def test_zero_quota_supplier_can_resume_lost_reservation_only_under_same_code(self):
         self.do("redeem", code="a" * 32)

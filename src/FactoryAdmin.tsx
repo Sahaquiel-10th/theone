@@ -14,7 +14,9 @@ export const factoryState = { reserved: "待重插复检", ready: "待扫码激�
 export type MadeKey = {
   serial: string; createdAt: string; readyAt?: string; status: keyof typeof factoryState;
   profile?: "the-one-v1"; batchId?: string; batchLabel?: string; gift?: "standard-monthly";
-  giftGrantedAt?: string; hardwareRecorded?: boolean;
+  giftGrantedAt?: string; giftAlreadyGranted?: boolean; hardwareRecorded?: boolean;
+  formatted?: boolean; canReissue?: boolean; reissueRevision?: number;
+  reissueStatus?: "pending" | "reserved" | "replaced"; replacedBy?: string; replaces?: string;
 };
 const pageSize = 8;
 const confirmed = { "X-ONE-Factory-Confirm": "yes" };
@@ -346,11 +348,15 @@ export function FactoryRecord({ row }: { row: MadeKey }) {
     <div><strong>{time(row.createdAt)} 领号</strong>
       {row.profile === "the-one-v1" && <small>The One · ONE 图标 · {row.readyAt ? "复检通过" : "待复检"}</small>}
       {row.hardwareRecorded && <small>已记录硬件标识</small>}
+      {row.formatted && <small>已换新卷标识</small>}
+      {row.replaces && <small>返工前编号 {row.replaces}</small>}
+      {row.replacedBy && <small>返工后编号 {row.replacedBy}</small>}
     </div>
     <div>{row.gift === "standard-monthly" ? <>
       <strong>普通会员 1 个月 · 99 元档</strong>
-      <small>{row.giftGrantedAt ? time(row.giftGrantedAt) + " 已发放" :
-        row.status === "active" || row.status === "revoked" ? "发放状态待核对" : "首次激活时发放"}</small>
+      <small>{row.giftAlreadyGranted ? "原账号已领取，不重复赠送" : row.giftGrantedAt ? time(row.giftGrantedAt) + " 已发放" :
+        row.status === "active" || row.status === "revoked" ? "发放状态待核对" :
+        row.replaces ? "新买家首次激活时发放，原账号不重复领取" : "首次激活时发放"}</small>
     </> : <small>无随盘赠送记录</small>}</div>
   </div>;
 }

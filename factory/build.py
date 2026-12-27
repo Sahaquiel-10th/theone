@@ -18,7 +18,7 @@ import worker
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 NAME = "ONE 制作器"
-BUILD = "0.4.36"
+BUILD = "0.4.37"
 
 
 def run(*args):
@@ -89,9 +89,12 @@ def build(version, destination, temp):
         "CFBundlePackageType": "APPL", "CFBundleIconFile": "ONE.icns",
         "LSMinimumSystemVersion": "13.0", "LSMultipleInstancesProhibited": True,
         "NSHighResolutionCapable": True,
-        "NSRemovableVolumesUsageDescription": "制作 ONE Key 需要检测空盘、在明确确认后初始化符合条件的空白卷，并写入启动器、图标及专属凭证。"
+        "NSRemovableVolumesUsageDescription": "制作 ONE Key 需要检测目标盘，确认后格式化新盘或指定的返工盘，并写入启动器、图标及专属凭证。"
     }
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
+    run("/usr/bin/swiftc", "-D", "FACTORY_TESTS", "-parse-as-library",
+        HERE / "Factory.swift", HERE / "FactoryTests.swift", "-o", temp / "confirmation-tests")
+    run(temp / "confirmation-tests")
     sources = []
     for arch in ("arm64", "x86_64"):
         target = temp / arch

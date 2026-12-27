@@ -25,6 +25,7 @@ from pathlib import Path
 HOST = "theone.aiarrival.cn"
 TICKET = "activation-ticket.json"
 MEDIA = "media.json"
+CREDENTIAL = "credential.json"
 SERIAL = r"ONE-USB-F[0-9]{6}-[0-9]{4}"
 APP = "ONE for Mac.app"
 EXE = "ONE for Windows.exe"
@@ -257,7 +258,8 @@ def usb_hash(entries, whole, media_id):
 
 def can_initialize(d):
     # Never repartition, never format unknown devices or tiny FAT16 volumes.
-    return bool(d.hardware_hash and d.fat32 and d.mbr and d.partition_bytes >= 128 * 1024 * 1024)
+    return bool(re.fullmatch("[a-f0-9]{64}", d.hardware_hash) and d.fat32 and d.mbr
+                and d.partition_bytes >= 128 * 1024 * 1024)
 
 
 class MacUSB:
@@ -287,13 +289,17 @@ class MacUSB:
         self.available_label(drive)
         require(not os.path.lexists("/Volumes/" + temporary), "临时卷名冲突，请先检查挂载点。")
 
-    def initialize(self, drive, temporary):
-        self.check_initialize(drive, temporary)
+    def initialize(self, drive, temporary, validate):
         # Address only the confirmed mounted partition. Never erase a whole
         # disk, resolve a potentially duplicated UUID, force unmount or elevate.
-        still_same(self, drive)
-        with mounted(drive) as folder:
-            check_format_root(folder)
+        try:
+            self.check_initialize(drive, temporary)
+            still_same(self, drive)
+            with mounted(drive) as folder:
+                validate(folder)
+            still_same(self, drive)
+        except (Stop, OSError, subprocess.SubprocessError) as error:
+            raise BeforeErase("最终检查未通过，未格式化。请保留原盘并重新检测。") from error
         run("/usr/sbin/diskutil", "eraseVolume", "FAT32", temporary, drive.mount)
         return self.scan()
 
@@ -376,8 +382,8 @@ INDEX_PATTERNS = {
 
 def check_root(folder, allowed):
     others = set(os.listdir(folder)) - allowed
-    # A private index may be listable at the root but deny open(2). For a
-    # non-destructive write verify its type and device without entering it.
+    # A private index may be listable at the root but deny open(2). Verify
+    # its type here. Erasing has a separate, stricter check and confirmation.
     for name in others & PRIVATE_INDEXES:
         with permission_hint("无法核实系统索引的目录类型，请保留原盘并检查挂载状态。"):
             node = os.stat(name, dir_fd=folder, follow_symlinks=False)
@@ -427,31 +433,25 @@ def inspect_index(folder, name):
                         "系统目录中有未知子目录，未格式化。")
 
 
-def format_allowed(folder):
-    # An access denial within *only* these private Mac indexes rules out
-    # erasure. Other directories, disk usage and the root are still checked.
-    check_root(folder, set())
-    protected = False
+def inspect_for_erase(folder, known_payload=0):
+    # Only a protected Mac index may be unreadable. Report the exceptions to
+    # the operator and require the same set at the last pre-erase check.
+    protected = set()
     for name in set(os.listdir(folder)) & INDEX_PATTERNS.keys():
         try:
             inspect_index(folder, name)
         except PermissionError:
             if name not in PRIVATE_INDEXES:
                 raise Stop("无法核对 Windows 系统目录，未格式化。请保留原盘检查。") from None
-            protected = True
+            protected.add(name)
     space = os.fstatvfs(folder)
-    require(0 <= (space.f_blocks - space.f_bfree) * space.f_frsize <= 16 * 1024 * 1024,
-            "当前盘使用量超出空白盘范围，未格式化。请检查原盘。")
-    return not protected
+    require(0 <= (space.f_blocks - space.f_bfree) * space.f_frsize <= 16 * 1024 * 1024 + known_payload,
+            "当前盘使用量超出预期，未格式化。请检查原盘。")
+    return frozenset(protected)
 
 
-class IndexProtectedBeforeErase(Stop):
+class BeforeErase(Stop):
     """Only the last safety gate before diskutil may raise this exception."""
-
-
-def check_format_root(folder):
-    if not format_allowed(folder):
-        raise IndexProtectedBeforeErase("系统索引受保护，未格式化。请重新检测并核对制作方式。")
 
 
 def check_index(index):
@@ -521,6 +521,10 @@ def post(action, body, secret=None):
                 raise AuthRequired("本次授权已用满，请重新授权。")
             if result.get("code") == "HARDWARE":
                 raise Stop("这只 USB 盘已有制盘记录。请勿重复制作，联系管理员核对原编号。")
+            if result.get("code") == "FORMAT_REQUIRED":
+                raise Stop("未能确认本次格式化记录。请保留原盘和本机回执，联系管理员核对。")
+            if result.get("code") == "REISSUE":
+                raise Stop("返工授权与原盘记录不符。请保留原盘，联系管理员核对设备编号。")
             if action == "status" and result.get("code") == "CONFLICT" and "volumeUUID" in body:
                 raise Stop("这只盘的卷标识已有制盘记录，未写入启动器。请保留原盘，联系管理员核对。")
             if result.get("code") == "QUOTA":
@@ -596,8 +600,13 @@ def files(folder, tree, write=False, root=True):
             check_or_add(folder, name, expected, write)
 
 
-def validate_ticket(dot, receipt):
-    require(set(os.listdir(dot)) <= {TICKET, MEDIA}, "设备目录有额外文件，请保留原盘排查。")
+def validate_ticket(dot, receipt, reissue=False):
+    names = set(os.listdir(dot))
+    if reissue:
+        require(names == {TICKET, MEDIA, CREDENTIAL}, "返工盘的文件不完整或有额外内容，未格式化。")
+    else:
+        require(CREDENTIAL not in names, "这只盘已经激活。如需返工，请从管理后台申请本盘专用返工码。")
+        require(names <= {TICKET, MEDIA}, "设备目录有额外文件，请保留原盘排查。")
     raw = read(dot, TICKET)
     token = parse(raw).get("ticket", "")
     require(re.fullmatch(r"[A-Za-z0-9_-]{43}", token) and ticket_bytes(token) == raw
@@ -631,10 +640,19 @@ def stamp(drive):
     return sha(encode(asdict(drive)))
 
 
-def drive_summary(d, mode):
+@dataclass(frozen=True)
+class Preparation:
+    source: str
+    protected: frozenset = frozenset()
+    digest: str = ""
+    device_id: str = ""
+    credential_hash: str = ""
+
+
+def drive_summary(d, plan):
     return {"label": os.path.basename(d.mount), "volume": d.volume,
-            "initialize": "yes" if mode == "initialize" else "no",
-            "protectedIndex": "yes" if mode == "preserve" else "no",
+            "initialize": "yes" if plan and plan.source == d.volume else "no",
+            "protectedIndex": "yes" if plan and plan.protected else "no",
             "disk": d.whole, "capacity": f"{d.physical_bytes / 1e6:.0f} MB"}
 
 
@@ -656,6 +674,8 @@ class Station:
     def __init__(self, ledger, media, gateway, version, tree, prewrite=None):
         self.prewrite = prewrite
         self.batch_id = None
+        self.reissue = None
+        self.selection = None
         self.ledger = ledger
         self.media = media
         self.gateway = gateway
@@ -674,8 +694,14 @@ class Station:
         if name not in os.listdir(self.ledger):
             return None
         r = parse(read(self.ledger, name, private=True))
-        require(r.get("batchId") == self.batch_id,
-                "本机记录属于其他授权。请用原制盘码或原管理员重新授权后再继续。")
+        if self.reissue and r.get("serial") == self.reissue:
+            # A one-disk reissue is a new grant. Read the original receipt
+            # only for its specified, released device. Never modify it.
+            require(r.get("stage") == "ready" and r.get("profile") == PROFILE and r.get("hardwareHash"),
+                    "请在原制作电脑核对本盘已放行的回执和硬件记录。")
+        else:
+            require(r.get("batchId") == self.batch_id and r.get("reissueSerial") == self.reissue,
+                    "本机记录属于其他授权。请用原制盘码或原管理员重新授权后再继续。")
         require(r.get("profile") in (None, PROFILE) and
                 os.path.basename(d.mount) in (LABELS if r.get("profile") else ("ONE",))
                 and r["volumeUUID"] == d.volume
@@ -688,6 +714,9 @@ class Station:
                 "本机记录和当前盘不匹配，请插入原盘。")
         require(not r.get("hardwareHash") or r["hardwareHash"] == d.hardware_hash,
                 "USB 硬件标识与制盘回执不一致，请重新插入原盘。")
+        if "sourceVolumeUUID" in r:
+            require(valid_uuid(r["sourceVolumeUUID"]) and r["sourceVolumeUUID"] != d.volume and
+                    r.get("hardwareHash") and can_initialize(d), "本机初始化记录不匹配，请保留原盘核对。")
         require(r["version"] == self.version, "请使用原版本制作器复检或恢复。")
         return r
 
@@ -700,36 +729,67 @@ class Station:
         if path not in os.listdir(self.ledger):
             return None
         plan = parse(read(self.ledger, path, private=True))
-        require(plan.get("batchId") == self.batch_id,
-                "这只盘在其他授权下开始初始化。请使用原制盘码或原管理员。")
+        require(plan.get("batchId") == self.batch_id and plan.get("reissueSerial") == self.reissue,
+                "这只盘在其他授权下开始初始化。请使用原授权。")
         require(plan["hardwareHash"] == d.hardware_hash and plan["partition"] == d.partition_bytes
                 and plan["physical"] == d.physical_bytes and valid_uuid(plan["volumeUUID"])
                 and re.fullmatch(r"ONE[0-9A-F]{8}", plan["temporary"]),
                 "空盘初始化记录不一致，请保留原盘核查。")
         return plan
 
-    def should_initialize(self, d):
-        plan = self.pending(d)
-        if plan:
-            require(can_initialize(d) and d.volume != plan["volumeUUID"] and
-                    os.path.basename(d.mount) in (*LABELS, plan["temporary"]),
-                    "上次初始化未能确认。未再次格式化，请保留原盘并核对本机记录。")
-            return False
-        return can_initialize(d)
-
-    def blank_mode(self, folder, d):
-        if self.should_initialize(d):
-            mode = "initialize" if format_allowed(folder) else "preserve"
-        else:
+    def erase_plan(self, folder, d, original):
+        if not original:
+            require(not self.reissue, "找不到返工盘的原始放行回执，请在原制作电脑上插入指定盘。")
             check_root(folder, set())
-            mode = "write"
+            return Preparation(d.volume, inspect_for_erase(folder))
+        require(self.reissue and self.reissue == original.get("serial") and self.receipt(d) == original,
+                "授权与原盘回执不符，未格式化。")
+        # A used Key may be erased only under an exact support grant. Its
+        # entire payload must still match this signed master, byte for byte.
+        files(folder, self.tree)
+        self.media.signature(d)
+        with opened(".one", folder) as dot:
+            validate_ticket(dot, original, reissue=True)
+            check_or_add(dot, MEDIA, binding(original), False)
+            data = read(dot, CREDENTIAL, 1024)
+            c = parse(data)
+            require(isinstance(c, dict) and
+                    set(c) == {"version", "serverBaseUrl", "deviceId", "volumeUUID", "publicKeyRaw", "privateKeyRaw"}
+                    and type(c["version"]) is int and c["version"] == 1 and c["volumeUUID"] == d.volume
+                    and c["serverBaseUrl"] == "https://" + HOST and
+                    re.fullmatch(r"[A-Za-z0-9_-]{1,128}", c["deviceId"]) and
+                    all(re.fullmatch(r"[A-Za-z0-9_-]{43}", c[k]) for k in ("publicKeyRaw", "privateKeyRaw")),
+                    "原盘激活凭证状态异常，未格式化。")
+        verified_bytes = len(self.tree[EXE]) + len(self.tree[APP]["Contents"]["MacOS"]["ONE"])
+        return Preparation(d.volume, inspect_for_erase(folder, verified_bytes),
+                           original["digest"], c["deviceId"], sha(data))
+
+    def preparation(self, folder, d, original=None):
+        require(d.hardware_hash, "未读到可靠的 USB 硬件序列号，无法制作。请换用有独立序列号的盘。")
+        require(can_initialize(d), "仅支持可初始化的单分区 MBR FAT32 盘，未格式化。")
         space = os.fstatvfs(folder)
         require(space.f_bavail * space.f_frsize >= len(self.tree[EXE]) +
                 len(self.tree[APP]["Contents"]["MacOS"]["ONE"]) + 4 * 1024 * 1024,
                 "盘上空间不足，请换容量更大的空白盘。")
         if not os.access(".", os.W_OK | os.X_OK, dir_fd=folder):
             raise RootAccess(d.mount)
-        return mode
+        intent = self.pending(d)
+        if not intent:
+            return self.erase_plan(folder, d, original)
+        # Never retry an ambiguous erase. Recover only the expected new
+        # volume on the very same hardware, under the same authorization.
+        # New intents always include reissueSerial (null for ordinary
+        # production). Until the new UUID is pinned, only our random temporary
+        # label proves this is the volume just formatted by this workstation.
+        labels = (intent["temporary"],)
+        if "preparedVolume" in intent or "reissueSerial" not in intent:
+            labels += tuple(LABELS)
+        require(not original and d.volume != intent["volumeUUID"] and
+                os.path.basename(d.mount) in labels and
+                ("preparedVolume" not in intent or intent["preparedVolume"] == d.volume),
+                "上次初始化未能确认。未再次格式化，请保留原盘并核对本机记录。")
+        check_root(folder, set())
+        return Preparation(intent["volumeUUID"])
 
     def probe(self):
         # Local access test only. No network, pending recovery, credential
@@ -743,11 +803,12 @@ class Station:
                 (not d.hardware_hash or "init-" + d.hardware_hash + ".json" not in records),
                 "本机已有这只盘的制作记录。请用原授权继续制作或复检。")
         with mounted(d) as folder:
-            mode = self.blank_mode(folder, d)
+            mode = self.preparation(folder, d)
         still_same(self.media, d)
         return {"state": "probe", **drive_summary(d, mode)}
 
     def inspect(self, expected=None):
+        self.selection = None
         try:
             d = self.media.scan()
         except NoDrive:
@@ -757,9 +818,9 @@ class Station:
         r = self.receipt(d)
         mode = None
         with mounted(d) as folder:
-            if r is None:
+            if r is None or (self.reissue and r.get("serial") == self.reissue):
                 require(not expected, "缺少本机回执，请回到原制作电脑。")
-                mode = self.blank_mode(folder, d)
+                mode = self.preparation(folder, d, r)
                 state = "blank"
             elif r["stage"] == "starting" and ".one" not in os.listdir(folder):
                 check_root(folder, set())
@@ -771,25 +832,35 @@ class Station:
                 state = {"written": "verify" if r["connection"] != d.connection else "eject",
                          "ready": "finished"}.get(r["stage"], "resume")
         still_same(self.media, d)
+        if mode:
+            self.selection = (d, mode)
         return {"state": state, **drive_summary(d, mode),
                 "stamp": stamp(d), "serial": (r or {}).get("serial", "")}
 
-    def start(self, d, initialize):
+    def start(self, d, initialize, protected, original):
         with mounted(d) as folder:
-            mode = self.blank_mode(folder, d)
-            require(initialize == (mode == "initialize"), "空盘状态有变化。请重新检测并确认制作方式。")
+            plan = self.preparation(folder, d, original)
+            require((d, plan) == self.selection and initialize == (plan.source == d.volume)
+                    and protected == bool(plan.protected), "目标盘状态有变化。请重新检测并确认制作方式。")
+        require(self.prewrite, "无法核对在线制盘授权。")
         still_same(self.media, d)
         if initialize:
+            self.prewrite(d, plan)
+            still_same(self.media, d)
             temporary = "ONE" + secrets.token_hex(4).upper()
             self.media.check_initialize(d, temporary)
             intent = "init-" + d.hardware_hash + ".json"
-            raw = encode({"batchId": self.batch_id, "temporary": temporary,
-                          "volumeUUID": d.volume, "hardwareHash": d.hardware_hash,
-                          "physical": d.physical_bytes, "partition": d.partition_bytes})
+            record = {"batchId": self.batch_id, "temporary": temporary,
+                      "volumeUUID": d.volume, "hardwareHash": d.hardware_hash,
+                      "physical": d.physical_bytes, "partition": d.partition_bytes,
+                      "reissueSerial": self.reissue}
+            raw = encode(record)
             create(self.ledger, intent, raw)
+            def validate(folder):
+                require(self.erase_plan(folder, d, original) == plan, "盘内状态有变化，请重新检测。")
             try:
-                fresh = self.media.initialize(d, temporary)
-            except IndexProtectedBeforeErase:
+                fresh = self.media.initialize(d, temporary, validate)
+            except BeforeErase:
                 # The final index check refused before eraseVolume was called.
                 # Forget only our own unattempted intent. All ambiguous errors
                 # must retain it to prevent a second attempt after a crash.
@@ -807,6 +878,19 @@ class Station:
             with mounted(d) as folder:
                 check_root(folder, set())
             still_same(self.media, d)
+        # Pin before rename, even after an interruption between erase and
+        # pin. Never accept a different new volume on later attempts.
+        record = self.pending(d)
+        require(record and record["volumeUUID"] == plan.source and
+                record.get("preparedVolume", d.volume) == d.volume,
+                "本机初始化记录有变化，未继续。")
+        if "preparedVolume" not in record:
+            tmp = str(uuid.uuid4()) + ".tmp"
+            create(self.ledger, tmp, encode({**record, "preparedVolume": d.volume}))
+            os.replace(tmp, "init-" + d.hardware_hash + ".json", src_dir_fd=self.ledger, dst_dir_fd=self.ledger)
+            flush_folder(self.ledger)
+        self.prewrite(d, plan)
+        still_same(self.media, d)
         new = self.media.rename(d)
         require(os.path.basename(new.mount) in LABELS and
                 (new.connection, new.volume, new.whole, new.physical_bytes, new.partition_bytes, new.hardware_hash) ==
@@ -817,13 +901,17 @@ class Station:
     def prepare_ticket(self, folder, d, r):
         if r is None:
             check_root(folder, set())
+            intent = self.pending(d)
+            require(intent and intent["volumeUUID"] != d.volume and
+                    intent.get("preparedVolume") == d.volume and can_initialize(d),
+                    "无法核对初始化回执，请保留原盘，勿重复格式化。")
             r = {"volumeUUID": d.volume, "requestId": str(uuid.uuid4()), "physical": d.physical_bytes,
                  "partition": d.partition_bytes, "version": self.version, "connection": d.connection,
-                 "profile": PROFILE}
+                 "profile": PROFILE, "hardwareHash": d.hardware_hash, "sourceVolumeUUID": intent["volumeUUID"]}
             if self.batch_id:
                 r.update(batchId=self.batch_id)
-            if d.hardware_hash:
-                r.update(hardwareHash=d.hardware_hash)
+            if self.reissue:
+                r.update(reissueSerial=self.reissue)
         check_root(folder, {".one"})
         token = random_token()
         # No reservation until the ticket has survived readback. An empty interrupted
@@ -864,19 +952,14 @@ class Station:
 
     def reserve(self, r):
         reply = self.gateway("reserve", {key: r[key] for key in
-                             ("requestId", "volumeUUID", "digest", "version", "profile", "hardwareHash") if key in r})
+                             ("requestId", "volumeUUID", "sourceVolumeUUID", "digest", "version", "profile", "hardwareHash") if key in r})
         require(reply.get("status") == "reserved" and re.fullmatch(SERIAL, reply.get("serial", "")) and
-                reply["serial"] == r.get("serial", reply["serial"]), "未收到一致的预留编号，请检查原盘。")
+                reply["serial"] != self.reissue and reply["serial"] == r.get("serial", reply["serial"]),
+                "未收到一致的预留编号，请检查原盘。")
         r.update(serial=reply["serial"])
         self.store(r, "reserved")
 
-    def produce(self, d, r, initialize):
-        if not r:
-            d = self.start(d, initialize)
-            if initialize and self.prewrite:
-                # A random FAT ID could still collide with another issued
-                # drive. Check the actual new UUID before writing any files.
-                self.prewrite(d, False)
+    def produce(self, d, r):
         with mounted(d) as folder:
             still_same(self.media, d)
             if not r or r["stage"] == "starting":
@@ -907,15 +990,19 @@ class Station:
         return {"state": "done" if r["stage"] == "ready" else "replug",
                 "serial": r["serial"], "volume": d.volume, "profile": r.get("profile", "")}
 
-    def process(self, action, confirmed, initialize=False):
+    def process(self, action, confirmed, initialize=False, protected=False):
         d = self.media.scan()
         require(stamp(d) == confirmed, "当前盘与确认的盘不同，请重新检查。")
         r = self.receipt(d)
-        if action in ("blank", "resume"):
-            require((not r and action == "blank") or (r and action == "resume" and
-                    r["stage"] in ("starting", "copying", "reserved")), "请重新确认当前盘的状态。")
-            require(not initialize or action == "blank", "恢复操作不能格式化。")
-            return self.produce(d, r, initialize)
+        if action == "blank":
+            require(not r or (self.reissue and r.get("serial") == self.reissue),
+                    "请重新确认当前盘的状态。")
+            return self.produce(self.start(d, initialize, protected, r), None)
+        require(not initialize and not protected, "恢复操作不能格式化。")
+        if action == "resume":
+            require(r and r["stage"] in ("starting", "copying", "reserved"),
+                    "请重新确认当前盘的状态。")
+            return self.produce(d, r)
         require(r and r["stage"] in ("written", "ready"), "此盘没有已写入回执。")
         with mounted(d) as folder:
             self.verify(folder, d, r)
@@ -946,11 +1033,15 @@ class Session:
         batch_id = response.get("batchId")
         require(isinstance(batch_id, str) and valid_uuid(batch_id.upper())
                 and (self.station.batch_id is None or self.station.batch_id == batch_id)
+                and response.get("reissueSerial") == self.station.reissue
+                and (not self.station.reissue or limit == 1)
                 and isinstance(label, str) and label and not re.search(r"[\x00-\x1f\x7f]", label) and len(label) <= 120
                 and type(limit) is int and type(left) is int and 0 <= left <= limit and limit > 0,
                 "未能确认兑换码的额度，请重新授权。")
         self.station.batch_id = batch_id
         self.batch = {"batchLabel": label, "limit": str(limit), "remaining": str(left)}
+        if self.station.reissue:
+            self.batch["reissueSerial"] = self.station.reissue
 
     def gateway(self, action, body):
         response = self.send(action, body, self.secret)
@@ -972,16 +1063,18 @@ class Session:
             self.update_batch(result)
         return result
 
-    def preflight(self, d, initialize):
-        query = {"preflight": PROFILE}
-        if d.hardware_hash:
-            query["hardwareHash"] = d.hardware_hash
-        if not initialize:
+    def preflight(self, d, plan):
+        query = {"preflight": PROFILE, "sourceVolumeUUID": plan.source, "hardwareHash": d.hardware_hash}
+        if plan.source != d.volume:
             query["volumeUUID"] = d.volume
+        elif self.station.reissue:
+            require(plan.device_id and plan.digest, "未能核实原盘，请保留原盘。")
+            query.update(reissueDeviceId=plan.device_id, reissueDigest=plan.digest)
         result = self.refresh(**query)
         if not self.active:
             raise AuthRequired("授权已过期，请重新授权后继续。")
-        require(result.get("profile") == PROFILE, "服务尚未支持新版制作器，未写入启动器。")
+        require(result.get("profile") == PROFILE and result.get("formatRequired") is True,
+                "服务尚未支持新版制作器，未写入启动器。")
         require(int(self.batch.get("remaining", "1")) > 0,
                 "兑换码额度已用完。仍可复检已领号的盘。制作新盘请更换兑换码。")
 
@@ -991,6 +1084,8 @@ class Session:
             self.active = False
             self.batch = {}
             self.station.batch_id = None
+            self.station.reissue = None
+            self.station.selection = None
             self.secret = None
             self.pair_id = None
             if action == "probe":
@@ -998,11 +1093,17 @@ class Session:
             self.secret = random_token()
             if action == "redeem":
                 code = re.sub(r"[-\s]", "", req.get("code", "")).upper()
-                require(re.fullmatch(r"(?:ONE)?[A-F0-9]{32}", code), "请核对完整的制作兑换码。")
-                response = self.send("redeem", {"sessionSecret": self.secret, "code": code[-32:]})
+                require(re.fullmatch(r"(?:ONER?)?[A-F0-9]{32}", code), "请核对完整的制作兑换码。")
+                reissuing = code.startswith("ONER")
+                voucher = "ONE-R-" + "-".join(re.findall(".{4}", code[-32:])) if reissuing else code[-32:]
+                response = self.send("redeem", {"sessionSecret": self.secret, "code": voucher})
                 require(response.get("status") == "approved"
                         and re.fullmatch("[A-Za-z0-9_-]{24}", response.get("pairId", "")),
                         "未能核实兑换授权，请重新输入。")
+                if reissuing:
+                    require(re.fullmatch(SERIAL, response.get("reissueSerial", "")),
+                            "返工授权未指定原盘，请联系管理员核对。")
+                    self.station.reissue = response["reissueSerial"]
                 self.update_batch(response)
                 self.pair_id = response["pairId"]
                 self.active = True
@@ -1015,9 +1116,7 @@ class Session:
         require(self.pair_id and self.secret, "请先授权本机。")
         initialize = req.get("initialize") == "yes"
         if action == "blank":
-            d = self.station.media.scan()
-            require(stamp(d) == req["stamp"], "当前盘与确认的盘不同，请重新检查。")
-            self.preflight(d, initialize)
+            require(req.get("reissueSerial") == self.station.reissue, "请核对本次返工的原设备编号。")
         elif action in ("status", "resume", "verify"):
             result = self.refresh()
             if action == "status":
@@ -1027,7 +1126,8 @@ class Session:
         if action == "scan":
             return {**self.station.inspect(req.get("expected")), **self.batch}
         require(action in ("blank", "resume", "eject", "verify", "finished"), "操作不支持。")
-        return {**self.station.process(action, req["stamp"], initialize), **self.batch}
+        return {**self.station.process(action, req["stamp"], initialize, req.get("protectedIndex") == "yes"),
+                **self.batch}
 
 
 def respond(session, line):

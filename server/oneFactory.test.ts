@@ -15,7 +15,7 @@ function fixture() {
     users:users.map(a=>({id:a.userId,role:"admin",defaultWorkspaceId:a.workspaceId,enabled:true})),
     workspaces:users.map(a=>({id:a.workspaceId,status:"active"})),
     workspaceMembers:users.map(a=>({...a,status:"active",role:"owner"})),
-    oneKeyDevices:users.map(a=>({...a,id:a.deviceId,status:"active",serialNumber:a.deviceId})),auditLogs:[]
+    deviceChallenges:[],oneTimeLoginCodes:[],oneKeyDevices:users.map(a=>({...a,id:a.deviceId,status:"active",serialNumber:a.deviceId})),auditLogs:[]
   } as unknown as Database;
   const store={read:async()=>db,mutate:async<T>(f:(db:Database)=>T)=>{
     const copy=structuredClone(db),r=f(copy);Object.assign(db,copy);return r;
@@ -23,8 +23,7 @@ function fixture() {
   let time=Date.parse("2026-12-26T16:01:00Z");
   const create=()=>new OneFactory(store,()=>time);
   const service=create();
-  const data={requestId:crypto.randomUUID(),digest:crypto.randomBytes(32).toString("hex"),
-    volumeUUID:crypto.randomUUID().toUpperCase(),version:"0.4.34"};
+  const data=freshMedia();
   async function pair(a=admin,svc=service) {
     const sessionSecret=secret();
     const id=svc.pair({sessionSecret});
@@ -92,8 +91,7 @@ test("factory privileges require a live unrestricted admin key, a single correct
 test("station quota counts unique reservations only. Releasing the last one is still possible",async()=>{
   const {service,pair,db}=fixture();
   const key=await pair();
-  const data=()=>({requestId:crypto.randomUUID(),digest:crypto.randomBytes(32).toString("hex"),
-    volumeUUID:crypto.randomUUID().toUpperCase(),version:"0.4.34"});
+  const data=freshMedia;
   for(let i=1;i<100;i++)await service.write(key,data(),false);
   const last=data(),{serial}=await service.write(key,last,false);
   await assert.rejects(service.write(key,data(),false),{code:"LIMIT"});
@@ -116,6 +114,9 @@ test("factory HTTP endpoints require interactive admin consent and a separate st
       {method:"POST",body:JSON.stringify(body),headers:{"content-type":"application/json",...headers}});
     const sessionSecret=secret();
     const id=await (await post("pair",{sessionSecret})).json();
+    const request={serial:"ONE-USB-F261227-0001",expectedRevision:0};
+    assert.equal((await post("reissue/create",request)).status,403);
+    assert.equal((await post("reissue/create",request,{"x-test-admin":"1"})).status,403);
     assert.match(id.displayCode,/^\d{6}$/);
     assert.equal((await post("approve",id)).status,403);
     assert.equal((await post("approve",id,{"x-test-admin":"1"})).status,403);
@@ -134,6 +135,7 @@ test("factory HTTP endpoints require interactive admin consent and a separate st
 const voucherSpec={label:"合作工厂 · 首批",validDays:30,limit:1};
 function freshMedia() {
   return {requestId:crypto.randomUUID(),volumeUUID:crypto.randomUUID().toUpperCase(),version:"0.4.34",
+    sourceVolumeUUID:crypto.randomUUID().toUpperCase(),
     digest:crypto.randomBytes(32).toString("hex"),hardwareHash:crypto.randomBytes(32).toString("hex"),profile:"the-one-v1"};
 }
 test("factory vouchers survive a restart; two stations share one durable quota; retries and verification are free",async()=>{
@@ -214,7 +216,12 @@ test("factory voucher invalidation applies to open stations; no batch access via
 test("new standard profile records benefits, legacy reservations stay untouched; repeated volume or hardware cannot claim another gift",async()=>{
   const {service,db,pair,admin,data}=fixture();
   const key=await pair();
-  await service.write(key,data,false);
+  const old=await service.write(key,data,false);
+  const existing=db.factoryBook!.entries[0];
+  delete existing.gift;delete existing.profile;delete existing.sourceVolumeUUID;delete existing.hardwareHash;
+  const legacy={...data,hardwareHash:undefined,sourceVolumeUUID:undefined,profile:undefined};
+  assert.equal((await service.write(key,legacy,false)).serial,old.serial);
+  assert.equal((await service.write(key,{...legacy,serial:old.serial},true)).status,"ready");
   const media=freshMedia();
   await service.write(key,media,false);
   await assert.rejects(service.write(key,{...freshMedia(),volumeUUID:media.volumeUUID},false),{code:"CONFLICT"});
@@ -231,8 +238,8 @@ test("factory preflight detects duplicate physical serial and volume before prep
   const {code}=await service.createCode({...voucherSpec,limit:2},admin);
   const sessionSecret=secret();
   const {pairId}=await service.redeem({code,sessionSecret});
-  const req={pairId,sessionSecret,preflight:"the-one-v1"};
   const disk=freshMedia();
+  const req={pairId,sessionSecret,preflight:"the-one-v1",sourceVolumeUUID:disk.sourceVolumeUUID,hardwareHash:freshMedia().hardwareHash};
   const before=await service.status({...req,hardwareHash:disk.hardwareHash});
   assert.ok("profile" in before && before.profile==="the-one-v1");
   assert.equal(db.factoryBook!.entries.length,0);
@@ -267,7 +274,7 @@ test("factory supplier HTTP: a code authorizes only production on its batch and 
     const approval=await granted.json();
     assert.equal(approval.status,"approved");
     const auth={Authorization:"Bearer "+sessionSecret};
-    for(const path of ["codes","codes/create","codes/revoke","inventory","approve"])
+    for(const path of ["codes","codes/create","codes/revoke","inventory","approve","reissue/create"])
       assert.equal((await post(path,{id:item.id},auth)).status,403);
     for(const action of ["update","archive","delete","restore"]){
       assert.equal((await post("codes/"+action,{id:item.id},auth)).status,403);
@@ -285,9 +292,10 @@ test("factory supplier HTTP: a code authorizes only production on its batch and 
     assert.equal((await post("codes/restore",target,adminHeaders)).status,200);
     assert.equal((await post("codes/archive",target,adminHeaders)).status,200);
     assert.equal((await post("redeem",{code:unused.code,sessionSecret:secret()})).status,403);
-    const pre=await post("status",{pairId:approval.pairId,sessionSecret,preflight:"the-one-v1"});
-    assert.equal((await pre.json()).profile,"the-one-v1");
     const d=freshMedia();
+    const pre=await post("status",{pairId:approval.pairId,sessionSecret,preflight:"the-one-v1",
+      sourceVolumeUUID:d.sourceVolumeUUID,hardwareHash:d.hardwareHash});
+    assert.equal((await pre.json()).profile,"the-one-v1");
     const {serial,remaining}=await (await post("reserve",d,auth)).json();
     assert.equal(remaining,0);
     assert.equal((await (await post("release",{...d,serial},auth)).json()).status,"ready");
@@ -380,4 +388,112 @@ test("no archiving pending media or deleting used vouchers; trash recovery resto
   await assert.rejects(service.redeem({code:empty.code,sessionSecret:secret()}),{code:"VOUCHER"});
   assert.ok((await service.manageCode("archive",record,admin)).item.archivedAt);
   assert.equal(db.factoryBook!.entries.length,1);
+});
+
+test("fresh media require a changed UUID and distinct hardware even when the whole lot ships with one UUID",async()=>{
+  const {service,admin,data,db}=fixture();
+  const {code}=await service.createCode({...voucherSpec,limit:2},admin);
+  const sessionSecret=secret(),{pairId}=await service.redeem({sessionSecret,code});
+  const auth={sessionSecret,pairId,preflight:data.profile};
+  for(const bad of [{hardwareHash:undefined},{sourceVolumeUUID:undefined},{volumeUUID:data.sourceVolumeUUID}]) {
+    await assert.rejects(service.status({...auth,...data,...bad}),{code:"FORMAT_REQUIRED"});
+    await assert.rejects(service.write(sessionSecret,{...data,...bad},false),{code:"FORMAT_REQUIRED"});
+  }
+  assert.equal(db.factoryBook!.entries.length,0);
+  for(const disk of [data,{...freshMedia(),sourceVolumeUUID:data.sourceVolumeUUID}]) {
+    const before=await service.status({...auth,...disk,volumeUUID:undefined});
+    assert.ok("formatRequired" in before && before.formatRequired);
+    await service.status({...auth,...disk});
+    await service.write(sessionSecret,disk,false);
+  }
+  assert.equal((await service.inventory(admin)).items.filter(i=>i.formatted).length,2);
+});
+
+async function reissueFixture(){
+  const f=fixture(), {service,admin,data,db}=f;
+  const {code,item}=await service.createCode({...voucherSpec,limit:2},admin);
+  const supplier=secret();
+  await service.redeem({sessionSecret:supplier,code});
+  const {serial}=await service.write(supplier,data,false);
+  await service.write(supplier,{...data,serial},true);
+  delete db.factoryBook!.entries[0].sourceVolumeUUID; // 0.4.36 original
+  const oldId="activated-personal-key", createdAt=new Date().toISOString();
+  db.oneKeyDevices.push({id:oldId,serialNumber:serial,userId:admin.userId,workspaceId:admin.workspaceId,
+    status:"active",publicKey:"test",volumeUUID:data.volumeUUID,accessScope:"personal",createdAt});
+  db.deviceChallenges.push({id:"ch",deviceId:oldId,nonce:"n",attempts:0,expiresAt:createdAt,createdAt});
+  db.oneTimeLoginCodes.push({id:"login",tokenHash:"fake",...admin,deviceId:oldId,expiresAt:createdAt,createdAt});
+  const request={serial,expectedRevision:0};
+  const replacement={...freshMedia(),sourceVolumeUUID:data.volumeUUID,hardwareHash:data.hardwareHash};
+  const proof={preflight:data.profile,hardwareHash:data.hardwareHash,sourceVolumeUUID:data.volumeUUID,
+    reissueDigest:data.digest,reissueDeviceId:oldId};
+  return {...f,request,replacement,proof,supplier,batchId:item.id};
+}
+
+test("only the issuing admin can retire an exact active personal unit, with single-use revision and no secret leakage",async()=>{
+  const {service,db,admin,other,request,proof}=await reissueFixture();
+  const original=()=>db.oneKeyDevices.find(k=>k.id===proof.reissueDeviceId)!;
+  await assert.rejects(service.createReissue(request,other),{code:"FORBIDDEN"});
+  await assert.rejects(service.createReissue(request,{...admin,workspaceId:other.workspaceId}),{code:"FORBIDDEN"});
+  await assert.rejects(service.createReissue(request,{...admin,deviceId:original().id}),{code:"FORBIDDEN"});
+  original().volumeUUID=freshMedia().volumeUUID;
+  await assert.rejects(service.createReissue(request,admin),{code:"CONFLICT"});
+  original().volumeUUID=proof.sourceVolumeUUID;
+  assert.equal(original().status,"active");
+  assert.equal((await service.inventory(admin)).items[0].canReissue,true);
+  const {code}=await service.createReissue(request,admin);
+  await assert.rejects(service.createReissue(request,admin),{code:"CONFLICT"});
+  assert.match(code,/^ONE-R(-[A-F0-9]{4}){8}$/);
+  assert.equal(original().status,"revoked");
+  assert.ok(db.deviceChallenges[0].usedAt && db.oneTimeLoginCodes[0].usedAt);
+  assert.equal(db.oneKeyDevices.filter(k=>k.status==="active").length,2);
+  assert.equal(JSON.stringify(db).includes(code),false);
+  assert.deepEqual((await service.inventory(other)).items,[]);
+  const inventory=await service.inventory(admin);
+  assert.equal(inventory.items[0].reissueStatus,"pending");
+  assert.doesNotMatch(JSON.stringify(inventory),/codeHash|hardwareHash|[vV]olumeUUID|DeviceId|digest/);
+});
+
+test("reissue verifies old disk before erase, resumes after code rotation, and never spends the supplier quota twice",async()=>{
+  const {service,admin,request,supplier,replacement,proof,db,pair,tick,create,batchId}=await reissueFixture();
+  const {code}=await service.createReissue(request,admin);
+  const sessionSecret=secret(),first=await service.redeem({code,sessionSecret});
+  const checks={...proof,pairId:first.pairId,sessionSecret};
+  const normal=await pair();
+  assert.ok("reissueSerial" in first && first.reissueSerial===request.serial);
+  for(const wrong of [{reissueDeviceId:"other"},{reissueDigest:undefined},{hardwareHash:freshMedia().hardwareHash},
+    {sourceVolumeUUID:freshMedia().sourceVolumeUUID},{volumeUUID:replacement.volumeUUID}])
+    await assert.rejects(service.status({...checks,...wrong}),{code:"REISSUE"});
+  await assert.rejects(service.write(sessionSecret,replacement,false),{code:"REISSUE"});
+  for(const token of [supplier,normal])await assert.rejects(service.write(token,replacement,false),{code:"HARDWARE"});
+  await service.status(checks);
+  await assert.rejects(service.write(sessionSecret,{...replacement,volumeUUID:proof.sourceVolumeUUID},false),{code:"FORMAT_REQUIRED"});
+  const rotated=await service.createReissue({...request,expectedRevision:1},admin);
+  await assert.rejects(service.write(sessionSecret,replacement,false),{code:"VOUCHER"});
+  await assert.rejects(service.redeem({code,sessionSecret:secret()}),{code:"VOUCHER"});
+  const token=secret(),second=await service.redeem({code:rotated.code,sessionSecret:token});
+  assert.equal(second.batchId,first.batchId);
+  await service.status({...checks,sessionSecret:token,pairId:second.pairId,volumeUUID:replacement.volumeUUID});
+  const issued=await service.write(token,replacement,false);
+  assert.notEqual(issued.serial,request.serial);
+  assert.equal((await service.inventory(admin,batchId)).items[0].reissueStatus,"reserved");
+  await assert.rejects(service.write(token,freshMedia(),false),{code:"REISSUE"});
+  const release={...replacement,serial:issued.serial};
+  for(const unauthorized of [supplier,normal])await assert.rejects(service.write(unauthorized,release,true),{code:"CONFLICT"});
+  tick(86400001);
+  const restart=create();
+  await assert.rejects(restart.redeem({code:rotated.code,sessionSecret:secret()}),{code:"VOUCHER"});
+  const last=await restart.createReissue({...request,expectedRevision:2},admin);
+  const resumed=secret(), renewed=await restart.redeem({code:last.code,sessionSecret:resumed});
+  assert.equal(renewed.remaining,0);
+  assert.deepEqual(await restart.write(resumed,replacement,false),issued);
+  for(let i=0;i<2;i++)assert.equal((await restart.write(resumed,release,true)).status,"ready");
+  await assert.rejects(restart.createReissue({...request,expectedRevision:3},admin),{code:"CONFLICT"});
+  const [after,before]=(await restart.inventory(admin)).items;
+  assert.equal(after.replaces,request.serial);
+  assert.equal(before.replacedBy,after.serial);
+  assert.equal(before.canReissue,false);
+  assert.equal(before.reissueStatus,"replaced");
+  assert.equal((await restart.codes(admin)).items[0].remaining,1);
+  assert.equal(db.auditLogs.filter(a=>a.action==="admin.one_key.revoked").length,1);
+  assert.equal(db.auditLogs.filter(a=>a.action==="one-key.factory.reissued").length,1);
 });

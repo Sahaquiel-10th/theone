@@ -4098,6 +4098,7 @@ function usageActionLabel(action: string) {
     "one-key.factory.code.created": "生成制盘码", "one-key.factory.code.revoked": "停用制盘码",
     "one-key.factory.code.updated": "编辑制盘码", "one-key.factory.code.archived": "归档制盘码",
     "one-key.factory.code.restored": "恢复制盘码", "one-key.factory.code.deleted": "删除制盘码",
+    "one-key.factory.reissue.created": "生成返工码", "one-key.factory.reissued": "返工复检通过",
     "admin.one_key.provisioned": "手动配发 ONE Key（历史）", "admin.one_key.revoked": "挂失 ONE Key", "admin.user.created": "开通账号",
     "admin.user.updated": "更新账号", "admin.power.gifted": "赠送电力", "admin.power.batch_gifted": "批量赠送电力", "admin.recharge.approved": "确认充值入账",
     "admin.billing.rate.updated": "更新充值汇率", "admin.model.created": "添加模型", "admin.model.updated": "更新模型配置"

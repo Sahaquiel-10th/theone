@@ -225,3 +225,18 @@
   .admin-page .admin-body .one-key-admin .key-switch button { padding-inline: 8px; font-size: 12px; }
   .one-key-admin .factory-filter select { font-size: 12px; padding-inline: 4px; }
 }
+.factory-dialog .factory-dialog-content label.reissue-ack {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--key-ink);
+  cursor: pointer;
+}
+.factory-dialog .factory-dialog-content .reissue-ack input {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 3px 0 0;
+  padding: 0;
+}

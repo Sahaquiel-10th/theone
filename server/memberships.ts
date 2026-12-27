@@ -104,7 +104,22 @@ export function grantFactoryMembership(db: Database, deviceId: string, at: numbe
   if (!device?.volumeUUID || !book) throw new Error('请核对激活设备');
   const entry = book.entries.find(e=>e.serial===device.serialNumber && e.volumeUUID===device.volumeUUID && e.readyAt);
   if (!entry) throw new Error('制盘记录未确认');
-  if (entry.gift!=='standard-monthly' || entry.giftGrantedAt) return false;
+  if (entry.gift!=='standard-monthly' || entry.giftGrantedAt || entry.giftAlreadyGranted) return false;
+  if (entry.replaces) {
+    const previous=book.entries.find(e=>e.serial===entry.replaces && e.reissue?.replacedBy===entry.serial &&
+      e.hardwareHash===entry.hardwareHash && e.volumeUUID===entry.sourceVolumeUUID &&
+      e.workspaceId===entry.workspaceId && e.userId===entry.userId);
+    const old=db.oneKeyDevices.find(d=>d.id===previous?.reissue?.oldDeviceId && d.serialNumber===entry.replaces &&
+      d.volumeUUID===previous?.volumeUUID && d.status==='revoked');
+    if (!previous || !old) throw new Error('返工记录未确认');
+    // A new owner has an independent entitlement. A tester activating the
+    // same physical unit twice must not receive two months for one Key.
+    if (previous.giftGrantedAt && old.userId===device.userId) {
+      entry.giftAlreadyGranted=true;
+      book.revision++;
+      return false;
+    }
+  }
   const account = membershipAccount(db,device);
   const product = products(catalog(db)).find(p=>p.id==='standard-monthly')!;
   const source = keyGiftPrefix + device.id;

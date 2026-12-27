@@ -1,18 +1,27 @@
 import crypto from "node:crypto";
 import type { Express, Request, RequestHandler } from "express";
 import type { Store } from "./db.js";
-import type { Database } from "./types.js";
+import type { Database, OneKeyDevice } from "./types.js";
 import { activeSessionKey, keySessionRole } from "./oneKeyAccess.js";
+import { revokeDevice } from "./oneKeyService.js";
 import { activationTrust } from "./oneActivationTrust.js";
 import { uid } from "./security.js";
 
 type Admin = { userId:string; workspaceId:string; deviceId:string };
+// This grant belongs to exactly one original entry. Its id is stable across
+// rotations so the workstation can resume its original, durable receipt.
+type Reissue = {
+  id:string; revision:number; codeHash:string; adminDeviceId:string; oldDeviceId:string;
+  createdAt:string; expiresAt:string; checkedAt?:string; replacedBy?:string;
+};
 type Entry = Admin & {
   requestId:string; serial:string; volumeUUID:string; digest:string; version:string;
   sessionHash:string; createdAt:string; readyAt?:string;
   batchId?:string; hardwareHash?:string; profile?:"the-one-v1";
+  sourceVolumeUUID?:string; reissue?:Reissue; replaces?:string;
   // Snapshot at the time of the grant. A later tier upgrade can defer the period.
   gift?:"standard-monthly"; giftGrantedAt?:string; giftStartsAt?:string; giftEndsAt?:string;
+  giftAlreadyGranted?:true;
 };
 type Batch = Admin & {
   id:string; label:string; limit:number; codeHash:string;
@@ -21,7 +30,8 @@ type Batch = Admin & {
 };
 type BatchAction = "update"|"archive"|"restore"|"delete"|"revoke";
 export type FactoryBook = { revision:number; entries:Entry[]; batches?:Batch[] };
-type Pair = { hash:string; sessionHash:string; displayCode:string; expires:number; attempts:number; admin?:Admin; batchId?:string };
+type Pair = { hash:string; sessionHash:string; displayCode:string; expires:number; attempts:number; admin?:Admin; batchId?:string;
+  reissue?:{id:string;revision:number} };
 type Input = Record<string,unknown>;
 const hash = (s:string)=>crypto.createHash("sha256").update(s).digest("hex");
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -36,6 +46,8 @@ const messages = {
   VOUCHER:"制盘码无效、已停用或已过期。请联系发码人核对。",
   QUOTA:"这批制盘额度已用完。已领号的盘仍可复检。",
   HARDWARE:"这只盘的硬件序列号已有制盘记录，请核对原盘或联系管理员。",
+  FORMAT_REQUIRED:"请使用 0.4.37 或以上制作器。新盘须先格式化，核对新卷标识和 USB 硬件标识后才能领号。",
+  REISSUE:"返工信息与原盘不符或已变更。请在原工位核对原盘、返工码及后台记录。",
   BUSY:"请求过多，请稍后重试。",
   UNAVAILABLE:"未能确认保存结果。请保留原盘，在制作器里重试。"
 };
@@ -75,6 +87,55 @@ function receipt(entry:Entry) {
 
 function own(a:Admin, record:Admin) {
   return a.userId===record.userId && a.workspaceId===record.workspaceId;
+}
+function validVolume(v:unknown):v is string {
+  return typeof v==="string" && uuid.test(v) && v===v.toUpperCase() && v!=="00000000-0000-0000-0000-000000000000";
+}
+function validHardware(v:unknown):v is string {
+  return typeof v==="string" && /^[a-f0-9]{64}$/.test(v);
+}
+
+type Original = Entry & {reissue:Reissue};
+function reissueHash(code:string) {
+  const text=code.toUpperCase().replace(/[\s-]/g,"");
+  guard(/^ONER[0-9A-F]{32}$/.test(text),"VOUCHER",403);
+  return hash("ONE-REISSUE-V1:"+text.slice(4));
+}
+function eligible(e:Entry, key:OneKeyDevice|undefined, admin:Admin) {
+  if(!key || key.id===admin.deviceId || !own(admin,e) || !e.readyAt || !validVolume(e.volumeUUID) ||
+    !validHardware(e.hardwareHash) || e.profile!=="the-one-v1" || e.replaces ||
+    key.accessScope!=="personal" || key.serialNumber!==e.serial || key.volumeUUID!==e.volumeUUID)return false;
+  return e.reissue ? key.status==="revoked" && e.reissue.oldDeviceId===key.id : key.status==="active";
+}
+function sessionOriginal(db:Database,pair:Pair,now:number) {
+  if(!pair.reissue)return;
+  const ref=pair.reissue;
+  const e=db.factoryBook?.entries.find((item):item is Original=>item.reissue?.id===ref.id);
+  guard(e && !pair.batchId && pair.admin && e.reissue.revision===ref.revision &&
+    e.reissue.adminDeviceId===pair.admin.deviceId && Date.parse(e.reissue.expiresAt)>now &&
+    eligible(e,db.oneKeyDevices.find(k=>k.id===e.reissue.oldDeviceId),pair.admin),"VOUCHER",403);
+  return e;
+}
+function reissueBalance(original:Original) {
+  return {batchId:original.reissue.id,reissueSerial:original.serial,label:"原盘返工",limit:1,
+    remaining:original.reissue.replacedBy ? 0 : 1};
+}
+
+// Source UUIDs may repeat across a manufacturer's *blank* drives. The final
+// UUID must be new, and a recorded hardware ID can only follow its own grant.
+function checkMedia(entries:Entry[],original:Original|undefined,source:unknown,hardware:unknown,volume?:unknown) {
+  guard(validVolume(source) && validHardware(hardware),"FORMAT_REQUIRED",409);
+  if(original) {
+    guard(!original.reissue.replacedBy && original.volumeUUID===source &&
+      original.hardwareHash===hardware,"REISSUE",409);
+    if(volume!==undefined)guard(original.reissue.checkedAt,"REISSUE",409);
+  }
+  guard(!entries.some(e=>e!==original && e.hardwareHash===hardware),"HARDWARE",409);
+  guard(!entries.some(e=>e!==original && e.volumeUUID===source),"CONFLICT",409);
+  if(volume!==undefined) {
+    guard(validVolume(volume) && source!==volume,"FORMAT_REQUIRED",409);
+    guard(!entries.some(e=>e.volumeUUID===volume || e.sourceVolumeUUID===volume),"CONFLICT",409);
+  }
 }
 function batchHash(code:unknown) {
   guard(typeof code==="string" && code.length<=96,"VOUCHER",403);
@@ -133,32 +194,41 @@ export class OneFactory {
     this.pairs.set(pairId,{hash:h,sessionHash:hash(pairId),displayCode,expires,attempts:0});
     return {pairId,displayCode,expiresAt:new Date(expires).toISOString()};
   }
-  async status({pairId,sessionSecret,preflight,hardwareHash,volumeUUID}:Input) {
+  async status(input:Input) {
+    const {pairId,sessionSecret,preflight,hardwareHash,volumeUUID,sourceVolumeUUID}=input;
     this.prune();
     const pair=typeof pairId==="string"?this.pairs.get(pairId):undefined;
     if(!pair || pair.hash!==secretHash(sessionSecret))return {status:"expired",expiresAt:new Date(this.now()).toISOString()};
-    if(pair.admin) {
-      const db=await this.store.read();
-      authorize(db,pair.admin);
-      const batch=sessionBatch(db,pair,this.now());
+    if(!pair.admin)return {status:"pending",expiresAt:new Date(pair.expires).toISOString()};
+    const admin=pair.admin;
+    const check=(db:Database)=>{
+      const now=this.now();
+      guard(pair.expires>now,"EXPIRED",401);
+      authorize(db,admin);
+      const batch=sessionBatch(db,pair,now);
+      const original=sessionOriginal(db,pair,now);
+      const allowance=batch?balance(db,batch):original?reissueBalance(original):undefined;
       if(preflight!==undefined) {
         guard(preflight==="the-one-v1");
         const entries=db.factoryBook?.entries??[];
-        if(batch)guard(balance(db,batch).remaining>0,"QUOTA",409);
+        if(allowance)guard(allowance.remaining>0,"QUOTA",409);
         else guard(entries.filter(e=>e.sessionHash===pair.sessionHash).length<sessionLimit,"LIMIT",429);
-        if(hardwareHash!==undefined) {
-          guard(typeof hardwareHash==="string" && /^[a-f0-9]{64}$/.test(hardwareHash));
-          guard(!entries.some(e=>e.hardwareHash===hardwareHash),"HARDWARE",409);
-        }
-        if(volumeUUID!==undefined) {
-          guard(typeof volumeUUID==="string" && uuid.test(volumeUUID));
-          guard(!entries.some(e=>e.volumeUUID===volumeUUID.toUpperCase()),"CONFLICT",409);
+        checkMedia(entries,original,sourceVolumeUUID,hardwareHash,volumeUUID);
+        if(original && volumeUUID===undefined) {
+          // Persist only the successful verification, never the old credential.
+          // After erase, a restarted station must not need to read it again.
+          guard(input.reissueDigest===original.digest && input.reissueDeviceId===original.reissue.oldDeviceId,"REISSUE",409);
+          if(!original.reissue.checkedAt) {
+            original.reissue.checkedAt=new Date(now).toISOString();
+            db.factoryBook!.revision++;
+          }
         }
       }
       return {status:"approved",expiresAt:new Date(pair.expires).toISOString(),
-        ...(preflight?{profile:"the-one-v1"}:{}),...(batch?balance(db,batch):{})};
-    }
-    return {status:pair.admin?"approved":"pending",expiresAt:new Date(pair.expires).toISOString()};
+        ...(preflight?{profile:"the-one-v1",formatRequired:true}:{}),...allowance};
+    };
+    if(pair.reissue && preflight!==undefined && volumeUUID===undefined)return this.store.mutate(check);
+    return check(await this.store.read());
   }
   async approve({pairId,displayCode}:Input,admin:Admin) {
     const db=await this.store.read();
@@ -259,35 +329,92 @@ export class OneFactory {
       return {item:batchInfo(b,batchCounts(db,records))};
     });
   }
+  async createReissue({serial,expectedRevision}:Input,a:Admin) {
+    guard(typeof serial==="string" && /^ONE-USB-F[0-9]{6}-[0-9]{4}$/.test(serial) &&
+      Number.isSafeInteger(expectedRevision));
+    const code="ONE-R-"+crypto.randomBytes(16).toString("hex").toUpperCase().match(/.{4}/g)!.join("-");
+    return this.store.mutate(db=>{
+      authorize(db,a);
+      const book=db.factoryBook;
+      const e=book?.entries.find(c=>c.serial===serial && own(a,c));
+      guard(book && e,"FORBIDDEN",403);
+      const key=db.oneKeyDevices.find(d=>d.serialNumber===serial);
+      const prior=e.reissue;
+      guard(key && eligible(e,key,a) && (prior?.revision??0)===expectedRevision &&
+        !book.entries.some(next=>next.replaces===serial && next.readyAt),"CONFLICT",409);
+      const now=this.now(), at=new Date(now).toISOString();
+      if(!prior) {
+        // Revoking only a matching personal unit, grant and audit share one commit.
+        revokeDevice(db,key.id);
+        db.auditLogs.push({id:uid("aud"),workspaceId:key.workspaceId,actorUserId:a.userId,
+          action:"admin.one_key.revoked",targetType:"one_key_device",targetId:key.id,createdAt:at});
+      }
+      const grant:Reissue={id:prior?.id??crypto.randomUUID(),revision:(prior?.revision??0)+1,
+        codeHash:reissueHash(code),adminDeviceId:a.deviceId,oldDeviceId:key.id,
+        createdAt:prior?.createdAt??at,expiresAt:new Date(now+86400000).toISOString(),
+        checkedAt:prior?.checkedAt,replacedBy:prior?.replacedBy};
+      e.reissue=grant;
+      book.revision++;
+      db.auditLogs.push({id:uid("aud"),actorUserId:a.userId,workspaceId:a.workspaceId,
+        targetType:"device",targetId:serial,action:"one-key.factory.reissue.created",
+        createdAt:at,details:{revision:grant.revision,expiresAt:grant.expiresAt}});
+      return {code,serial,expiresAt:grant.expiresAt};
+    });
+  }
   async redeem({code,sessionSecret}:Input) {
-    const h=secretHash(sessionSecret), digest=batchHash(code);
+    const h=secretHash(sessionSecret);
+    guard(typeof code==="string" && code.length<=96,"VOUCHER",403);
     const db=await this.store.read();
-    const b=db.factoryBook?.batches?.find(batch=>batch.codeHash===digest);
-    validBatch(b,this.now());
-    const admin={userId:b.userId,workspaceId:b.workspaceId,deviceId:b.deviceId};
-    authorize(db,admin);
     this.prune();
-    // A supplier station gets only the reserve/release capability of one batch.
-    // It never gets an admin session, login cookie, voucher list or device details.
     guard(this.pairs.size<256,"BUSY",429);
     guard(![...this.pairs.values()].some(p=>p.hash===h),"CONFLICT",409);
     const pairId=crypto.randomBytes(18).toString("base64url");
-    const expires=Math.min(Date.parse(b.expiresAt),this.now()+sessionTTL);
-    this.pairs.set(pairId,{hash:h,sessionHash:hash(pairId),displayCode:"",expires,attempts:0,admin,batchId:b.id});
-    return {pairId,status:"approved",expiresAt:new Date(expires).toISOString(),...balance(db,b)};
+    const now=this.now();
+    const pair:Pair={hash:h,sessionHash:hash(pairId),displayCode:"",expires:now+sessionTTL,attempts:0};
+    let allowance;
+    if(code.toUpperCase().replace(/[\s-]/g,"").startsWith("ONER")) {
+      const digest=reissueHash(code);
+      const source=db.factoryBook?.entries.find(e=>e.reissue?.codeHash===digest);
+      guard(source?.reissue,"VOUCHER",403);
+      const grant=source.reissue;
+      pair.admin={userId:source.userId,workspaceId:source.workspaceId,deviceId:grant.adminDeviceId};
+      pair.reissue={id:grant.id,revision:grant.revision};
+      pair.expires=Math.min(pair.expires,Date.parse(grant.expiresAt));
+      allowance=reissueBalance(sessionOriginal(db,pair,now)!);
+    } else {
+      const digest=batchHash(code);
+      const b=db.factoryBook?.batches?.find(batch=>batch.codeHash===digest);
+      validBatch(b,now);
+      pair.admin={userId:b.userId,workspaceId:b.workspaceId,deviceId:b.deviceId};
+      pair.batchId=b.id;
+      pair.expires=Math.min(pair.expires,Date.parse(b.expiresAt));
+      allowance=balance(db,b);
+    }
+    authorize(db,pair.admin);
+    this.pairs.set(pairId,pair);
+    return {pairId,status:"approved",expiresAt:new Date(pair.expires).toISOString(),...allowance};
   }
   async inventory(a:Admin,batchId?:unknown) {
     const db=await this.store.read();
     authorize(db,a);
-    const devices=new Map(db.oneKeyDevices.map(d=>[d.serialNumber,d.status]));
+    const devices=new Map(db.oneKeyDevices.map(d=>[d.serialNumber,d]));
+    const entries=new Map(db.factoryBook?.entries.filter(e=>own(a,e)).map(e=>[e.serial,e]));
     const names=new Map(db.factoryBook?.batches?.filter(b=>own(a,b)).map(b=>[b.id,b.label]));
     if(batchId!==undefined)guard(typeof batchId==="string" && names.has(batchId),"FORBIDDEN",403);
-    return {items:(db.factoryBook?.entries??[]).filter(e=>own(a,e) && (batchId===undefined || e.batchId===batchId)).map(e=>({
-      serial:e.serial,createdAt:e.createdAt,readyAt:e.readyAt,status:devices.get(e.serial)??receipt(e).status,
+    return {items:[...entries.values()].filter(e=>batchId===undefined || e.batchId===batchId).map(e=>{
+      const key=devices.get(e.serial), replacement=e.reissue?.replacedBy;
+      const done=!!replacement && !!entries.get(replacement)?.readyAt;
+      return {
+      serial:e.serial,createdAt:e.createdAt,readyAt:e.readyAt,status:key?.status??receipt(e).status,
       profile:e.profile,batchId:e.batchId,batchLabel:e.batchId?names.get(e.batchId):undefined,
+      formatted:!!e.sourceVolumeUUID && e.sourceVolumeUUID!==e.volumeUUID,
+      canReissue:!done && eligible(e,key,a),reissueRevision:e.reissue?.revision,
+      replaces:e.replaces,replacedBy:replacement,
+      reissueStatus:e.reissue?(done?"replaced":replacement?"reserved":"pending"):undefined,
       hardwareRecorded:!!e.hardwareHash,gift:e.gift,giftGrantedAt:e.giftGrantedAt,
-      giftStartsAt:e.giftStartsAt,giftEndsAt:e.giftEndsAt
-    })).reverse()};
+      giftStartsAt:e.giftStartsAt,giftEndsAt:e.giftEndsAt,giftAlreadyGranted:e.giftAlreadyGranted
+      };
+    }).reverse()};
   }
   async write(secret:unknown,body:Input,release:boolean) {
     const h=secretHash(secret);
@@ -295,44 +422,54 @@ export class OneFactory {
     const pair=[...this.pairs.values()].find(p=>p.hash===h);
     const admin=pair?.admin;
     guard(pair && admin,"EXPIRED",401);
-    const {requestId,volumeUUID,digest,version,serial,profile,hardwareHash}=body;
+    const {requestId,volumeUUID,digest,version,serial,profile,hardwareHash,sourceVolumeUUID}=body;
     if(!release) {
       guard(profile==="the-one-v1" || (!pair.batchId && profile===undefined));
       guard(hardwareHash===undefined || (profile==="the-one-v1" && typeof hardwareHash==="string" && /^[a-f0-9]{64}$/.test(hardwareHash)));
     }
-    guard(typeof requestId==="string" && uuid.test(requestId) && typeof volumeUUID==="string" &&
-      uuid.test(volumeUUID) && volumeUUID===volumeUUID.toUpperCase() && !/^0{8}-0{4}-0{4}-0{4}-0{12}$/.test(volumeUUID) &&
+    guard(typeof requestId==="string" && uuid.test(requestId) && validVolume(volumeUUID) &&
       typeof digest==="string" && /^[0-9a-f]{64}$/.test(digest));
     return this.store.mutate(db=>{
       guard(pair.expires>this.now(),"EXPIRED",401);
       authorize(db,admin);
       const batch=sessionBatch(db,pair,this.now());
-      const answer=(e:Entry)=>batch?{...receipt(e),...balance(db,batch)}:receipt(e);
+      const original=sessionOriginal(db,pair,this.now());
+      const answer=(e:Entry)=>original?{...receipt(e),...reissueBalance(original)}:
+        batch?{...receipt(e),...balance(db,batch)}:receipt(e);
       const book=db.factoryBook??={revision:0,entries:[]};
       const entry=book.entries.find(e=>e.requestId===requestId);
       const at=new Date(this.now()).toISOString();
       if(entry) {
-        guard(own(admin,entry) && entry.batchId===pair.batchId &&
+        guard(own(admin,entry) && entry.batchId===pair.batchId && entry.replaces===original?.serial &&
+          (!original || original.reissue.replacedBy===entry.serial) &&
           entry.volumeUUID===volumeUUID && entry.digest===digest &&
-          (release?entry.serial===serial:entry.version===version && entry.hardwareHash===hardwareHash && entry.profile===profile),"CONFLICT",409);
+          (release?entry.serial===serial:entry.version===version && entry.hardwareHash===hardwareHash &&
+            entry.profile===profile && entry.sourceVolumeUUID===sourceVolumeUUID),"CONFLICT",409);
         if(!release || entry.readyAt)return answer(entry);
         entry.readyAt=at;
         book.revision++;
         db.auditLogs.push({id:uid("aud"),actorUserId:admin.userId,workspaceId:admin.workspaceId,
           targetType:"device",targetId:entry.serial,action:"one-key.factory.ready",createdAt:at});
+        if(original)db.auditLogs.push({id:uid("aud"),actorUserId:admin.userId,workspaceId:admin.workspaceId,
+          targetType:"device",targetId:entry.serial,action:"one-key.factory.reissued",createdAt:at,
+          details:{originalSerial:original.serial}});
         return answer(entry);
       }
       guard(!release,"CONFLICT",409);
       guard(typeof version==="string" && /^\d{1,3}\.\d{1,3}\.\d{1,4}$/.test(version));
-      guard(!book.entries.some(e=>e.volumeUUID===volumeUUID || e.digest===digest) &&
+      guard(!book.entries.some(e=>e.digest===digest) &&
         !activationTrust.grants.some(e=>e.digest===digest),"CONFLICT",409);
       if(batch)guard(balance(db,batch).remaining>0,"QUOTA",409);
       else guard(book.entries.filter(e=>e.sessionHash===pair.sessionHash).length<sessionLimit,"LIMIT",429);
-      if(hardwareHash)guard(!book.entries.some(e=>e.hardwareHash===hardwareHash),"HARDWARE",409);
-      const newEntry:Entry={...admin,requestId,volumeUUID,digest,version,
+      // Old reservations can finish above. No obsolete client may start a
+      // new issue without the hardware and before/after format measurements.
+      guard(profile==="the-one-v1" && validVolume(sourceVolumeUUID) && validHardware(hardwareHash),"FORMAT_REQUIRED",409);
+      checkMedia(book.entries,original,sourceVolumeUUID,hardwareHash,volumeUUID);
+      const newEntry:Entry={...admin,requestId,volumeUUID,digest,version,sourceVolumeUUID,hardwareHash,
         ...(batch?{batchId:batch.id}:{}),
-        ...(profile==="the-one-v1"?{profile,gift:"standard-monthly" as const}:{}),
-        ...(typeof hardwareHash==="string"?{hardwareHash}:{}),serial:nextSerial(db,this.now()),createdAt:at,sessionHash:pair.sessionHash};
+        ...(original?{replaces:original.serial}:{}),
+        profile,gift:"standard-monthly",serial:nextSerial(db,this.now()),createdAt:at,sessionHash:pair.sessionHash};
+      if(original)original.reissue.replacedBy=newEntry.serial;
       book.entries.push(newEntry);
       book.revision++;
       return answer(newEntry);
@@ -372,6 +509,7 @@ export function installFactoryRoutes(app:Express,admin:readonly RequestHandler[]
   };
   post("codes",r=>factory.codes(scope(r)),true);
   post("codes/create",r=>factory.createCode(r.body,confirm(r)),true);
+  post("reissue/create",r=>factory.createReissue(r.body,confirm(r)),true);
   for(const action of ["revoke","update","archive","delete","restore"] as const)
     post("codes/"+action,r=>factory.manageCode(action,r.body,confirm(r)),true);
   post("status",r=>factory.status(r.body));

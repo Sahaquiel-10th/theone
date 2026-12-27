@@ -8,6 +8,42 @@ private typealias Reply = [String: String]
 
 private enum IPCError: Error { case worker }
 
+/// The destructive prompt approves exactly one scan, never a later insertion.
+struct MakerConfirmation: Equatable {
+    let stamp: String
+    let erase: Bool
+    let protectedIndex: Bool
+    let original: String?
+
+    init?(scan: [String: String], grant: String?) {
+        guard scan["state"] == "blank", let stamp = scan["stamp"], !stamp.isEmpty,
+              let mode = scan["initialize"], mode == "yes" || mode == "no",
+              let index = scan["protectedIndex"], index == "yes" || index == "no",
+              grant == scan["reissueSerial"] else { return nil }
+        if let grant, grant.wholeMatch(of: #/ONE-USB-F[0-9]{6}-[0-9]{4}/#) == nil { return nil }
+        self.stamp = stamp
+        self.erase = mode == "yes"
+        self.protectedIndex = index == "yes"
+        self.original = grant
+    }
+
+    func matches(_ digits: String) -> Bool {
+        guard erase, let original else { return true }
+        return digits == original.suffix(4)
+    }
+
+    func fields(confirmed: MakerConfirmation?, digits: String) -> [String: String]? {
+        guard matches(digits), erase ? confirmed == self : confirmed == nil else { return nil }
+        var body = ["stamp": stamp]
+        body["reissueSerial"] = original
+        if erase {
+            body["initialize"] = "yes"
+            if protectedIndex { body["protectedIndex"] = "yes" }
+        }
+        return body
+    }
+}
+
 /// A single private child owns the pairing secret and the exclusive receipt lock.
 private final class Worker {
     let process = Process()
@@ -52,7 +88,10 @@ private final class Factory: ObservableObject {
     @Published var count = 0
     @Published var access = Reply()
     @Published var voucher = ""
-    @Published var confirmErase = false
+    @Published var eraseDigits = ""
+    @Published var pending: MakerConfirmation?
+    var original: String? { access["reissueSerial"] }
+    var plan: MakerConfirmation? { MakerConfirmation(scan: drive, grant: original) }
     private var blockedMount = ""
     private var selectedMount = ""
     var supplier: Bool { access["limit"] != nil }
@@ -89,6 +128,8 @@ private final class Factory: ObservableObject {
         voucher = ""
         pairing = [:]
         access = [:]
+        eraseDigits = ""
+        drive = [:]
         phase = "initial"
     }
 
@@ -127,11 +168,11 @@ private final class Factory: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
-    func request(_ action: String) {
+    func request(_ action: String, confirmed: MakerConfirmation? = nil) {
         guard !busy else { return }
         poll?.cancel()
         if ["blank", "verify", "resume", "scan", "finished", "eject"].contains(action) && sessionExpired {
-            notice = "本次授权已超时。请使用原制盘码或管理员重新授权，再插入原盘继续。"
+            notice = "本次授权已超时。请按原方式重新授权，再插入原盘继续。"
             phase = "expired"
             return
         }
@@ -148,12 +189,22 @@ private final class Factory: ObservableObject {
             body["code"] = code
             voucher = ""
         }
-        if action == "blank" && initialize { body["initialize"] = "yes" }
+        if action == "blank" {
+            guard phase == "blank", !exhausted,
+                  let fields = plan?.fields(confirmed: confirmed, digits: eraseDigits) else {
+                notice = "本次确认与当前盘不符。请重新检测，核对设备后再继续。"
+                failedAt = "scan"
+                phase = "error"
+                return
+            }
+            body.merge(fields) { _, new in new }
+        }
+        eraseDigits = ""
         if action == "scan" {
             body["expected"] = expected["volume"]
         }
         if ["resume", "blank", "verify", "eject", "finished"].contains(action) {
-            body["stamp"] = drive["stamp"]
+            if action != "blank" { body["stamp"] = drive["stamp"] }
             writesInProgress = true
             phase = (action == "verify") ? "checking" : (["eject", "finished"].contains(action) ? "ejecting" : "writing")
         }
@@ -185,13 +236,14 @@ private final class Factory: ObservableObject {
         case "pending": phase = "pair"; later("status")
         case "approved":
             if reply["limit"] == nil { access = [:] }
+            access["reissueSerial"] = reply["reissueSerial"]
             sessionStarted = Date()
             pairing = [:]
             phase = "approved"
             NSApp.activate(ignoringOtherApps: true)
         case "auth", "expired":
             sessionStarted = nil
-            notice = reply["message"] ?? "请重新输入制盘码或授权。如有未完成的盘，使用原来的授权继续。"
+            notice = reply["message"] ?? "请按原方式重新授权。如有未完成的盘，使用原来的授权继续。"
             phase = "expired"
         case "rootAccess":
             failedAt = lastAction
@@ -204,7 +256,7 @@ private final class Factory: ObservableObject {
             }
             blockedMount = mount
             notice = selectedMount == mount
-                ? "仍无法读写根目录。请检查这只盘能否写入，以及「隐私与安全性 → 文件与文件夹」中 ONE 制作器的可移除宗卷权限。无需格式化。"
+                ? "仍无法读写根目录。请检查这只盘能否写入，以及「隐私与安全性 → 文件与文件夹」中 ONE 制作器的可移除宗卷权限。请勿自行格式化。"
                 : reply["message"] ?? "请选择目标盘根目录后重新检测。"
             phase = "rootAccess"
         case "wait":
@@ -214,6 +266,12 @@ private final class Factory: ObservableObject {
         case "probe", "blank", "resume", "eject", "finished":
             selectedMount = ""
             drive = reply
+            if reply["state"] == "blank" && plan == nil {
+                failedAt = "scan"
+                notice = "授权与目标盘无法匹配。请核对原盘和授权码，再重新检测。"
+                phase = "error"
+                return
+            }
             phase = reply["state"]!
         case "verify":
             drive = reply
@@ -228,7 +286,7 @@ private final class Factory: ObservableObject {
             phase = "done"
         default:
             if lastAction == "redeem" {
-                notice = reply["message"] ?? "授权未成功，请核对制盘码和网络。"
+                notice = reply["message"] ?? "授权未成功，请核对授权码和网络。"
                 phase = "expired"
                 return
             }
@@ -268,18 +326,29 @@ private struct CTA: ButtonStyle {
 
 private struct FactoryView: View {
     @ObservedObject var f: Factory
+    private var protectedWarning: String {
+        f.protectedIndex ? "受保护的 macOS 系统索引无法查看，格式化时也会清空。\n" : ""
+    }
+    private var diskSummary: String {
+        [f.drive["label"], f.drive["capacity"], f.drive["disk"]].compactMap { $0 }.joined(separator: "  ·  ")
+    }
     var title: String {
         switch f.phase {
         case "initial": return "开始制作 ONE Key"
         case "pair": return "在授权页输入这六位数字"
-        case "approved": return f.exhausted ? "这批额度已用完" : "制作已授权"
+        case "approved":
+            if f.original != nil { return f.exhausted ? "返工盘已领号" : "已授权单盘返工" }
+            return f.exhausted ? "这批额度已用完" : "制作已授权"
         case "expired": return "需要重新授权"
-        case "waiting": return "等你插入一只空白盘"
+        case "waiting": return f.original != nil || f.exhausted ? "请插入原盘" : "等你插入一只空白盘"
         case "probing": return "正在只读检测"
         case "probeError": return "只读检测未通过"
-        case "probe": return f.protectedIndex ? "可保留原格式制作" : "空盘检查通过"
+        case "probe": return f.protectedIndex ? "有受保护的系统索引" : "只读检测通过"
         case "rootAccess": return "需要访问这只盘"
-        case "blank": return f.exhausted ? "请换用新的制盘码" : (f.protectedIndex ? "保留原格式制作" : "核对这只空白盘")
+        case "blank":
+            if f.exhausted { return "请核对已领号的原盘" }
+            if !f.initialize { return "已格式化，可继续制作" }
+            return f.original == nil ? "核对这只空白盘" : "核对待返工的原盘"
         case "resume": return "发现上次未完成的制作"
         case "eject": return "已写入，需要断电复检"
         case "finished": return "这只 ONE 已放行"
@@ -294,33 +363,40 @@ private struct FactoryView: View {
     }
     var tip: String {
         switch f.phase {
-        case "initial": return "供应商输入制盘码即可，无需登录。\n如有管理员 Key，也可以直接在浏览器授权。"
+        case "initial": return "新盘输入制盘码或用管理员 Key 授权。\n已激活的测试盘，请在原制盘电脑输入管理员生成的返工码。"
         case "pair": return "用管理员 Key 登录 ONE，输入下方数字并授权。\n仅在本机浏览器操作，请勿转发。"
         case "approved":
+            if f.original != nil {
+                return f.exhausted ? "只连接刚才领号的原盘，完成复检。无需再次格式化。"
+                    : "请在原制盘电脑上只连接指定测试盘。先退出盘上的 ONE，确认盘内没有需要保留的文件。"
+            }
             if f.exhausted { return "已领号的原盘仍可在本机继续复检。制作新盘需要新的制盘码。" }
             if f.supplier { return "只连接一只目标盘。每只新盘领号时使用一个名额，原盘重试和复检不重复计数。" }
             return "请先安全弹出并拔下管理员 Key，再插入唯一一只目标盘。4 小时内最多新制 100 只。"
         case "probing": return "仅核对目标盘和根目录访问权限，不会联网、写入或格式化。"
         case "probe":
-            let result = f.protectedIndex ? "macOS 保护了索引目录，可保留索引和卷标识制作。"
-                                       : (f.initialize ? "正式制作时需再次确认是否清空并初始化。" : "正式制作时将保留原格式。")
-            return result + "\n本次未联网、未写入，也未使用额度。授权后还需核对设备是否重复。"
+            return protectedWarning + "本次未联网、未写入，未使用额度。正式制作新盘时需先确认格式化。"
         case "expired": return f.notice
-        case "waiting": return "仅支持单分区 FAT16 或 FAT32 的可移除 USB 盘。也可以插回在本机制作的原盘继续。"
+        case "waiting":
+            if let serial = f.original { return "只连接 \(serial) 对应的原盘。检测不会清空内容。" }
+            return "新盘需为可识别硬件序列号的 MBR 单分区 FAT32 U 盘。也可插回在本机制作的原盘继续。"
         case "blank":
-            if f.exhausted { return "已领号的盘可继续复检。新盘请联系发码人，换用有余额的制盘码。" }
-            if f.protectedIndex {
-                return "macOS 保护了索引目录。将保留索引和卷标识，在线核对无重复后写入 The One、图标和双端启动器。\n首次激活赠 1 个月普通会员（99 元档）。"
+            if f.exhausted { return "额度已用完。请插回已领号的原盘复检，或更换授权。" }
+            if !f.initialize { return "本机已记录这只盘完成了格式化。将核对卷标识并继续写入，不会再次清空。" }
+            if f.original != nil {
+                return protectedWarning + "请确认无其他业务文件。原盘将格式化为 FAT32，领取新编号。"
             }
-            return (f.initialize ? "将清空此盘并格式化为 FAT32。" : "只写入空白盘，不格式化。") + "卷名 The One，使用 ONE 图标，写入 Mac 与 Windows 启动器。\n首次激活赠 1 个月普通会员（99 元档）。"
+            return protectedWarning + "将清空此盘并格式化为 FAT32，设置 The One 卷名和图标，写入双端启动器。首次激活赠 1 个月普通会员（99 元档）。"
         case "resume": return "使用本机回执继续。已有文件会逐一核对，遇到不一致就停止。"
         case "eject": return "弹出后请拔下原盘，等 5 秒再插回，制作器会自动复检。"
         case "finished": return "不再重复发号。可以再次核对文件后安全弹出。"
-        case "writing": return "正在写入启动器和图标、在线领取编号并回读。完成后会自动弹出。"
+        case "writing": return (f.initialize ? "正在核对授权、格式化并验证新的卷标识。" : "") + "将写入启动器和图标、在线领取编号并回读。完成后会自动弹出。"
         case "checking": return "正在校验原盘、启动器签名和专属凭证。通过后会自动放行并弹出。"
         case "ejecting": return "请稍候，看到弹出成功提示后再拔盘。"
         case "replug": return "请拔下这只 ONE，等 5 秒再插回。\n制作器会自动复检、放行并再次弹出。"
-        case "done": return f.gift ? "复检通过，已安全弹出。用户首次微信激活时将获赠 1 个月普通会员（99 元档）。" : "复检通过，已安全弹出。用户首次打开时即可微信激活。"
+        case "done":
+            if f.original != nil { return "返工复检通过，已安全弹出。新买家首次激活赠 1 个月普通会员。原账号已领的会员保留，不重复赠送。" }
+            return f.gift ? "复检通过，已安全弹出。用户首次微信激活时将获赠 1 个月普通会员（99 元档）。" : "复检通过，已安全弹出。用户首次打开时即可微信激活。"
         default: return f.notice
         }
     }
@@ -330,16 +406,16 @@ private struct FactoryView: View {
     @ViewBuilder private var details: some View {
         if ["initial", "expired"].contains(f.phase) {
             VStack(alignment: .leading, spacing: 10) {
-                SecureField("粘贴供应商制盘码", text: $f.voucher)
+                SecureField("粘贴制盘码或返工码", text: $f.voucher)
                     .textFieldStyle(.plain).font(.system(size: 16, design: .monospaced))
                     .padding(.horizontal, 16).frame(height: 46)
                     .background(Color.white.opacity(0.075), in: RoundedRectangle(cornerRadius: 12))
                     .disabled(f.busy).onSubmit { f.request("redeem") }
-                Text("额度由同一码共享。退出后可重新输入，已用数量会保留。")
+                Text("制盘码共享额度。返工码仅适用于指定原盘。")
                     .foregroundStyle(muted).font(.system(size: 12))
             }
         } else if f.phase == "approved" && f.supplier {
-            Text(f.access["batchLabel"] ?? "").font(.headline).lineLimit(2).foregroundStyle(yellow)
+            Text(f.original ?? f.access["batchLabel"] ?? "").font(.headline).lineLimit(2).foregroundStyle(yellow)
         } else if f.phase == "pair" {
             Text(f.pairing["code"] ?? "").font(.system(size: 40, weight: .medium, design: .monospaced))
                 .tracking(8).foregroundStyle(yellow)
@@ -347,10 +423,23 @@ private struct FactoryView: View {
             HStack(spacing: 14) {
                 Image(systemName: "externaldrive.fill").font(.system(size: 25)).foregroundStyle(yellow)
                 VStack(alignment: .leading, spacing: 7) {
-                    Text([f.drive["label"], f.drive["capacity"], f.drive["disk"]].compactMap { $0 }.joined(separator: "  ·  "))
-                        .font(.system(size: 16, weight: .medium))
+                    Text(diskSummary).font(.system(size: 16, weight: .medium))
                     Text(f.drive["volume"] ?? "").font(.system(size: 12, design: .monospaced)).foregroundStyle(muted)
                 }
+            }
+            if f.phase == "blank", f.initialize, !f.exhausted, let serial = f.original {
+                let wrong = f.eraseDigits.count >= 4 && f.plan?.matches(f.eraseDigits) != true
+                HStack(spacing: 12) {
+                    Text("原设备号")
+                    Text(serial).font(.system(size: 15, weight: .semibold, design: .monospaced)).foregroundStyle(yellow)
+                    Spacer()
+                    Text(wrong ? "末 4 位不符" : "输入末 4 位").foregroundStyle(wrong ? yellow : muted)
+                    TextField("4 位数字", text: $f.eraseDigits)
+                        .textFieldStyle(.plain).font(.system(size: 15, design: .monospaced))
+                        .padding(.horizontal, 10).frame(width: 90, height: 36)
+                        .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 9))
+                        .accessibilityLabel("输入原设备号的最后四位数字以确认返工")
+                }.padding(.top, 16)
             }
         } else if ["replug", "done"].contains(f.phase) {
             Text(f.serial).font(.system(size: 23, weight: .medium, design: .monospaced))
@@ -363,7 +452,7 @@ private struct FactoryView: View {
         switch f.phase {
         case "initial", "expired":
             let empty = f.voucher.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            primary(f.busy ? "正在核对…" : "使用制盘码") { f.request("redeem") }
+            primary(f.busy ? "正在核对…" : "使用授权码") { f.request("redeem") }
                 .disabled(empty).opacity(empty ? 0.55 : 1)
             Button("管理员授权") { f.voucher = ""; f.request("pair") }.disabled(f.busy)
             if f.phase == "initial" && f.expected.isEmpty {
@@ -376,23 +465,26 @@ private struct FactoryView: View {
             Button("重新打开授权页") { f.openPage() }
             Button("返回") { f.switchAccess() }.disabled(f.busy)
         case "approved":
-            primary(f.exhausted ? "复检原盘" : "检测目标盘") { f.scan() }
+            primary(f.exhausted ? "复检原盘" : (f.original == nil ? "检测目标盘" : "检测返工盘")) { f.scan() }
             Button("更换授权") { f.switchAccess() }
         case "waiting": Button("返回授权") { f.switchAccess() }.disabled(f.busy)
         case "blank":
             if f.exhausted {
                 primary("更换授权") { f.switchAccess() }
             } else if f.initialize {
-                primary("初始化并制作") { f.confirmErase = true }
+                let valid = f.plan?.matches(f.eraseDigits) == true
+                primary(f.original == nil ? "格式化并制作" : "清空并返工") { f.pending = f.plan }
+                    .disabled(!valid).opacity(valid ? 1 : 0.45)
             } else {
-                primary(f.protectedIndex ? "不格式化，继续制作" : "确认制作") { f.request("blank") }
+                primary("继续制作") { f.request("blank") }
             }
             Button("重新检测") { f.scan() }
+            if !f.exhausted { Button("更换授权") { f.switchAccess() } }
         case "resume", "eject", "finished":
             primary(f.phase == "resume" ? "继续制作" : "核验并弹出") { f.request(f.phase) }
             Button("重新检测") { f.scan() }
         case "done":
-            if f.exhausted { primary("更换制盘码") { f.expected = [:]; f.drive = [:]; f.switchAccess() } }
+            if f.exhausted || f.original != nil { primary("更换授权") { f.expected = [:]; f.drive = [:]; f.switchAccess() } }
             else { primary("制作下一只") { f.next() } }
             Button("完成") { NSApp.terminate(nil) }
         case "rootAccess":
@@ -412,7 +504,9 @@ private struct FactoryView: View {
                     Capsule().fill(slate).frame(width: 3, height: 18).rotationEffect(.degrees(5)))
                 Text("ONE   制作器").font(.system(size: 15, weight: .semibold))
                 Spacer()
-                if f.supplier && !["initial","expired"].contains(f.phase) {
+                if f.original != nil && !["initial","expired"].contains(f.phase) {
+                    Text("单盘返工").foregroundStyle(yellow).font(.system(size: 13, weight: .medium))
+                } else if f.supplier && !["initial","expired"].contains(f.phase) {
                     Text(f.quota).foregroundStyle(yellow).font(.system(size: 13, weight: .medium))
                 }
                 Text("  /  " + f.version).foregroundStyle(muted).font(.system(size: 12))
@@ -432,15 +526,17 @@ private struct FactoryView: View {
             .frame(height: 44)
         }
         .padding(.horizontal, 36).padding(.top, 40).padding(.bottom, 28)
-        .frame(width: 560, height: 416)
-        .alert("清空并制作这只 U 盘？", isPresented: $f.confirmErase) {
+        .frame(width: 560, height: 454)
+        .alert(f.original == nil ? "格式化并制作这只 U 盘？" : "清空这只已激活的测试盘？",
+               isPresented: Binding(get: { f.pending != nil }, set: { if !$0 { f.pending = nil } }),
+               presenting: f.pending) { decision in
             Button("取消", role: .cancel) {}
-            Button("确认清空并制作", role: .destructive) {
-                if f.phase == "blank" && f.initialize && !f.exhausted { f.request("blank") }
+            Button(decision.original == nil ? "确认清空并制作" : "确认清空并返工", role: .destructive) {
+                f.request("blank", confirmed: decision)
             }
-        } message: {
-            Text([f.drive["label"], f.drive["capacity"], f.drive["disk"]].compactMap { $0 }.joined(separator: " · ")
-                 + "\n将清空此卷的全部内容，无法撤销。请确认这是本次需要制作的空盘。")
+        } message: { decision in
+            let identity = decision.original.map { "原设备号 " + $0 + "\n" } ?? ""
+            Text(verbatim: "\(identity)\(diskSummary)\n\(protectedWarning)盘上所有内容将被清空，无法撤销。请确认已选对目标盘，没有其他业务文件或需要保留的资料。")
         }
         .foregroundStyle(.white).background(slate)
         .preferredColorScheme(.dark)
@@ -462,7 +558,9 @@ private final class Delegate: NSObject, NSApplicationDelegate {
     }
 }
 
+#if !FACTORY_TESTS
 @main
+#endif
 struct FactoryApp: App {
     @NSApplicationDelegateAdaptor(Delegate.self) private var delegate
     @StateObject private var factory = Factory()

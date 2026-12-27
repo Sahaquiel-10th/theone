@@ -418,6 +418,7 @@ test("supplier reserve and release give one benefit to the activating customer, 
   await factory.redeem({code:batch.code,sessionSecret});
   const ticket=random(), volumeUUID=crypto.randomUUID().toUpperCase();
   const request={volumeUUID,requestId:crypto.randomUUID(),version:"0.4.34",profile:"the-one-v1",
+    sourceVolumeUUID:crypto.randomUUID().toUpperCase(),hardwareHash:crypto.randomBytes(32).toString("hex"),
     digest:crypto.createHash("sha256").update(ticket).digest("hex")};
   const {serial}=await factory.write(sessionSecret,request,false);
   const input={...samples[0].input,ticket,volumeUUID};
@@ -542,4 +543,51 @@ test("missing wallet, disabled owner, company or withdrawn release cannot consum
   assert.equal((await service.finish(proof)).status,"active");
   assert.ok(db.factoryBook!.entries[1].giftGrantedAt);
   assert.equal(db.powerAccounts[0].membershipPeriods?.length,1);
+});
+
+for (const sameUser of [true,false]) test("reissued physical Key preserves the old account and gifts only a new buyer, same user="+sameUser,async()=>{
+  const {factory,scope,service,db,wx,samples,keys}=await adminFixture();
+  const {userId,workspaceId,deviceId}=scope,admin={userId,workspaceId,deviceId};
+  const batch=await factory.createCode({label:"原批",limit:1,validDays:7},admin);
+  const hardwareHash=crypto.randomBytes(32).toString("hex");
+  async function issue(i:number,code:string,openId:string,original?:{volumeUUID:string;digest:string;id:string}) {
+    const sessionSecret=random();
+    const {pairId}=await factory.redeem({code,sessionSecret});
+    const ticket=random(),volumeUUID=crypto.randomUUID().toUpperCase();
+    const request={volumeUUID,requestId:crypto.randomUUID(),version:"0.4.34",profile:"the-one-v1",hardwareHash,
+      sourceVolumeUUID:original?.volumeUUID??crypto.randomUUID().toUpperCase(),
+      digest:crypto.createHash("sha256").update(ticket).digest("hex")};
+    if(original)await factory.status({pairId,sessionSecret,preflight:request.profile,hardwareHash,
+      sourceVolumeUUID:original.volumeUUID,reissueDigest:original.digest,reissueDeviceId:original.id});
+    const {serial}=await factory.write(sessionSecret,request,false);
+    await factory.write(sessionSecret,{...request,serial},true);
+    const input={...samples[i].input,ticket,volumeUUID};
+    const session=await service.start(input);
+    await wx(session,openId);
+    const signature=sign(samples[i].key,["ONE-ACTIVATE-V1",session.activationId,input.installationId,session.nonce].join("\n"));
+    const proof={activationId:session.activationId,installationId:input.installationId,signature};
+    assert.equal((await service.finish(proof)).status,"active");
+    const device=db.oneKeyDevices.find(d=>d.serialNumber===serial)!;
+    return {serial,volumeUUID,digest:request.digest,id:device.id,owner:device.userId,proof,
+      gift:!!service.screen(session).keyGift,installationId:input.installationId};
+  }
+  const first=await issue(0,batch.code,"wechat-user-a");
+  assert.ok(first.gift);
+  const prior=structuredClone(db.powerAccounts[0]);
+  const grant=await factory.createReissue({serial:first.serial,expectedRevision:0},admin);
+  await assert.rejects(keys.challenge(first.id,first.installationId,first.volumeUUID));
+  assert.equal((await service.finish(first.proof)).status,"revoked");
+  const second=await issue(1,grant.code,sameUser?"wechat-user-a":"wechat-user-b",first);
+  assert.equal(second.gift,!sameUser);
+  assert.equal(first.owner===second.owner,sameUser);
+  assert.equal((await service.finish(second.proof)).status,"active");
+  assert.deepEqual(db.powerAccounts[0],prior);
+  assert.equal(db.powerAccounts.length,sameUser?1:2);
+  for (const account of db.powerAccounts)assert.equal(account.membershipPeriods!.length,1);
+  assert.equal(db.rechargeOrders.length,0);
+  const [next,old]=(await factory.inventory(admin)).items;
+  assert.equal(!!next.giftAlreadyGranted,sameUser);
+  assert.equal(!!next.giftGrantedAt,!sameUser);
+  assert.equal(old.status,"revoked");
+  assert.equal(next.canReissue,false);
 });
