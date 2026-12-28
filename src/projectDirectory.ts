@@ -1,3 +1,5 @@
+import {executionReceiptPreview} from './executionReceiptPresentation';
+
 export type Project = {id:string;name:string;createdAt:string;pinned?:boolean};
 export type ProjectChat = {
   id:string; modelId:string; title:string; createdAt:string; updatedAt:string; archived:boolean;
@@ -31,11 +33,19 @@ export function buildDirectory(data:Directory){
   return {list:list.filter(p=>!p.legacyId),history:list.filter(p=>p.legacyId),projects,recent,
     main:live.find(c=>c.coordinatorMain),chats:new Map(live.map(c=>[c.id,c])),projectFor:(c?:ProjectChat)=>c?projects.get(c.folderId||'legacy/'+c.id):undefined};
 }
+// Keep preview, search snippets and quoted drafts consistent. Leave the
+// original conversation (including tool evidence) available via "打开原对话".
+function previewMessage(message:ProjectChat['messages'][number]){
+  if(message.role!=='assistant'||!message.id?.startsWith('execution_receipt_'))return message;
+  const content=executionReceiptPreview(message.content);
+  if(!content)return message;
+  return {...message,content};
+}
 export function sessionRows(data:Directory){
   const index=buildDirectory(data);
   return data.conversations.map(c=>{
     const project=index.projectFor(c);
-    return {...c,projectId:project?.id,projectName:project?.name,title:(c.archived?'已归档 · ':'')+c.title};
+    return {...c,messages:c.messages.map(previewMessage),projectId:project?.id,projectName:project?.name,title:(c.archived?'已归档 · ':'')+c.title};
   });
 }
 export type ProjectSessions = ReturnType<typeof sessionRows>;

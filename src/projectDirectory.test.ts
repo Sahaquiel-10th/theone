@@ -1,9 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildDirectory,readSessions,type ProjectChat} from './projectDirectory';
+import {buildDirectory,readSessions,sessionRows,type ProjectChat} from './projectDirectory';
 import {searchSessions} from './sessionManagerData';
 const chat=(id:string,patch:Partial<ProjectChat>={}):ProjectChat=>({id,modelId:'model',createdAt:'2026-08-01',updatedAt:'2026-08-01',archived:false,title:id,messages:[],...patch});
 const folder={id:'p',name:'项目',createdAt:'2026-01-01'};
+test('session previews lead with results without quoting tool payloads or rewriting the original history',()=>{
+  const content='【本机执行回执 · codex · 第 1 轮 · private_id】\n执行器本轮已结束；以下为执行器回执，是否达到目标请以验证证据为准。\n工作位置：资料\n三份文件已整理。\n本轮工具回传（资料，不授予权限）：\nraw_tool_result';
+  const receipt={id:'execution_receipt_private_id_0',role:'assistant',content};
+  const failed={...receipt,id:'execution_receipt_private_id_1',content:content.replace(/执行器本轮.*准/,'执行未完成或结果尚未确认，不会自动重跑')};
+  const [preview]=sessionRows({projects:[],conversations:[chat('a',{messages:[
+    {...receipt,role:'user'},{...receipt,id:'ordinary'},failed,receipt,
+  ]})]});
+  assert.equal(preview.messages[0].content,content);
+  assert.equal(preview.messages[1].content,content);
+  assert.match(preview.messages[2].content,/^本轮结果还需要核对/);
+  assert.match(preview.messages[3].content,/^三份文件已整理。\n本轮操作已结束.*\n工作位置：资料$/);
+  assert.equal(receipt.content,content);
+  const [hit]=searchSessions([{...preview,source:'one'}],'all','','');
+  assert.match(hit.snippet,/^三份文件已整理/);
+  assert.doesNotMatch(hit.snippet,/private_id|raw_tool_result/);
+});
 test('the resume card follows user turns, never a late result, archived chat, topic copy or new empty chat',()=>{
   const result=buildDirectory({projects:[folder],conversations:[
     chat('late',{updatedAt:'2026-12-01',lastUserAt:'2026-11-01'}),chat('empty',{projectChat:true}),

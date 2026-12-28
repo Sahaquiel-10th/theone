@@ -1,3 +1,5 @@
+const completedNotice='本轮操作已结束，请查看实际结果。';
+
 /** Keep provenance accessible without making internal executor IDs the conversation headline. */
 export function executionReceiptPresentation(content: string) {
   const match = content.match(/^【本机执行回执 · ([^\n]+)】\n/);
@@ -13,7 +15,7 @@ export function executionReceiptPresentation(content: string) {
     return Boolean(fence||/^(?: {4}|\t)/.test(line)||!/^\s*goal_?unfinished\s*$/i.test(line));
   }).join('\n');
   const readable=visible
-    .replace(/^执行器本轮已结束；以下为执行器回执，是否达到目标请以验证证据为准[。.]?\n?/,'本轮操作已结束，请查看实际结果。\n')
+    .replace(/^执行器本轮已结束；以下为执行器回执，是否达到目标请以验证证据为准[。.]?\n?/,completedNotice+'\n')
     .replace(/^执行器已结束，过程中有工具报错；最终结果需核对，不会自动重跑[。.]?\n?/,'本轮有操作未完成，需要核对结果。\n')
     .replace(/^执行未完成或结果尚未确认，不会自动重跑[。.]?\n?/,'本轮结果还需要核对，不会自动重跑。\n').trim();
   return {
@@ -23,4 +25,18 @@ export function executionReceiptPresentation(content: string) {
     ...(readable!==original.trim()?{originalBody:original}:{}),
     tools: boundary < 0 ? undefined : body.slice(boundary + marker.length),
   };
+}
+
+export function executionReceiptPreview(raw:string){
+  const receipt=executionReceiptPresentation(raw);
+  if(!receipt)return;
+  let content=receipt.body;
+  if(content.startsWith(completedNotice+'\n')){
+    // Only a completed operation can put the result before its notice.
+    // Keep errors and unconfirmed outcomes at the top.
+    const lines=content.slice(completedNotice.length+1).split('\n');
+    const location=lines[0]?.startsWith('工作位置：')?lines.shift():undefined;
+    content=[lines.join('\n'),completedNotice,location].filter(Boolean).join('\n');
+  }
+  return content;
 }
