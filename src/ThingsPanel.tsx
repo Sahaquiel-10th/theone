@@ -6,7 +6,7 @@ import { TaskReadAllButton } from './TaskReadAllButton';
 import { remainingResultAttachments } from './taskMessagePresentation';
 import "./things-panel.css";
 import "./personal-methods.css";
-import {MethodsButton,useResultMethods} from './PersonalMethods';
+import {MethodDraftContext,MethodsButton,useResultMethods} from './PersonalMethods';
 import type {MethodTarget} from './personalMethodActions';
 import { transferStateLabel } from "./noviceUx";
 import { ArrowLeft, ChevronLeft, ChevronRight, Search, Zap } from "lucide-react";
@@ -111,7 +111,7 @@ export function ThingsPanel({
   const input=useRef<HTMLTextAreaElement>(null);
   const draftState=useRef({id:selected?.id,draft});draftState.current={id:selected?.id,draft};
   const methodTarget:MethodTarget={
-    taskId:selected?.id,draft,
+    taskId:selected?.id,draft,projectChat:!!inline,
     onDraft(next,expected){
       if(!selected||!input.current?.isConnected||draftState.current.id!==selected.id||draftState.current.draft!==expected
         ||input.current.disabled||inFlight.current.has(selected.id))
@@ -229,7 +229,7 @@ export function ThingsPanel({
                   <article key={message.id || index} className={message.role}>
                     <small>{message.originalContent ? 'ONE 交给这个任务的要求' : message.role === "user" ? "你" : "ONE"}</small>
                     {checkedCard?null:message.role === "assistant" ? (
-                      <div className="markdown-body things-assistant-markdown"><MessageMarkdown privateImagesOnly codeTools>{message.content}</MessageMarkdown></div>
+                      <div className="markdown-body things-assistant-markdown"><MessageMarkdown privateImagesOnly codeTools receiptId={message.id}>{message.content}</MessageMarkdown></div>
                     ) : (
                       <p>{message.content}</p>
                     )}
@@ -275,7 +275,7 @@ export function ThingsPanel({
                   }
                 }}
               >
-                {inline?.extras}
+                <MethodDraftContext.Provider value={methodTarget}>{inline?.extras}</MethodDraftContext.Provider>
                 <textarea
                   ref={input}
                   rows={2}

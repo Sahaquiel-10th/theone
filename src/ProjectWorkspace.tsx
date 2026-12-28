@@ -1,31 +1,42 @@
 import {useCallback,useEffect,useMemo,useRef,useState,type ReactNode} from 'react';
-import {ArrowLeft,ArrowUpRight,ChevronDown,ChevronRight,Folder,FolderOpen,FolderPlus,History,MessageSquare,MessagesSquare,PanelLeft,PenLine,Pin,Plus,Search,SquarePen,X} from 'lucide-react';
+import {Archive,ArrowLeft,ArrowUpRight,Check,ChevronDown,ChevronRight,Ellipsis,Folder,FolderOpen,FolderPlus,History,MessageSquare,MessagesSquare,PanelLeft,PenLine,Pin,Plus,Search,SquarePen,X} from 'lucide-react';
 import {SettingsDialog} from './SettingsControls';
 import type {api as Api} from './oneApi';
 import SessionManager from './SessionManager';
 import {ProjectFolder,ProjectFolderButton} from './ProjectFolder';
 import {createFolderProject,UnconfirmedProjectCreation} from './projectFolderApi';
+import {saveProjectChatChange,type ChatChange} from './projectChatChange';
 import {useProjectSessions} from './useProjectSessions';
 import {buildDirectory,type Directory,type Project,type ProjectChat,type ProjectEntry} from './projectDirectory';
 import './project-workspace.css';
 
 type Page={kind:'assistant'|'all'|'history'|'sessions'}|{kind:'project';id:string}|{kind:'chat';id:string;fromSessions?:boolean};
 type Topic={mainId:string;topicId?:string;latestMessageId?:string};
-type Editor=({kind:'create';join?:string}|{kind:'move'|'rename';id:string})&{topic?:Topic};
+type Editor=({kind:'create';join?:string}|{kind:'move';id:string}|{kind:'rename';id:string}|
+  {kind:'actions'|'rename-chat'|'archive';chat:ProjectChat})&{topic?:Topic;subject?:ProjectChat};
+type Feedback={message:string;chat:ProjectChat};
 const empty:Directory={projects:[],conversations:[]};
 
 export function useProjectWorkspace(api:typeof Api,enabled:boolean,revision:string,actions:{
   enter:()=>void;assistant:()=>void;draft:(id:string,text:string)=>void;
   archived:(chat:ProjectChat)=>void;open:(id:string)=>void;
+  changed?:(chat:ProjectChat)=>void;
 }){
   const [directory,setDirectory]=useState(empty);
   const [page,setPage]=useState<Page>({kind:'assistant'});
   const [editor,edit]=useState<Editor>();
   const [folderOpen,setFolderOpen]=useState(false);
   const [filter,setFilter]=useState('');
+  const [initialSessionId,focusSession]=useState<string>();
   const [epoch,setEpoch]=useState(0);
   const manager=useProjectSessions(api,enabled&&page.kind==='sessions',epoch);
   const [error,setError]=useState('');
+  const [feedback,notify]=useState<Feedback>();
+  useEffect(()=>{
+    if(!feedback)return;
+    const timer=window.setTimeout(()=>notify(undefined),8000);
+    return()=>window.clearTimeout(timer);
+  },[feedback]);
   const [loading,setLoading]=useState(false);
   const [busy,setBusy]=useState(false);
   const [reload,setReload]=useState(0);
@@ -34,7 +45,7 @@ export function useProjectWorkspace(api:typeof Api,enabled:boolean,revision:stri
   const selected=page.kind==='chat'?index.chats.get(page.id):undefined;
   const project=page.kind==='project'?index.projects.get(page.id):index.projectFor(selected);
   const refresh=useCallback(()=>setReload(n=>n+1),[]);
-  const reset=useCallback(()=>{target.current++;setFolderOpen(false);setPage({kind:'assistant'});edit(undefined);setError('');},[]);
+  const reset=useCallback(()=>{target.current++;setFolderOpen(false);setPage({kind:'assistant'});edit(undefined);setError('');notify(undefined);},[]);
   useEffect(()=>{
     if(!enabled){reset();setDirectory(empty);setEpoch(0);setFilter('');return;}
     const token=++serial.current,controller=new AbortController();
@@ -53,11 +64,12 @@ export function useProjectWorkspace(api:typeof Api,enabled:boolean,revision:stri
     })();
     return()=>{serial.current++;controller.abort();};
   },[enabled,revision,api,reload,reset]);
-  function go(next:Page,scope=''){
+  function go(next:Page,scope='',sessionId?:string){
     target.current++;
+    notify(undefined);
     actions.enter();setFolderOpen(false);setError('');edit(undefined);
     setPage(next);
-    if(next.kind==='sessions'){setEpoch(value=>value+1);setFilter(scope);refresh();}
+    if(next.kind==='sessions'){setEpoch(value=>value+1);setFilter(scope);focusSession(sessionId);refresh();}
     if(next.kind==='chat')actions.open(next.id);
   }
   function open(id:string,fromSessions=false){
@@ -69,13 +81,13 @@ export function useProjectWorkspace(api:typeof Api,enabled:boolean,revision:stri
     go({kind:'chat',id,fromSessions});
   }
   function backToSessions(){
-    target.current++;actions.enter();setFolderOpen(false);setError('');edit(undefined);
+    target.current++;actions.enter();setFolderOpen(false);setError('');edit(undefined);notify(undefined);
     setPage({kind:'sessions'});
   }
   function write(run:(current:()=>boolean)=>Promise<void>){
     if(writing.current)return;
     const dest=target.current;
-    writing.current=true;setBusy(true);setError('');
+    writing.current=true;setBusy(true);setError('');notify(undefined);
     void run(()=>target.current===dest).catch(e=>{
       if(target.current!==dest)return;
       if(e instanceof UnconfirmedProjectCreation)go({kind:'all'});
@@ -99,13 +111,31 @@ export function useProjectWorkspace(api:typeof Api,enabled:boolean,revision:stri
   }
   function continueSession(text:string,projectId?:string){
     const parent=projectId?index.projects.get(projectId):undefined;
-    if(projectId&&!parent){setError('项目已变化，请重新载入，再选择要继续的项目。');return;}
+    if(projectId&&(!parent||parent.legacyId)){setError('项目已变化，请重新载入，再选择要继续的项目。');return;}
     createChat(parent,text);
   }
-  function startMove(id:string){
-    setError('');
+  function startMove(id:string,subject=index.chats.get(id)){
+    setError('');notify(undefined);
     const m=index.main;
-    edit({kind:'move',id,topic:m&&id===m.id?{mainId:m.id,topicId:m.topicId,latestMessageId:m.latestMessageId}:undefined});
+    edit({kind:'move',id,subject,topic:m&&id===m.id?{mainId:m.id,topicId:m.topicId,latestMessageId:m.latestMessageId}:undefined});
+  }
+  async function updateChat(chat:ProjectChat,patch:ChatChange,current:()=>boolean){
+    const saved=await saveProjectChatChange(api,chat,patch);
+    setDirectory(old=>({...old,conversations:old.conversations.map(c=>c.id===chat.id?{...c,...saved,folderId:saved.folderId}:c)}));
+    actions.changed?.(saved);
+    if(!current())return;
+    edit(undefined);
+    const obsoleteHistory=page.kind==='project'&&project?.legacyId===chat.id;
+    if(saved.archived){
+      if(page.kind==='chat'&&page.id===chat.id){
+        if(page.fromSessions)backToSessions();
+        else if(chat.folderId)go({kind:'project',id:chat.folderId});
+        else go({kind:'sessions'});
+      }else if(obsoleteHistory)go({kind:'history'});
+    }else if(obsoleteHistory&&'folderId' in patch)go({kind:'chat',id:chat.id});
+    const message=saved.archived?'对话已归档，记录已保留。':'title' in patch?'对话已重命名。':
+      saved.folderId?'已移至「'+(index.projects.get(saved.folderId)?.name??'新项目')+'」。':'已移出项目，原对话已保留。';
+    notify({message,chat:saved});
   }
   async function move(id:string,folderId:string|null,current:()=>boolean){
     const main=index.main;
@@ -117,8 +147,8 @@ export function useProjectWorkspace(api:typeof Api,enabled:boolean,revision:stri
       if(current())go({kind:'chat',id:conversation.id});
       return;
     }
-    const {conversation}=await mutate<{conversation:ProjectChat}>('/chats/'+encodeURIComponent(id),{folderId},'PATCH');
-    setDirectory(old=>({...old,conversations:old.conversations.map(c=>c.id===id?conversation:c)}));
+    if(!editor?.subject||editor.subject.id!==id)throw new Error('对话已变化，请关闭后重新选择。');
+    await updateChat(editor.subject,{folderId},current);
   }
   function moveHere(id:string,folderId:string|null){
     write(async current=>{await move(id,folderId,current);if(current())edit(undefined);});
@@ -131,6 +161,7 @@ export function useProjectWorkspace(api:typeof Api,enabled:boolean,revision:stri
     });
   }
   function save(name:string,chooseFolder=false){
+    if(editor?.kind==='rename-chat'){write(current=>updateChat(editor.chat,{title:name},current));return;}
     if(editor?.kind==='rename'){const p=index.projects.get(editor.id);if(p)change(p,{name});else setError('项目已变化，请关闭后重新打开。');return;}
     if(editor?.kind!=='create')return;
     write(async current=>{
@@ -138,7 +169,7 @@ export function useProjectWorkspace(api:typeof Api,enabled:boolean,revision:stri
       setDirectory(old=>({...old,projects:[project,...old.projects.filter(v=>v.id!==project.id)]}));
       if(!current())return;
       if(editor.join){
-        edit({kind:'move',id:editor.join,topic:editor.topic});
+        edit({kind:'move',id:editor.join,subject:editor.subject,topic:editor.topic});
         try{await move(editor.join,project.id,current);if(current())edit(undefined);}
         catch(e){throw new Error('项目「'+project.name+'」已创建。'+(e instanceof Error?e.message:'请从列表中重新选择项目。'));}
       }else{
@@ -151,7 +182,13 @@ export function useProjectWorkspace(api:typeof Api,enabled:boolean,revision:stri
     });
   }
   return {api,enabled,page,selected,project,index,editor,folderOpen,setFolderOpen,filter,manager,epoch,busy,error,loading,reset,go,open,
-    edit:(next?:Editor)=>{setError('');edit(next);},
+    edit:(next?:Editor)=>{setError('');notify(undefined);edit(next);},
+    confirmChatModel:(id:string,modelId:string)=>{
+      setDirectory(old=>({...old,conversations:old.conversations.map(c=>c.id===id?{...c,modelId}:c)}));
+      refresh();
+    },
+    archive:(chat:ProjectChat)=>write(current=>updateChat(chat,{archived:true},current)),
+    feedback,dismiss:()=>notify(undefined),initialSessionId,
     refresh,createChat,continueSession,backToSessions,change,moveHere,startMove,save,clear:()=>setError('')};
 }
 type Space=ReturnType<typeof useProjectWorkspace>;
@@ -224,13 +261,20 @@ function ProjectDirectory({space:s}:{space:Space}){
   </section>;
 }
 
+function ChatActions({space:s,chat}:{space:Space;chat:ProjectChat}){
+  return <button type="button" className="project-chat-actions" aria-haspopup="dialog" disabled={s.busy}
+    title="对话操作" aria-label={'管理对话「'+chat.title+'」'} onClick={()=>s.edit({kind:'actions',chat})}>
+    <Ellipsis aria-hidden="true"/>
+  </button>;
+}
+
 export function ProjectPages({space:s,thread,home}:{space:Space;thread:ReactNode;home:()=>void}){
   const {page,project:p,selected}=s;
   const manager=page.kind==='sessions';
   return <>
     {s.epoch>0&&<div className="project-sessions" hidden={!manager}>
-      <SessionManager busy={s.busy} loading={s.manager.loading} sessions={s.manager.sessions} epoch={s.epoch} error={s.manager.error} onRetry={s.manager.retry}
-        projectId={s.filter||undefined} onOpen={id=>s.open(id,true)} onContinue={s.continueSession}/>
+      <SessionManager busy={s.busy} loading={s.manager.loading} sessions={s.manager.sessions} targets={s.index.list} epoch={s.epoch} error={s.manager.error} onRetry={s.manager.retry}
+        projectId={s.filter||undefined} initialSessionId={s.initialSessionId} onOpen={id=>s.open(id,true)} onContinue={s.continueSession}/>
 
     </div>}
     {(page.kind==='all'||page.kind==='history')&&<ProjectDirectory space={s}/>}
@@ -241,7 +285,12 @@ export function ProjectPages({space:s,thread,home}:{space:Space;thread:ReactNode
         <button type="button" aria-pressed={!!p.pinned} disabled={s.busy} onClick={()=>s.change(p,{pinned:!p.pinned})}><Pin/>{p.pinned?'取消置顶':'置顶'}</button></>}</header>
       {!p.legacyId&&<ProjectFolder key={p.id} api={s.api} projectId={p.id}/>}
       <header><h2>对话</h2><button type="button" disabled={s.busy} className="one-project-primary" onClick={()=>s.createChat(p)}><Plus/>新对话</button></header>
-      <div className="project-rows">{p.chats.map(c=><button key={c.id} type="button" onClick={()=>s.open(c.id)}><MessageSquare/><span>{c.title}</span>{c.codex&&<small>Codex</small>}<small>{new Date(c.updatedAt).toLocaleDateString()}</small><ChevronRight/></button>)}
+      <div className="project-rows">{p.chats.map(c=><div className="project-chat-row" key={c.id}>
+        <button type="button" title={c.title} onClick={()=>s.open(c.id)}>
+          <MessageSquare/><span>{c.title}</span><small>{new Date(c.updatedAt).toLocaleDateString()}</small>
+        </button>
+        <ChatActions space={s} chat={c}/>
+      </div>)}
         {!p.chats.length&&<p>在这里开始第一段对话，或从已有对话中点「加入项目」。</p>}</div>
     </section>}
     {page.kind==='chat'&&selected&&<div className="project-dialogue">
@@ -249,10 +298,11 @@ export function ProjectPages({space:s,thread,home}:{space:Space;thread:ReactNode
         {page.fromSessions&&<button type="button" aria-label="返回会话管理器" title="返回会话管理器" onClick={s.backToSessions}><ArrowLeft/></button>}
         {p?<button type="button" className="project-breadcrumb" title={p.name} onClick={()=>s.go({kind:'project',id:p.id})}><Folder/><span>{p.name}</span><ChevronRight/></button>:
           !page.fromSessions&&<button type="button" title="会话管理器" onClick={()=>s.go({kind:'sessions'})}><ArrowLeft/><MessagesSquare/>会话</button>}
-        <strong>{selected.title}</strong>
+        <strong title={selected.title}>{selected.title}</strong>
         {p&&!p.legacyId&&<ProjectFolderButton key={p.id} open={s.folderOpen} setOpen={s.setFolderOpen} api={s.api} projectId={p.id} name={p.name}/>}
-        <button type="button" className="project-move" aria-label={selected.folderId?'移至其他项目':'加入项目'} title={selected.folderId?'移至其他项目':'加入项目'} onClick={()=>s.startMove(selected.id)}><FolderPlus/><span>{selected.folderId?'移至':'加入项目'}</span></button>
+        {!selected.folderId&&<button type="button" className="project-move" aria-label="加入项目" title="加入项目" onClick={()=>s.startMove(selected.id)}><FolderPlus/><span>加入项目</span></button>}
         <button type="button" aria-label={p?'在当前项目新建对话':'新对话'} title="新对话" disabled={s.busy} onClick={()=>s.createChat(p)}><SquarePen/></button>
+        <ChatActions space={s} chat={selected}/>
       </header>{thread}
     </div>}
     {((page.kind==='chat'&&!selected)||(page.kind==='project'&&!p))&&<div className="project-missing">{s.loading?'正在读取…':'这条记录已经变化。'}<button type="button" onClick={home}>回到 ONE</button></div>}
@@ -286,16 +336,82 @@ function ProjectForm({space:s,rename}:{space:Space;rename?:Project}){
   </form>;
 }
 
+function ChatNameForm({space:s,chat}:{space:Space;chat:ProjectChat}){
+  const [name,setName]=useState(chat.title);
+  const valid=name.trim()!==chat.title&&!!name.trim()&&Array.from(name.trim()).length<=48;
+  return <form className="project-form" onSubmit={e=>{e.preventDefault();if(valid&&!s.busy)s.save(name.trim());}}>
+    <label>对话名称
+      <input type="text" autoComplete="off" value={name} placeholder="输入对话名称" required disabled={s.busy}
+        data-dialog-focus onFocus={e=>e.currentTarget.select()} onChange={e=>setName(e.target.value)}/>
+      {Array.from(name.trim()).length>48&&<small role="status">最多 48 个字</small>}
+    </label>
+    <button type="submit" disabled={s.busy||!valid}>{s.busy?'正在保存…':'保存'}</button>
+  </form>;
+}
+
+function ChatActionsList({space:s,chat}:{space:Space;chat:ProjectChat}){
+  return <div className="settings-choice-list project-chat-options">
+    <p>{chat.title}</p>
+    <button type="button" disabled={s.busy} onClick={()=>s.edit({kind:'rename-chat',chat})}>
+      <PenLine size={16}/>重命名对话
+    </button>
+    <button type="button" disabled={s.busy} onClick={()=>s.startMove(chat.id,chat)}>
+      <FolderPlus size={16}/>{chat.folderId?'移至其他项目':'加入项目'}
+    </button>
+    <button type="button" disabled={s.busy} onClick={()=>s.edit({kind:'archive',chat})}>
+      <Archive size={16}/>归档对话
+    </button>
+  </div>;
+}
+
+function ProjectDestinationList({space:s,editor:e}:{space:Space;editor:Editor&{kind:'move'}}){
+  const folderId=e.subject?.folderId;
+  if(!e.topic&&e.subject?.localMoveLocked)return <div className="settings-choice-list project-chat-options">
+    <p>这段对话已经用过本机文件夹，保留在原处才能接着执行。你可以选取消息，带到其他项目继续聊。</p>
+    <button type="button" disabled={s.busy} onClick={()=>s.go({kind:'sessions'},'',e.id)}>
+      <MessagesSquare size={16}/>选取消息到新对话
+    </button>
+  </div>;
+  return <div className="settings-choice-list project-chat-options">
+    {s.index.main?.id===e.id?<p>将当前话题的文字加入项目。原对话、附件和执行记录留在助理里。</p>:
+      <p>「{e.subject?.title}」的对话记录会一起移动，本机文件保留在原处。</p>}
+    <button type="button" disabled={s.busy} onClick={()=>s.edit({kind:'create',join:e.id,topic:e.topic,subject:e.subject})}>
+      <FolderPlus size={16}/>新建项目
+    </button>
+    {s.index.list.map(p=><button key={p.id} type="button" disabled={s.busy||p.id===folderId} onClick={()=>s.moveHere(e.id,p.id)}>
+      <Folder size={16}/><span>{p.name}</span>{p.id===folderId&&<small>当前项目</small>}
+    </button>)}
+    {folderId&&<button type="button" disabled={s.busy} onClick={()=>s.moveHere(e.id,null)}>移出项目，保留对话</button>}
+  </div>;
+}
+
 export function ProjectControls({space:s}:{space:Space}){
-  const {editor:e,busy}=s;
-  const notice=s.error&&<div role="alert" className="project-problem">{s.error}{e?.kind!=='create'&&<button type="button" onClick={()=>{s.clear();s.refresh();}}>重新载入</button>}<button type="button" aria-label="关闭提示" onClick={s.clear}><X size={14}/></button></div>;
-  if(!e)return notice||null;
-  return <SettingsDialog key={e.kind} title={e.kind==='move'?(s.selected?.folderId?'移至其他项目':'加入项目'):e.kind==='create'?'新建项目':'重命名项目'} onClose={()=>{if(!busy){s.edit(undefined);s.clear();}}} className="project-editor" closeDisabled={busy}>
-    {e.kind==='move'?<div className="settings-choice-list">
-      {s.index.main?.id===e.id&&<p>将当前话题的文字加入项目。原对话、附件和执行记录留在助理里。</p>}
-      <button type="button" disabled={busy} onClick={()=>s.edit({kind:'create',join:e.id,topic:e.topic})}><FolderPlus size={17}/>新建项目</button>
-      {s.index.list.map(p=><button key={p.id} type="button" disabled={busy||p.id===s.selected?.folderId} onClick={()=>s.moveHere(e.id,p.id)}>{p.name}{p.id===s.selected?.folderId?' · 当前项目':''}</button>)}
-      {s.selected?.folderId&&<button type="button" disabled={busy} onClick={()=>s.moveHere(e.id,null)}>移出项目，保留对话</button>}
-    </div>:<ProjectForm space={s} rename={e.kind==='rename'?s.index.projects.get(e.id):undefined}/>}{notice}
+  const {editor:e,busy,feedback}=s;
+  const notice=s.error&&<div role="alert" className="project-problem">
+    <span>{s.error}</span>{e?.kind!=='create'&&<button type="button" onClick={()=>{s.edit(undefined);s.refresh();}}>重新载入</button>}
+    <button type="button" aria-label="关闭提示" onClick={s.clear}><X size={14}/></button>
+  </div>;
+  if(!e)return notice||feedback&&<div role="status" className="project-problem project-success">
+    <Check aria-hidden="true" size={16}/><span>{feedback.message}</span>
+    {feedback.chat.archived?<button type="button" onClick={()=>{s.dismiss();s.open(feedback.chat.id);}}>查看归档</button>:
+      feedback.chat.id!==s.selected?.id&&<button type="button" onClick={()=>s.open(feedback.chat.id)}>打开对话</button>}
+    <button type="button" aria-label="关闭提示" onClick={s.dismiss}><X size={14}/></button>
+  </div>||null;
+  const title=e.kind==='move'?(e.subject?.folderId?'移至其他项目':'加入项目'):
+    e.kind==='create'?'新建项目':e.kind==='rename'?'重命名项目':e.kind==='actions'?'对话操作':
+    e.kind==='rename-chat'?'重命名对话':'归档对话';
+  return <SettingsDialog key={e.kind} title={title} onClose={()=>{if(!busy)s.edit(undefined);}}
+    className="project-editor" closeDisabled={busy}>
+    {e.kind==='actions'?<ChatActionsList space={s} chat={e.chat}/>:
+      e.kind==='rename-chat'?<ChatNameForm space={s} chat={e.chat}/>:
+      e.kind==='archive'?<form className="project-form" onSubmit={event=>{event.preventDefault();if(!busy)s.archive(e.chat);}}>
+        <p>将「{e.chat.title}」归档后，对话、附件和成果都会保留。你可以在「任务记录 → 查看归档」里恢复。</p>
+        <div className="project-confirm-actions">
+          <button type="button" disabled={busy} onClick={()=>s.edit(undefined)}>取消</button>
+          <button type="submit" disabled={busy}>{busy?'正在归档…':'确认归档'}</button>
+        </div>
+      </form>:e.kind==='move'?<ProjectDestinationList space={s} editor={e}/>:
+        <ProjectForm space={s} rename={e.kind==='rename'?s.index.projects.get(e.id):undefined}/>}
+    {notice}
   </SettingsDialog>;
 }

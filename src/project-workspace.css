@@ -181,3 +181,34 @@ main.one-fluid-workspace .project-dialogue>header .project-folder-button svg:las
  main.one-fluid-workspace .project-editor>header{padding:18px 18px 6px}
  main.one-fluid-workspace .project-editor .settings-dialog-body{padding:8px 18px 18px}
 }
+
+/* Dialogue actions stay inside one menu on both the project list and the conversation. */
+.project-chat-row {display:flex;align-items:center;gap:4px;min-width:0;border-bottom:1px solid var(--fluid-line)}
+main.one-fluid-workspace .project-rows .project-chat-row>button {flex:1;min-width:0;width:auto;border-bottom:0;border-radius:10px}
+main.one-fluid-workspace .project-rows .project-chat-row>button.project-chat-actions {
+  flex:0 0 36px;height:36px;padding:0;justify-content:center;color:var(--fluid-muted);
+}
+main.one-fluid-workspace .project-chat-actions:focus-visible {outline:2px solid var(--fluid-focus)}
+main.one-fluid-workspace .project-editor .project-chat-options {margin-top:0}
+main.one-fluid-workspace .project-editor .project-chat-options p {margin:0 0 10px}
+main.one-fluid-workspace .project-editor .project-chat-options>button {
+  justify-content:flex-start;gap:12px;border:0;border-radius:10px;background:transparent;
+  min-height:44px;color:var(--fluid-ink);padding:10px 12px;font:inherit;font-size:14px;white-space:normal;
+}
+.project-editor .project-chat-options>button svg,.project-editor .project-chat-options>button small {flex:none}
+.project-editor .project-chat-options>button small {margin-left:auto;color:var(--fluid-muted)}
+.project-editor .project-confirm-actions {display:flex;justify-content:flex-end;gap:8px}
+main.one-fluid-workspace .project-editor .project-confirm-actions>button[type=button] {background:none;color:inherit}
+main.one-fluid-workspace .project-editor .project-confirm-actions>button[type=button]:hover {background:var(--fluid-hover)}
+main.one-fluid-workspace .fluid-canvas>.project-problem {
+  display:flex;align-items:center;gap:8px;max-width:min(90%,560px);width:max-content;
+  background:var(--fluid-menu-fill,var(--fluid-material));padding:8px 12px;line-height:1.5;
+}
+main.one-fluid-workspace .fluid-canvas>.project-problem>svg {flex:none}
+main.one-fluid-workspace .fluid-canvas>.project-problem>button {padding:6px}
+main.one-fluid-workspace .fluid-canvas>.project-problem>button:hover {background:var(--fluid-hover)}
+main.one-fluid-workspace .project-problem>span {overflow-wrap:anywhere;min-width:0}
+@media (max-width:500px) {
+  main.one-fluid-workspace .project-rows .project-chat-row>button.project-chat-actions {flex-basis:42px;height:42px}
+  main.one-fluid-workspace .fluid-canvas>.project-problem {top:10px;gap:4px}
+}

@@ -27,22 +27,25 @@ export function taskActivity(jobs: ChatOperation[], local: ExecutionTask[]) {
 
 export const localArchivePendingMessage = '电脑还没确认这轮操作结束，暂时不能归档。打开原任务核对本机状态。';
 
+export function assertConversationIdle(db: Database, target: Conversation, action: '归档'|'重命名'|'移动') {
+  const matches = (item: { workspaceId: string; userId: string; conversationId?: string }) =>
+    item.workspaceId === target.workspaceId && item.userId === target.userId && item.conversationId === target.id;
+  const operations = (db.chatOperations ?? []).filter(matches);
+  const local = (db.executionTasks ?? []).filter(matches);
+  if (local.some(executionDeliveryPending)) {
+    throw new ChatOperationError('CHAT_CONVERSATION_BUSY', action==='归档'?localArchivePendingMessage:
+      '电脑还没确认这轮操作结束，请核对本机状态后再'+action+'。', 409);
+  }
+  const activity = taskActivity(operations.filter(o => o.workRun), local);
+  if (activity.running || activity.queued || activity.reconciling || activity.localPrepared ||
+      operations.some(o => o.status === 'pending')) {
+    throw new ChatOperationError('CHAT_CONVERSATION_BUSY', '任务还没结束，未'+action+'。点任务标题查看进度，结束后再'+action+'。', 409);
+  }
+}
+
 /** Run inside the same store mutation as the archive write. Restoring a task
  * must remain possible even for an old archive with unfinished work. */
 export function setConversationArchive(db: Database, target: Conversation, archived: boolean) {
-  if (archived && !target.archived) {
-    const matches = (item: { workspaceId: string; userId: string; conversationId?: string }) =>
-      item.workspaceId === target.workspaceId && item.userId === target.userId && item.conversationId === target.id;
-    const operations = (db.chatOperations ?? []).filter(matches);
-    const local = (db.executionTasks ?? []).filter(matches);
-    if (local.some(executionDeliveryPending)) {
-      throw new ChatOperationError('CHAT_CONVERSATION_BUSY', localArchivePendingMessage, 409);
-    }
-    const activity = taskActivity(operations.filter(o => o.workRun), local);
-    if (activity.running || activity.queued || activity.reconciling || activity.localPrepared ||
-        operations.some(o => o.status === 'pending')) {
-      throw new ChatOperationError('CHAT_CONVERSATION_BUSY', '任务还没结束，未归档。点任务标题查看进度，结束后再归档。', 409);
-    }
-  }
+  if (archived && !target.archived) assertConversationIdle(db, target, '归档');
   target.archived = archived;
 }

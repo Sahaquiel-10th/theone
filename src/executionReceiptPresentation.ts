@@ -30,6 +30,10 @@ export function executionReceiptPresentation(content: string) {
 export function executionReceiptPreview(raw:string){
   const receipt=executionReceiptPresentation(raw);
   if(!receipt)return;
+  return resultFirst(receipt);
+}
+
+export function resultFirst(receipt:{body:string}){
   let content=receipt.body;
   if(content.startsWith(completedNotice+'\n')){
     // Only a completed operation can put the result before its notice.
@@ -39,4 +43,13 @@ export function executionReceiptPreview(raw:string){
     content=[lines.join('\n'),completedNotice,location].filter(Boolean).join('\n');
   }
   return content;
+}
+
+// A model can quote a receipt in prose. Only attribute a real completed
+// round when the saved message identifier and receipt agree.
+export function executionCredit(id:string|undefined,receipt:{provenance:string;body:string}){
+  const match=receipt.provenance.match(/^(codex|local_agent) · 第 ([1-9]\d*) 轮 · ([a-zA-Z0-9_-]+)$/);
+  if(!match||!id||!receipt.body.startsWith(completedNotice+'\n'))return;
+  if(id!=='execution_receipt_'+match[3]+'_'+(Number(match[2])-1))return;
+  return match[1]==='codex'?'由 ONE 调用 Codex 执行':'由 ONE 在本机执行';
 }

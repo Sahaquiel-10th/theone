@@ -63,6 +63,20 @@ function fixture(overrides: Partial<FluidPanelInputs> = {}) {
   return { clock, controller, attention, collapsed, changes, update };
 }
 
+test('background updates stay quiet during chat, preserve manual control and do not replay after leaving a project',()=>{
+ for(const compact of [false,true]){
+  const f=fixture({compact,quietActivity:true,quietLocal:true,activitySignal:'task:running',localSignal:'a:running'});
+  f.update({activitySignal:'task:returned',localSignal:'a:completed'});
+  f.update({quietActivity:false,quietLocal:false});
+  assert.deepEqual(f.controller.snapshot(),{activityOpen:false,localOpen:false});
+  assert.equal(f.attention.length,0);
+  f.controller.open('activity');
+  assert.equal(f.controller.snapshot().activityOpen,true);
+  f.controller.toggle('activity');
+  f.update({localSignal:'a:selecting_target'});
+  assert.equal(f.controller.snapshot().localOpen,true);
+ }
+});
 test('compact workspace never opens an empty rail, including after onboarding and the last dismissal', () => {
   const f = fixture({compact:true,hasActivity:false,activitySignal:'guide:unavailable'});
   f.controller.open('activity');

@@ -176,7 +176,7 @@ export function MethodLibraryDialog({opening,api,tasks,close,changed}:Props){
    <p className="method-muted">{METHOD_KINDS[method.kind]} · 仅自己可见 · {date(method.updatedAt)} 更新</p>
    <p className="method-instructions">{method.instructions}</p>
    <div className="method-actions">
-    {!finished?<button type="button" className="primary" onClick={()=>placeItem(method)}>{isTask?'放到此任务的草稿':'放入主对话'}</button>:null}
+    {!finished?<button type="button" className="primary" onClick={()=>placeItem(method)}>{target.projectChat?'放入当前对话':isTask?'放到此任务的草稿':'放入主对话'}</button>:null}
     <button type="button" onClick={()=>{setEdits({name:method.name,instructions:method.instructions});move('edit');}}>编辑</button>
     <button type="button" onClick={()=>pickStyles(method.kind)}>设置同类偏好</button>
     <button type="button" onClick={()=>move('delete')}>删除</button>
@@ -262,7 +262,7 @@ export function MethodLibraryDialog({opening,api,tasks,close,changed}:Props){
     </nav>:screen!=='edit'&&!entry?<button type="button" className="method-back" onClick={()=>move(screen==='styles'?'preferences':'list')}><ArrowLeft size={14} aria-hidden="true"/>返回{screen==='styles'?'同类偏好':'我的做法'}</button>:null}
     {screen==='list'?<>
      <label className="method-search"><Search size={15} aria-hidden="true"/><input type="search" aria-label="搜索我的做法" placeholder="按名称或类型查找" value={query} onChange={event=>setQuery(event.target.value)}/></label>
-     <p className="method-muted">{draftText.trim()?'这次写好的要求会保留。':''}{isTask?'选用后填入当前任务，沿用该任务的上下文。换客户时请从主对话使用。':'选用后填入主对话，由你补充本次材料后发送。'}</p>
+     <p className="method-muted">{draftText.trim()?'这次写好的要求会保留。':''}{target.projectChat?'只填入当前对话的草稿，发送前可以编辑。':isTask?'选用后填入当前任务，沿用该任务的上下文。换客户时请从主对话使用。':'选用后填入主对话，由你补充本次材料后发送。'}</p>
      {items.length?<ul>{items.map(item=>card(item))}</ul>:<>
       <p>{query.trim()?'没有找到匹配的做法。可以换个名称查找。':'还没有做法。等任务交付后，在满意的那版成果旁点「保存做法」。'}</p>
       {pick?.request?<button type="button" className="method-secondary" onClick={()=>place(pick.request)}>只把本次要求放回草稿</button>:null}

@@ -1,4 +1,4 @@
-.studio-compose-tools .quick-model-trigger {
+:is(.studio-compose-tools,.project-dialogue .things-compose-destination) .quick-model-trigger {
   display:inline-flex; align-items:center; gap:4px; min-width:0; max-width:min(174px,45vw); min-height:32px;
   padding:4px 6px; border:0; border-radius:9px; background:transparent; cursor:pointer;
   color:var(--fluid-muted,var(--studio-muted)); font:inherit; font-size:12px;
@@ -18,7 +18,7 @@ dialog.quick-model-dialog {
 .quick-model-dialog button {
   color:inherit; background:transparent; border:0; padding:7px; border-radius:10px; font:inherit; cursor:pointer; text-align:left;
 }
-.quick-model-dialog .quick-model-option { width:100%; min-height:38px; padding:8px 10px; }
+.quick-model-dialog button.quick-model-option { display:flex; justify-content:space-between; width:100%; min-height:38px; padding:8px 10px; }
 .quick-model-dialog .quick-model-option span { min-width:0; }
 .quick-model-dialog small,.quick-model-dialog p { display:block; font-size:11px; color:var(--fluid-muted,#4c5d6c); }
 .quick-model-dialog p { margin:6px 4px 0; border-top:1px solid var(--fluid-line,#273a4a33); padding:9px 6px 4px; line-height:1.65; }
@@ -31,5 +31,5 @@ dialog.quick-model-dialog {
 .quick-model-dialog .quick-model-option[aria-pressed=true] { background:var(--fluid-selection,#263a5110); font-weight:550; }
 .studio-compose-tools .quick-model-trigger:focus-visible,.quick-model-dialog button:focus-visible { outline:2px solid var(--fluid-focus,currentColor); outline-offset:1px; }
 @media (max-width:650px) {
-  .studio-compose-tools .quick-model-trigger { max-width:min(140px,42vw); padding-inline:3px; }
+  :is(.studio-compose-tools,.project-dialogue .things-compose-destination) .quick-model-trigger { max-width:min(140px,42vw); padding-inline:3px; }
 }

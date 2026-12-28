@@ -6,7 +6,7 @@ export function projectTeaser(value: string, length = 36) {
 
 /** Called before appending the first accepted user message in a project chat. */
 export function nameNewProjectChat(chat: Conversation, text: string) {
-  if (!chat.projectChat || chat.title !== '新对话' || chat.messages.some(m => m.role === 'user')) return;
+  if (!chat.projectChat || chat.projectSubmissionTitle !== undefined || chat.title !== '新对话' || chat.messages.some(m => m.role === 'user')) return;
   const title = projectTeaser(text);
   if (!title || title === chat.title) return;
   chat.title = title;

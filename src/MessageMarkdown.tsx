@@ -3,7 +3,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { internalTaskId } from './taskLink';
-import { executionReceiptPresentation } from './executionReceiptPresentation';
+import { executionCredit, executionReceiptPresentation, resultFirst } from './executionReceiptPresentation';
 import { Children, isValidElement, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 function codeText(children: ReactNode): string {
@@ -53,7 +53,7 @@ function localArtifactPath(href: string | undefined): string | undefined {
 const messageUrlTransform: UrlTransform = (url, _key, node) => node.tagName === 'a' && localArtifactPath(url) ? url : defaultUrlTransform(url);
 
 /** No raw HTML and no trusted TeX commands from user/model content. */
-export function MessageMarkdown({ children, allowImages = true, privateImagesOnly = false, codeTools = false, taskLinkIds, suppressTaskLinks=false, taskLinkBase }: { children: string; allowImages?: boolean; privateImagesOnly?: boolean; codeTools?: boolean; taskLinkIds?:readonly string[]; suppressTaskLinks?:boolean; taskLinkBase?:string }) {
+export function MessageMarkdown({ children, receiptId, allowImages = true, privateImagesOnly = false, codeTools = false, taskLinkIds, suppressTaskLinks=false, taskLinkBase }: { children: string; receiptId?:string; allowImages?: boolean; privateImagesOnly?: boolean; codeTools?: boolean; taskLinkIds?:readonly string[]; suppressTaskLinks?:boolean; taskLinkBase?:string }) {
   const taskLinkKey=taskLinkIds?.join('\0')??'';
   const canonicalTasks=useMemo(()=>new Set(taskLinkKey?taskLinkKey.split('\0'):[]),[taskLinkKey]);
   // Scene/attention updates are not new content. Stable renderer identities
@@ -75,6 +75,18 @@ export function MessageMarkdown({ children, allowImages = true, privateImagesOnl
     },
   }), [allowImages, privateImagesOnly, codeTools,canonicalTasks,suppressTaskLinks,taskLinkBase]);
   const receipt = executionReceiptPresentation(children);
-  if (receipt) return <div className="one-local-feedback"><small>{receipt.headline}</small><MessageMarkdown allowImages={allowImages} privateImagesOnly={privateImagesOnly} codeTools={codeTools} taskLinkIds={taskLinkIds} suppressTaskLinks={suppressTaskLinks} taskLinkBase={taskLinkBase}>{receipt.body}</MessageMarkdown><details className="one-result-evidence"><summary>查看操作记录</summary><small>{receipt.provenance}</small>{receipt.originalBody?<pre>{receipt.originalBody}</pre>:null}{receipt.tools ? <pre>{receipt.tools}</pre> : null}</details></div>;
+  if (receipt) {
+    const credit=executionCredit(receiptId,receipt);
+    return <div className="one-local-feedback">
+      {!credit&&<small>{receipt.headline}</small>}
+      <MessageMarkdown allowImages={allowImages} privateImagesOnly={privateImagesOnly} codeTools={codeTools} taskLinkIds={taskLinkIds} suppressTaskLinks={suppressTaskLinks} taskLinkBase={taskLinkBase}>{credit?resultFirst(receipt):receipt.body}</MessageMarkdown>
+      <details className="one-result-evidence">
+        <summary>{credit&&<>{credit} · </>}查看操作记录</summary>
+        <small>{receipt.provenance}</small>
+        {receipt.originalBody?<pre>{receipt.originalBody}</pre>:null}
+        {receipt.tools?<pre>{receipt.tools}</pre>:null}
+      </details>
+    </div>;
+  }
   return <ReactMarkdown urlTransform={messageUrlTransform} components={components} remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { trust: false, strict: "ignore", maxExpand: 1000, maxSize: 20 }]]}>{children}</ReactMarkdown>;
 }

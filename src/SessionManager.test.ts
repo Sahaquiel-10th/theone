@@ -52,6 +52,20 @@ test('an incomplete or failed search never claims the account is empty',()=>{
   assert.doesNotMatch(error,/没有找到匹配|在这里找到/);
 });
 
+test('a request to copy from a specific ONE chat waits for that chat and never substitutes a recent one',()=>{
+  for(const loading of [true,false]){
+    const html=render({initialSessionId:'wanted',sessions:[row],loading});
+    assert.doesNotMatch(html,/准备一份方案|春季计划|打开原对话/);
+    assert.match(html,loading ? /正在读取 ONE 会话/ : /查看全部会话/);
+  }
+  const wanted={...row,id:'wanted',title:'指定会话',messages:[{role:'user',content:'本轮要带走的文字'}]};
+  const html=render({initialSessionId:'wanted',sessions:[row,wanted],loading:true,targets:[{id:'p',name:'正式项目'}]});
+  assert.match(html,/aria-current="true"[^]*?指定会话/);
+  const preview=html.slice(html.indexOf('class="sm-preview"'));
+  assert.match(preview,/本轮要带走的文字/);
+  assert.doesNotMatch(preview,/准备一份方案/);
+});
+
 test('available ONE rows expose a direct open action even if later pages fail',()=>{
   const html=render({sessions:[row,{...row,id:'prev',title:'以前的话题',pastTopic:true}],error:'读取中断'});
   assert.match(html,/重新加载/);

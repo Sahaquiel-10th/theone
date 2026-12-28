@@ -1,6 +1,6 @@
 import {checkExpectedProject} from './projectFolder.js';
 import {nameNewProjectChat} from './projectChatTitle.js';
-import {selectedChatModel} from './chatModelPreference.js';
+import {selectedChatModel,projectReplyModel} from './chatModelPreference.js';
 import {guideChoice,qualityStage,qualityStatus,verifyGuideChoice} from './modelQuality.js';
 import {checkGoalPlan,goalGuidance} from './goalDispatch.js';
 import {artifactIntent} from './artifactIntent.js';
@@ -134,6 +134,7 @@ import {workflowModelDiagnostic} from './workflowModelDiagnostics.js';
 import {selectWorkflowKnowledgeReferences,resolveWorkflowKnowledgeInputs,WorkflowKnowledgeInputError} from './workflowKnowledgeInputs.js';
 
 export type WorkScope = { workspaceId: string; userId: string };
+const concurrentWorkersPerOwner = 2;
 class WorkflowRecoveryPending extends Error {}
 function ownerWorkflowProgress(db:Database,s:WorkScope,operation:ChatOperation){
   const view=publicWorkflowProgress(operation.workRun,{...s,operationId:operation.id});if(!view)return;
@@ -324,6 +325,10 @@ function ids(value: unknown, max: number): string[] {
     throw new CoordinatorError("选择列表无效", 400);
   return [...new Set(value)];
 }
+export class ProjectModelChanged extends CoordinatorError {
+  constructor(){super('这段对话的模型已变化。请核对当前模型再发送，草稿已保留。',409);}
+}
+
 function modelOf(db: Database, id?: string) {
   const m = id
     ? db.models.find((m) => m.id === id)
@@ -342,7 +347,7 @@ function taskOf(db: Database, s: WorkScope, id: string) {
   if (!c) throw new CoordinatorError("事情不存在", 404);
   if (
     !c.executorProfileId &&
-    db.models.find((m) => m.id === c.modelId)?.kind !== "chat" &&
+    db.models.find((m) => m.id === projectReplyModel(c))?.kind !== "chat" &&
     !db.chatOperations?.some(o => own(o,s) && o.conversationId===id && o.workRun?.kind==='image')
   )
     throw new CoordinatorError("图片任务请沿用原执行入口", 400);
@@ -2131,6 +2136,7 @@ export class CoordinatorService {
       featureIds?: string[];
       confirmedExternal?: boolean;
       expectedProjectId?:string|null;
+      expectedModelId?:string;
       outputDestination?: 'chat' | 'notion' | 'local';
     },
     verifyKey: () => Promise<void>,
@@ -2150,6 +2156,8 @@ export class CoordinatorService {
       for(const id of directSkills)availableFeature(db,s,id);
     }
     const existingSubmission=db.chatOperations?.find(op=>own(op,s)&&op.operationId===input.operationId);
+    if(!existingSubmission&&input.expectedModelId!==undefined&&input.expectedModelId!==projectReplyModel(c))
+      throw new ProjectModelChanged();
     const previousContinuation=db.chatOperations?.find(op=>own(op,s)&&op.operationId===input.operationId&&op.conversationId===taskId&&op.requestId.startsWith('continue_'));
     if(!directSkills.length&&!input.attachmentIds?.length&&input.outputDestination!=='local'&&(previousContinuation||selectNotionLinkRecovery(db,s,{text:input.text,boundTaskId:taskId}).kind!=='none'||selectConnectionRecovery(db,s,input.text,taskId).kind!=='none')){
       const requestId=uid('continue'),scope={...s,operationId:input.operationId};
@@ -2206,7 +2214,7 @@ export class CoordinatorService {
           operationId: input.operationId,
           text: assertCoordinatorInput(input.text),
           instruction: input.text,
-          title: c.projectAutoTitle ? '新对话' : c.title,
+          title: c.projectSubmissionTitle ?? (c.projectAutoTitle ? '新对话' : c.title),
           taskId,
           executorId: c.executorProfileId || "general",
           features: directSkills,
@@ -2218,6 +2226,7 @@ export class CoordinatorService {
           attachmentIds: ids(input.attachmentIds, 5),
         },
         verifyKey,
+        existingSubmission?undefined:input.expectedModelId,
       ),
     };
   }
@@ -2572,6 +2581,7 @@ export class CoordinatorService {
       notionArticleMessageDigest?:string;
     },
     verifyKey: () => Promise<void>,
+    expectedReplyModel?:string,
   ) {
     const submittedInput=input;
     // Only an explicit, already-authorized retry may resume the same task
@@ -2585,6 +2595,8 @@ export class CoordinatorService {
     const db = await this.store.read();
     featureMember(db, s);
     const existing = input.taskId ? taskOf(db, s, input.taskId) : undefined;
+    if(existing&&expectedReplyModel!==undefined&&projectReplyModel(existing)!==expectedReplyModel)
+      throw new ProjectModelChanged();
     if(input.localExecution&&existing){
       const previous=(db.chatOperations??[]).filter(o=>own(o,s)&&o.conversationId===existing.id&&o.workRun?.localExecution).at(-1)?.workRun!.localExecution;
       if(previous){
@@ -2637,7 +2649,14 @@ export class CoordinatorService {
     const plain = executorId === 'general' && !agent && !notionTarget && !input.retrySourceJobId && !input.onboardingPractice
       && !input.localExecution && !input.directVisual && input.expectedOutput !== 'image'
       && !input.features.length && !previous?.skills.length;
-    const selectedChatId = plain ? (existing ? previous?.modelId ?? (existing.projectChat ? existing.modelId : undefined) : input.selectedChatId) : undefined;
+    // A selection in this chat only applies to a new ordinary turn. Neither
+    // earlier model snapshots nor the dedicated routes below are rewritten.
+    const selectedChatId = plain ? (existing ? existing.projectChat ? projectReplyModel(existing) : previous?.modelId : input.selectedChatId) : undefined;
+    const replySnapshot=existing?.projectChat&&plain?projectReplyModel(existing):expectedReplyModel;
+    const verifyReplyModel=(fresh:Database)=>{
+      if(input.taskId&&replySnapshot!==undefined&&projectReplyModel(taskOf(fresh,s,input.taskId))!==replySnapshot)
+        throw new ProjectModelChanged();
+    };
     const config = resolveExecutor(
       db,
       executorId,
@@ -2790,6 +2809,19 @@ export class CoordinatorService {
       else if(article||input.workflow||restoreKnowledgeWorkflow||this.deps.contextMode==='adaptive'&&!input.onboardingPractice&&!input.localExecution&&!input.directVisual&&!agent&&input.expectedOutput!=='image'&&!restore)
         workflowSpec=resolveTaskWorkflow({existingArtifact:article?{id:'existing_article'}:undefined,explicit:input.workflow??restoreKnowledgeWorkflow,requiredKnowledge:policy.required,readOnlyNotion:boundRead,notion:Boolean(notionTarget),features:skills.map(skill=>({id:skill.id,name:skill.values.name})),requiredFeatureIds,instruction:effectiveInstruction,knowledgeQuery:reuseKnowledge?previous?.workflow?.spec.steps.find(step=>step.kind==='tool'&&step.tool==='knowledge_search'&&previous.workflow!.steps.find(saved=>saved.id===step.id)?.state==='completed')?.instruction:undefined,tools:workflowTools,executorIds:this.profiles(db,s,true).map(p=>p.id),requiredTools});
     }catch(error){if(error instanceof WorkflowPlanningError)throw new OrchestrationInputError(error.message);throw error;}
+    // A direct project reply is a conversation, even when the adaptive
+    // planner wraps it in a single draft step. Select from the same bounded,
+    // material-scoped workerHistory as a regular reply. Never widen an
+    // explicit plan, a delegated task or a current-material-only request.
+    if (plain && existing?.projectChat && existing.messages.length && materialScope === 'conversation'
+        // Even an empty source list is an explicit material boundary.
+        && previous?.materialSources === undefined && !previous?.materialSource
+        && !hasMaterialCandidate(input.text, input.attachmentIds)
+        && !input.workflow && !templatePlan && !input.originConversationId && !input.originMessageId
+        && !input.parentOperationId && !input.dependsOnOperationIds?.length
+        && workflowSpec?.steps.length === 1 && workflowSpec.steps[0].kind === 'model') {
+      workflowSpec.steps[0].historyCount = 20;
+    }
     const workflowModels:NonNullable<WorkRun['workflowModels']>={};
     for(const step of workflowSpec?.steps??[])if(step.kind==='model'){
       const chosen=step.executorId?resolveExecutor(db,step.executorId,config.model,selectedChatId?'selected-chat':undefined):config;
@@ -2846,6 +2878,7 @@ export class CoordinatorService {
     };
     const beforeWorkerClaim=(d:Database)=>{
         featureMember(d, s);
+        verifyReplyModel(d);
         if(article&&!existingNotionArticle(d,s,article.source.conversationId,article.source))throw new CoordinatorError('原文章暂时无法完整读取，尚未保存。',409);
         verifyRetry(d);
         verifyTemplate(d);
@@ -2869,6 +2902,7 @@ export class CoordinatorService {
     try {
       return await this.store.mutate((d) => {
         featureMember(d, s);
+        verifyReplyModel(d);
         verifyRetry(d);
         verifyTemplate(d);
         verifyPractice(d);
@@ -3080,13 +3114,6 @@ export class CoordinatorService {
       });
     const db = await this.store.read();
     featureMember(db, s);
-    const running = (db.chatOperations ?? []).filter(
-      (o) =>
-        own(o, s) &&
-        o.workRun &&
-        o.status === "pending" &&
-        o.workRun.state === "running",
-    );
     await this.store.mutate(d=>{
       for(const op of d.chatOperations??[])if(own(op,s)&&op.workRun&&['queued','prepared'].includes(op.workRun.state)&&op.workRun.dependsOnOperationIds?.length){
         const state=dependencyState(d,s,op.workRun.dependsOnOperationIds);
@@ -3117,7 +3144,13 @@ export class CoordinatorService {
         readyDb.conversations.some(c => c.id === o.conversationId && own(c,s) && !c.workPaused && !c.archived) &&
         dependencyState(readyDb,s,o.workRun.dependsOnOperationIds)==='ready',
     );
-    let slots = Math.max(0, 2 - running.length);
+    // A state refresh and an acknowledgement can wake the same queue before
+    // execute() commits. Count the in-memory claims as well as durable runs,
+    // using the same snapshot as the queue and only this user and workspace.
+    const running = (readyDb.chatOperations ?? []).filter(o => own(o, s) && o.status === 'pending' &&
+      o.workRun && (o.workRun.state === 'running' || this.active.has(o.id)));
+    const available = Math.max(0, concurrentWorkersPerOwner - running.length);
+    let slots = available;
     const ids = new Set(running.map((o) => o.conversationId));
     for (const op of queue) {
       if (slots <= 0 || this.active.size >= 8) break;
@@ -3129,7 +3162,7 @@ export class CoordinatorService {
         .finally(() => this.active.delete(op.id))
         .catch(() => {});
     }
-    return { started: 2 - running.length - slots };
+    return { started: available - slots };
   }
   private async describeProgress(s:WorkScope,op:ChatOperation,facts:TaskReportFacts,verify:()=>Promise<void>){
     const fallback=taskReportFallback(facts);
@@ -3167,16 +3200,13 @@ export class CoordinatorService {
         );
         if (!o || o.status !== "pending" || o.workRun!.state !== "queued")
           throw new CoordinatorError("任务状态已变化");
-        if (
-          d.chatOperations?.some(
-            (x) =>
-              x.id !== id &&
-              own(x, s) &&
-              x.conversationId === o.conversationId &&
-              x.workRun?.state === "running",
-          )
-        )
+        // The store is authoritative if another runner claimed a slot since
+        // the scan. Leave this job queued for the next wake, without billing.
+        const running = d.chatOperations!.filter(x => own(x, s) && x.workRun?.state === 'running');
+        if (running.some(x => x.conversationId === o.conversationId))
           throw new CoordinatorError("这件事已在执行");
+        if (running.filter(x => x.status === 'pending').length >= concurrentWorkersPerOwner)
+          throw new CoordinatorError('已有其他任务在执行，这件事仍在排队。', 409);
         if(o.workRun!.parentOperationId){
           const parent=d.chatOperations?.find(parent=>own(parent,s)&&!parent.workRun&&parent.operationId===o.workRun!.parentOperationId);
           if(parent?.status==='pending')throw new CoordinatorError('本轮交接还在整理，尚未启动这一步。',409);

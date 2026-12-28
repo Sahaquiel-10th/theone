@@ -1,0 +1,17 @@
+/* Quiet progress never replaces the composer or introduces a second dock. */
+main.one-fluid-workspace.one-shell.one-studio .studio-composer .one-assistant-progress {
+  display:flex; align-items:center; align-self:flex-start; gap:8px;
+  margin:0 0 6px; padding:4px 10px; min-height:26px; max-width:100%;
+  background:transparent; color:var(--fluid-muted); border:0; border-radius:10px;
+  font:inherit; font-size:12px; line-height:1.45; white-space:nowrap;
+}
+main.one-fluid-workspace.one-shell.one-studio .studio-composer .one-assistant-progress:hover {
+  color:var(--fluid-ink); background:var(--fluid-hover);
+}
+.one-assistant-progress span:nth-child(3) {text-decoration:underline;text-underline-offset:3px}
+.one-assistant-progress small {font-size:inherit;overflow:hidden;text-overflow:ellipsis}
+.one-fluid-workspace .fluid-rail-bottom .one-work-count {
+  font-size:11px; color:inherit; min-width:20px; text-align:center;
+  margin-inline-start:auto; padding:0 5px; border:1px solid currentColor; border-radius:9px;
+}
+.one-fluid-workspace[data-sidebar-open="false"] .one-work-count {display:none}

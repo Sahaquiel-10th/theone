@@ -1,15 +1,18 @@
 import { useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowUpRight, ChevronDown, ChevronUp, FilePlus2, FolderOpen, MessageSquareText, Search, X } from 'lucide-react';
-import { COORDINATOR_MAX_INPUT_CHARS } from './coordinatorInput';
 import {
-  canOpenCodex, localTitle, searchSessions, sessionKey, sessionLimit, sessionQuote, sessionSize, sources, textLimit, visibleMessage,
-  type ImportResult, type ImportSource, type LocalSession, type OneSession, type Session, type SourceFilter,
+  canOpenCodex, initialSessionTarget, localTitle, sameSessionMessage, searchSessions, sessionDraft, sessionKey,
+  sessionLimit, sessionSize, sessionTargets, sources, textLimit, visibleMessage,
+  type ImportResult, type ImportSource, type LocalSession, type OneSession, type Session, type SessionMessage,
+  type SessionTarget, type SourceFilter,
 } from './sessionManagerData';
 import './session-manager.css';
 
 type Props = {
   sessions: OneSession[];
   projectId?: string;
+  initialSessionId?: string;
+  targets?: readonly SessionTarget[];
   epoch?: number;
   error?: string;
   onRetry?: () => void;
@@ -89,7 +92,7 @@ function ImportPanel({ initial, paste, setPaste, onAdd, onCancel }: {
 
   return <div className="sm-import">
     <h3>添加本机会话</h3>
-    <p>只在当前页面读取。刷新或退出后清空，原文件始终保留。</p>
+    <p>只在当前页面读取，刷新或退出后清空。勾选的文字可以带到 ONE，发送后才保存到对话。</p>
     <div className="sm-sources" role="group" aria-label="添加来源">
       {(['codex', 'deepseek', 'doubao'] as const).map(s => <button type="button" key={s} aria-pressed={source === s}
         disabled={busy} onClick={() => { setSource(s); setProblem(''); }}>{sources[s]}</button>)}
@@ -124,15 +127,16 @@ function ImportPanel({ initial, paste, setPaste, onAdd, onCancel }: {
 
 type Result = ReturnType<typeof searchSessions>[number];
 
-function SessionPreview({ result, term, projectId, onOpen, onContinue, busy, back, remove, pin }: Pick<Props, 'onOpen' | 'onContinue' | 'busy' | 'projectId'> & {
+function SessionPreview({ result, term, projectId, destinations, onOpen, onContinue, busy, back, remove, pin }: Pick<Props, 'onOpen' | 'onContinue' | 'busy' | 'projectId'> & {
+  destinations: ReadonlyMap<string,string>;
   result: Result; term: string; back: () => void; remove: () => void; pin: () => void;
 }) {
   const { session, matches } = result;
   const { messages } = session;
-  const destination = projectId && session.source === 'one' && session.projectId === projectId ? projectId : undefined;
+  const [destination, setDestination] = useState('');
   const [match, setMatch] = useState(0);
   const [launched, setLaunched] = useState(false);
-  const [chosen, setChosen] = useState(new Map<number, string>());
+  const [chosen, setChosen] = useState(new Map<number, SessionMessage>());
   const [older, setOlder] = useState(0);
   const [newer, setNewer] = useState(0);
   const position = Math.min(match, Math.max(0, matches.length - 1));
@@ -152,18 +156,16 @@ function SessionPreview({ result, term, projectId, onOpen, onContinue, busy, bac
     setNewer(0);
     setMatch((position + direction + matches.length) % matches.length);
   }
-  function toggle(index: number, content: string) {
+  function toggle(index: number, message: SessionMessage) {
+    if (!chosen.size) setDestination(initialSessionTarget(destinations, session, projectId));
     setChosen(previous => {
       const next = new Map(previous);
-      if (next.get(index) === content) next.delete(index);
-      else next.set(index, content);
+      if (sameSessionMessage(next.get(index), message)) next.delete(index);
+      else next.set(index, message);
       return next;
     });
   }
-  // A background refresh must never substitute another message under a checked box.
-  const selected = messages.filter((m, i) => chosen.get(i) === m.content && visibleMessage(m));
-  const quote = sessionQuote(session.source, selected);
-  const tooLong = quote.length >= COORDINATOR_MAX_INPUT_CHARS;
+  const draft = sessionDraft(session, chosen, destinations, destination);
   const titleId = useId();
 
   // Keep the current preview while later pages reorder search results.
@@ -175,7 +177,7 @@ function SessionPreview({ result, term, projectId, onOpen, onContinue, busy, bac
         <h3 id={titleId} title={session.title}>{session.title}</h3>
       </div>
       {session.source === 'one' && !session.pastTopic && <button type="button" className="sm-primary" onClick={() => onOpen(session.id)}>打开原对话<ArrowUpRight/></button>}
-      {canOpenCodex(session) && <a className="sm-primary" href={'codex://threads/' + session.id} onClick={() => setLaunched(true)} title="需要本机已安装 Codex，且能访问原会话">在 Codex 打开<ArrowUpRight/></a>}
+      {canOpenCodex(session) && <a href={'codex://threads/' + session.id} onClick={() => setLaunched(true)} title="需要本机已安装 Codex，且能访问原会话">在 Codex 打开<ArrowUpRight/></a>}
     </div>
     {launched && <div className="sm-notice" role="status">
       如果没有跳转，请确认本机已安装 Codex 且保留了原会话。也可以勾选消息在 ONE 继续。
@@ -193,10 +195,10 @@ function SessionPreview({ result, term, projectId, onOpen, onContinue, busy, bac
       {messages.slice(start, end).map((message, i) => {
         if (!visibleMessage(message)) return null;
         const index = i + start;
-        const checked = chosen.get(index) === message.content;
+        const checked = sameSessionMessage(chosen.get(index), message);
         return <div key={index} ref={index === focusIndex ? focusRef : undefined} className="sm-message" data-checked={checked}>
           <label>
-            <input type="checkbox" checked={checked} aria-label={'引用第 ' + (index + 1) + ' 条消息'} onChange={() => toggle(index, message.content)} />
+            <input type="checkbox" checked={checked} disabled={busy} aria-label={'引用第 ' + (index + 1) + ' 条消息'} onChange={() => toggle(index, message)} />
             {session.source === 'doubao' ? '摘录' : message.role === 'user' ? '你' : sources[session.source]}
           </label>
           <p><Highlight content={message.content} term={term}/></p>
@@ -205,19 +207,32 @@ function SessionPreview({ result, term, projectId, onOpen, onContinue, busy, bac
       {!messages.some(visibleMessage) && <p>这里暂时没有可预览的文字。打开原对话查看文件和进度。</p>}
       {end < messages.length && <button type="button" className="sm-light" onClick={() => setNewer(n => n + 25)}>查看更多消息</button>}
     </div>
-    <div className="sm-footer">
-      <small role="status">{tooLong ? '内容较长，请少选几条或复制需要的片段。' : selected.length ?
-        (destination ? '将填入「' + session.projectName + '」的新对话草稿。' : '只填入独立对话的草稿，发送前可以编辑。') : session.pastTopic ? '这是以前的话题，勾选消息后可以在新对话中继续。' : '勾选消息，带到新对话。'}</small>
-      {!selected.length && session.source !== 'one' && <button type="button" className="sm-light" onClick={remove}>从列表移除</button>}
-      {!!selected.length && <>
-        <button type="button" className="sm-light" onClick={() => setChosen(new Map())}>取消选择</button>
-        <button type="button" className="sm-primary" disabled={tooLong || busy} onClick={() => onContinue(quote, destination)}>{busy ? "正在创建…" : "带入新对话（" + selected.length + "）"}</button>
-      </>}
-    </div>
+    {chosen.size ? <div className="sm-footer sm-selection">
+      <small role={draft.error ? 'alert' : 'status'}>{draft.error || '来自 ' + sources[session.source] + ' · 仅将勾选的文字放入草稿，不会自动发送。'}</small>
+      <label className="sm-destination">带到
+        <select aria-label="新对话位置" value={destination} disabled={busy} onChange={e => setDestination(e.target.value)}>
+          <option value="">独立对话</option>
+          {destination && !destinations.has(destination) && <option disabled value={destination}>请重新选择</option>}
+          {!!destinations.size && <optgroup label="项目">
+            {[...destinations].map(([id, name]) => <option key={id} value={id}>{name}
+              {id === projectId ? '（当前项目）' : session.source === 'one' && id === session.projectId ? '（原项目）' : ''}</option>)}
+          </optgroup>}
+        </select>
+      </label>
+      <button type="button" disabled={busy} className="sm-light" onClick={() => setChosen(new Map())}>取消选择</button>
+      <button type="button" className="sm-primary" disabled={!draft.text || busy}
+        onClick={() => { if (draft.text && !busy) onContinue(draft.text, destination || undefined); }}>
+        {busy ? '正在创建…' : '带入新对话（' + chosen.size + '）'}
+      </button>
+    </div> : <div className="sm-footer">
+      <small role="status">{session.pastTopic ? '这是以前的话题，勾选消息后可以在新对话中继续。' :
+        destinations.size ? '勾选消息，选择要接着聊的项目。' : '勾选消息，在 ONE 新对话里继续。'}</small>
+      {session.source !== 'one' && <button type="button" className="sm-light" onClick={remove}>从列表移除</button>}
+    </div>}
   </section>;
 }
 
-export default function SessionManager({ sessions, projectId, epoch, error, onRetry, onOpen, onContinue, busy, loading }: Props) {
+export default function SessionManager({ sessions, targets, projectId, initialSessionId, epoch, error, onRetry, onOpen, onContinue, busy, loading }: Props) {
   const [local, setLocal] = useState<LocalSession[]>([]);
   const [importing, setImporting] = useState(false);
   const [paste, setPaste] = useState('');
@@ -225,18 +240,22 @@ export default function SessionManager({ sessions, projectId, epoch, error, onRe
   const term = useDeferredValue(query.trim());
   const [source, setSource] = useState<SourceFilter>('all');
   const [project, setProject] = useState(projectId || '');
-  const [picked, setPicked] = useState('');
+  const initialPick = initialSessionId ? 'one/' + initialSessionId : '';
+  const [picked, setPicked] = useState(initialPick);
   const [notice, setNotice] = useState('');
   const [limit, setLimit] = useState(40);
   const list = useRef<HTMLDivElement>(null);
 
   const all = useMemo(() => [...sessions.map(s => ({ ...s, source: 'one' as const })), ...local], [sessions, local]);
   const projects = useMemo(() => new Map(sessions.filter(s => s.projectId).map(s => [s.projectId!, s.projectName || '未命名项目'])), [sessions]);
+  const destinations = useMemo(() => sessionTargets(targets ?? []), [targets]);
   const results = useMemo(() => searchSessions(all, source, project, term), [all, source, project, term]);
-  const current = results.find(r => sessionKey(r.session) === picked) ?? results[0];
+  // A targeted handoff can arrive before the matching page. Never fall back
+  // to the most recent conversation or a local import with the same ID.
+  const current = picked ? results.find(r => sessionKey(r.session) === picked) : results[0];
 
-  function reset(nextProject = '') {
-    setPicked('');
+  function reset(nextProject = '', nextPick = '') {
+    setPicked(nextPick);
     setQuery('');
     setSource('all');
     setProject(nextProject);
@@ -246,8 +265,8 @@ export default function SessionManager({ sessions, projectId, epoch, error, onRe
   // imports or a paste in progress. Back from a preview keeps the search.
   useLayoutEffect(() => {
     setImporting(false);
-    reset(projectId);
-  }, [projectId, epoch]);
+    reset(projectId, initialPick);
+  }, [projectId, epoch, initialPick]);
   useEffect(() => { setLimit(40); if (list.current) list.current.scrollTop = 0; }, [project, term, source, epoch]);
 
   function add(result: ImportResult) {
@@ -278,6 +297,7 @@ export default function SessionManager({ sessions, projectId, epoch, error, onRe
   }
 
   function removeCurrent() {
+    if (!current || current.session.source === 'one') return;
     setLocal(local.filter(s => sessionKey(s) !== sessionKey(current.session)));
     setPicked('');
     setNotice('已从本机列表移除，原文件保留。');
@@ -339,9 +359,14 @@ export default function SessionManager({ sessions, projectId, epoch, error, onRe
             {limit < results.length && <button type="button" className="sm-light" onClick={() => setLimit(n => n + 40)}>显示更多会话</button>}
           </div>
         </div>
-        <SessionPreview key={JSON.stringify([sessionKey(current.session), term])} result={current} term={term} projectId={project} onOpen={onOpen}
+        <SessionPreview key={JSON.stringify([sessionKey(current.session), term, epoch])} result={current} term={term}
+          projectId={projectId} destinations={destinations} onOpen={onOpen}
           onContinue={onContinue} busy={busy} back={() => setPicked('')} remove={removeCurrent} pin={() => setPicked(sessionKey(current.session))}/>
       </div> : checking ? <div className="sm-empty" role="status">正在读取 ONE 会话…</div>
+        : picked ? <div className="sm-empty">
+          <h3>{error ? '暂时没能打开选中的会话' : '这段会话已变化或无法访问'}</h3>
+          <button type="button" onClick={() => reset()}>查看全部会话</button>
+        </div>
         : error && !all.length ? null : <div className="sm-empty">
         <MessageSquareText/>
         <h3>{error ? '已读取的会话中没有匹配项' : all.length ? '没有找到匹配的会话' : '在这里找到曾经聊过的事'}</h3>

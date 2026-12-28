@@ -90,6 +90,7 @@ test('default workflow keeps a 10k original through two appends and a brief, the
  await f.submit('lineage_append_third',third,3,'conversation');assertSources(f.actual[2],['A','B','C']);
  const before=f.routerCalls();await f.submit('lineage_brief_followup','继续沿用已选原始材料，把三份材料的比较分析写得口语一点，不更换材料。',4,'conversation');
  assertSources(f.actual[3],['A','B','C']);assert.equal(f.routerCalls(),before,'a short known clarification does not buy another routing round');
+ assert.doesNotMatch(JSON.stringify(f.actual[3]),/轮的合成分析正文/,'a material-only follow-up must not attach old analyses');
  await f.submit('lineage_replace_all',replacement,5,'current');assertSources(f.actual[4],['D'],['A','B','C']);
 });
 

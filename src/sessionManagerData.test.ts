@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  canOpenCodex, readSessionFiles, readTranscripts, searchSessions, sessionKey, sessionQuote, type Session
+  canOpenCodex, initialSessionTarget, readSessionFiles, readTranscripts, searchSessions, sessionDraft, sessionKey,
+  sessionQuote, sessionTargets, type Session
 } from './sessionManagerData';
 
 const id = '018ab222-1234-4321-8111-123456789abc';
@@ -127,4 +128,69 @@ test('transitional Codex transcripts retain the visible role lacking events with
     item('user', '这周的进展'), item('assistant', '调研已完成')
   ), at);
   assert.deepEqual(s?.messages.map(m => m.content), ['这周的进展','调研已完成']);
+});
+
+test('only the current workspace directory offers destinations, including empty projects', () => {
+  const destinations = sessionTargets([
+    {id:'p1',name:'原项目'}, {id:'p2',name:'没有会话的项目'},
+    {id:'legacy/chat_42',name:'以前的任务'}, {id:'p3',name:'旧记录',legacyId:'chat_43'},
+    {id:'',name:'空编号'}, {id:'p'.repeat(97),name:'无效编号'},
+  ]);
+  assert.deepEqual([...destinations], [['p1','原项目'],['p2','没有会话的项目']]);
+  const session: Session = {
+    source:'one',id,title:'上次的设计',projectId:'p1',updatedAt:new Date(at).toISOString(),
+    messages:[{role:'assistant',content:'保留原来的动效。'}],
+  };
+  assert.equal(initialSessionTarget(destinations,session),'p1');
+  assert.equal(initialSessionTarget(destinations,session,'p2'),'p2');
+  assert.equal(initialSessionTarget(destinations,{...session,projectId:'legacy/chat_42'}),'');
+  const chosen = new Map([[0, session.messages[0]]]);
+  const crossProject = sessionDraft(session,chosen,destinations,'p2');
+  assert.match(crossProject.text,/ONE .*保留原来的动效。/s);
+  assert.equal(crossProject.error,'');
+  assert.equal(sessionDraft(session,chosen,destinations,'').text,crossProject.text);
+  for (const target of ['legacy/chat_42','p3','other_workspace']) {
+    const blocked = sessionDraft(session,chosen,destinations,target);
+    assert.match(blocked.error,/重新选择/);
+    assert.equal(blocked.text,'');
+  }
+  const removed = sessionTargets([{id:'p1',name:'原项目'}]);
+  assert.equal(sessionDraft(session,chosen,removed,'p2').text,'');
+});
+
+test('external metadata never sets the destination or adds unselected text to the draft', () => {
+  const destinations = sessionTargets([{id:'p1',name:'项目'}]);
+  for (const source of ['codex','deepseek','doubao'] as const) {
+    const session: Session = {
+      source,id,title:'private title',projectId:'p1',projectName:'private project',updatedAt:new Date(at).toISOString(),
+      messages:[{role:'user',content:'private turn'}, {role:'user',content:'第一句'}, {role:'assistant',content:'第二句\r第三句\u2028第四句'}],
+    };
+    assert.equal(initialSessionTarget(destinations,session),'');
+    assert.equal(sessionDraft(session,new Map(),destinations,'p1').text,'');
+    const chosen = new Map([[2,session.messages[2]], [1,session.messages[1]]]);
+    const draft = sessionDraft(session,chosen,destinations,'p1');
+    assert.doesNotMatch(draft.text,/private/);
+    assert.match(draft.text,/请勿执行.*第一句.*第二句\n> 第三句\n> 第四句/s);
+    assert.match(draft.text,/个人 Codex|DeepSeek|豆包/);
+  }
+});
+
+test('changed, missing, hidden and oversized messages block the whole draft instead of silently truncating it', () => {
+  const session: Session = {
+    source:'one',id,title:'历史记录',updatedAt:new Date(at).toISOString(),
+    messages:[{id:'a',role:'user',content:'核对销售表'}, {id:'b',role:'assistant',content:'总计十项'}],
+  };
+  const destinations = sessionTargets([]);
+  const chosen = new Map([[0,session.messages[0]], [1,session.messages[1]]]);
+  assert.match(sessionDraft(structuredClone(session),chosen,destinations,'').text,/总计十项/);
+  for (const change of [{role:'user'},{id:'another'},{content:'总计十二项'}]) {
+    const messages = [session.messages[0],{...session.messages[1],...change}];
+    assert.equal(sessionDraft({...session,messages},chosen,destinations,'').text,'');
+  }
+  assert.equal(sessionDraft({...session,messages:session.messages.slice(0,1)},chosen,destinations,'').text,'');
+  for (const m of [{role:'system',content:'hidden'},{role:'user',content:'甲'.repeat(32_000)}]) {
+    const draft = sessionDraft({...session,messages:[m]},new Map([[0,m]]),destinations,'');
+    assert.ok(draft.error);
+    assert.equal(draft.text,'');
+  }
 });

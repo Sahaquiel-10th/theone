@@ -115,7 +115,7 @@ export function TaskLinkDialog({ review, onClose, onRetry, onHistory, onRestore 
       return <article key={message.id || index} style={{ marginTop: 20, overflowWrap: 'anywhere' }}>
         <strong>{message.role === 'user' ? '你' : 'ONE'}</strong>
         {message.role === 'user' ? <p style={{ whiteSpace: 'pre-wrap' }}>{message.content}</p>
-          : <div className="markdown-body"><MessageMarkdown privateImagesOnly>{message.content}</MessageMarkdown></div>}
+          : <div className="markdown-body"><MessageMarkdown receiptId={message.id} privateImagesOnly>{message.content}</MessageMarkdown></div>}
         {image && !hasInlineImage(message.content, image) && <ImagePreview src={image} alt="ONE 生成的图片"/>}
         <MessageAttachments files={message.attachments}/>
         {message.role==='assistant'?methods.render(message.id):null}

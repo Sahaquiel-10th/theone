@@ -6,6 +6,7 @@ import type { Database, Conversation, ExecutionTask } from './types.js';
 import type { Store } from './db.js';
 import { installProjectRoutes, checkLocalProjectChange } from './projectRoutes.js';
 import { FeatureConfigError } from './officialFeatures.js';
+import { ChatOperationError } from './chatOperations.js';
 import { CoordinatorService } from './coordinatorService.js';
 import { saveExecutionInput } from './executionService.js';
 import { defaultTaskValues, updateTaskConfig } from './aiTaskConfig.js';
@@ -51,7 +52,7 @@ async function fixture(t: TestContext) {
     next();
   }], store);
   app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    res.status(err instanceof FeatureConfigError ? err.status : 500).json({error: err.message});
+    res.status(err instanceof FeatureConfigError || err instanceof ChatOperationError ? err.status : 500).json({error: err.message});
   });
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -72,11 +73,12 @@ test('project metadata and session history use exact owner and Key even for an a
   const {base, call, db} = await fixture(t);
   assert.equal((await fetch(base)).status, 428);
   db.conversations[0].messages.push({role: 'system', content: 'private-prompt', createdAt: '2026-01-03'});
-  db.executionTasks.push({...teammate, conversationId: 'legacy', provider: 'codex'} as ExecutionTask);
+  db.executionTasks.push({...teammate, conversationId: 'legacy', provider: 'codex', status:'completed'} as ExecutionTask);
   const metadata = await call('?workspaceId=wb&userId=bob');
   assert.deepEqual(metadata.projects, []);
   assert.equal(metadata.conversations.length, 1);
   assert.equal(metadata.conversations[0].codex, false);
+  assert.equal(metadata.conversations[0].localMoveLocked, undefined);
   assert.equal(metadata.conversations[0].lastUserAt, '2026-01-01');
   assert.deepEqual(metadata.conversations[0].messages, []);
   const content = await call('?messages=1&workspaceId=wb');
@@ -164,6 +166,7 @@ test('active work and bound local history cannot be silently transferred to a di
   local.status = 'completed';
   await call('/chats/legacy', 'PATCH', {folderId: project.id}, 409);
   assert.equal((await call()).conversations[0].codex, true);
+  assert.equal((await call()).conversations[0].localMoveLocked, true);
   local.status = 'failed';
   delete local.providerThreadId;
   local.executionSafetyHold = 'launcher_interrupted';
@@ -202,6 +205,67 @@ test('main topics are readable as separate session groups, never independently m
   await call('/chats/' + main.id, 'PATCH', {folderId: project.id}, 409);
 });
 
+function expectedRow(row:Conversation) {
+  return {title:row.title,updatedAt:row.updatedAt,folderId:row.folderId??null};
+}
+
+test('project chat actions check scope, the visible revision and exactly one change before modifying any data',async t=>{
+  const {call,db}=await fixture(t);
+  const source=db.conversations[0];
+  const expected=expectedRow(source);
+  for(const outside of ['team','foreign']){
+    await call('/chats/'+outside,'PATCH',{title:'改名',expected},404);
+    await call('/chats/'+outside,'PATCH',{archived:true,expected},404);
+    await call('/chats/legacy','PATCH',{folderId:outside,expected},404);
+  }
+  for(const title of [' ',5,'长'.repeat(49),'多\n行','a\u202eb'])await call('/chats/legacy','PATCH',{title,expected},400);
+  for(const body of [{title:'改名',archived:true},{title:'改名',folderId:null},{archived:false},{archived:true,userId:'bob'}])
+    await call('/chats/legacy','PATCH',{...body,expected},400);
+  await call('/chats/legacy','PATCH',{title:'改名'},409);
+  await call('/chats/legacy','PATCH',{title:'另一个项目',expected:{...expected,folderId:'foreign'}},409);
+  source.coordinatorMain=true;
+  await call('/chats/legacy','PATCH',{archived:true,expected},409);
+  source.coordinatorMain=false;
+  assert.equal(source.title,'legacy');
+  assert.equal(source.archived,false);
+  assert.equal(source.folderId,undefined);
+  db.workspaceMembers[0].status='disabled';
+  await call('/chats/legacy','PATCH',{archived:true,expected},403);
+});
+
+test('rename, move and archive preserve all messages and block stale edits, active jobs and local uncertainty',async t=>{
+  const {call,db}=await fixture(t);
+  const path='/chats/legacy';
+  const source=db.conversations[0];
+  const {project}=await call('','POST',{name:'素材'});
+  source.messages[0].attachments=[{id:'doc',originalName:'文件',mimeType:'text/plain',kind:'text',size:8}];
+  const messages=structuredClone(source.messages);
+  const expected=expectedRow(source);
+  for(const body of [{title:'改名'},{archived:true},{folderId:project.id}]){
+    db.chatOperations=[{...scope,conversationId:source.id,status:'pending'} as NonNullable<Database['chatOperations']>[number]];
+    await call(path,'PATCH',{...body,expected},409);
+    db.chatOperations=[];
+    db.executionTasks=[{...scope,conversationId:source.id,provider:'codex',status:'failed',executionSafetyHold:'launcher_interrupted'} as ExecutionTask];
+    await call(path,'PATCH',{...body,expected},409);
+    db.executionTasks=[];
+    assert.deepEqual(expectedRow(source),expected);
+    assert.equal(source.archived,false);
+  }
+  const named=await call(path,'PATCH',{title:'  设计说明  ',expected});
+  assert.equal(named.conversation.title,'设计说明');
+  assert.deepEqual(named.conversation.messages,[]);
+  await call(path,'PATCH',{archived:true,expected},409);
+  const moved=await call(path,'PATCH',{folderId:project.id,expected:expectedRow(named.conversation)});
+  assert.equal(moved.conversation.folderId,project.id);
+  await call(path,'PATCH',{folderId:null,expected:expectedRow(named.conversation)},409);
+  const archived=await call(path,'PATCH',{archived:true,expected:expectedRow(moved.conversation)});
+  assert.equal(archived.conversation.archived,true);
+  assert.equal(source.folderId,project.id);
+  assert.deepEqual(source.messages,messages);
+  await call(path,'PATCH',{title:'不应更改',expected:expectedRow(source)},409);
+  assert.equal(source.title,'设计说明');
+});
+
 test('stable full-history cursor cannot skip conversations when background activity changes recency', async t => {
   const {db, call} = await fixture(t);
   db.conversations.push(...Array.from({length: 45}, (_, i) => chat('chat-' + i, {archived: i === 10})));
@@ -217,7 +281,7 @@ test('stable full-history cursor cannot skip conversations when background activ
   assert.equal((await call()).conversations.length, 46);
 });
 
-async function workerFixture(t: TestContext) {
+async function workerFixture(t: TestContext, contextMode: 'legacy' | 'adaptive' = 'legacy') {
   const {db, call, store} = await fixture(t);
   Object.assign(db, {
     settings: {safetyRules: '合成测试', rechargeCnyPerPower: 7}, knowledgeConnections: [], auditLogs: [],
@@ -238,6 +302,7 @@ async function workerFixture(t: TestContext) {
     content, finishReason: 'stop', toolCalls: [], usage: {inputTokens: 5, outputTokens: 5, totalTokens: 10, source: 'provider'},
   });
   const service = new CoordinatorService(store, {recallWithDiagnostics: async () => { throw Error('unexpected knowledge access'); }}, {
+    contextMode,
     modelCall: async (model, messages) => {
       calls.push({model: model.id, messages: JSON.stringify(messages)});
       return result(JSON.stringify({outcome: 'completed', content: '合成回复中的暗号为青鸟。', summary: '合成测试已完成。'}));
@@ -261,6 +326,23 @@ async function workerFixture(t: TestContext) {
   }
   return {db, call, service, key, id, calls, waitForRound};
 }
+
+test('renaming a manually titled project never invalidates an accepted direct operation or overwrites its messages', async t=>{
+  const {db,call,service,key,id,calls,waitForRound}=await workerFixture(t);
+  const row=db.conversations.find(c=>c.id===id)!;
+  row.title='品牌语言';
+  const input={operationId:'qa_manual_title_first_send',text:'请为海报配一段文案'};
+  await service.direct(scope,id,input,key);
+  await waitForRound(1);
+  const messages=structuredClone(row.messages);
+  for(const title of ['首稿','新对话']){
+    await call('/chats/'+id,'PATCH',{title,expected:expectedRow(row)});
+    assert.equal((await service.direct(scope,id,input,key)).taskId,id);
+    assert.equal(calls.length,1);
+    assert.deepEqual(row.messages,messages);
+    assert.equal((await call()).conversations.find((c:Conversation)=>c.id===id).title,title);
+  }
+});
 
 test('new project conversation first send keeps selected model, current identity, title and round continuity', async t => {
   const {db, call, service, key, id, calls, waitForRound} = await workerFixture(t);
@@ -406,4 +488,76 @@ test('a first local execution names only its own project conversation and preser
   assert.equal(chat.title, '请在电脑上 整理十二月的报表');
   assert.equal(chat.messages.length, 2);
   assert.equal(db.conversations[0].title, 'legacy');
+});
+
+for (const mode of ['legacy', 'adaptive'] as const) test(mode+': an explicit per-chat choice changes the next billed reply and keeps prior turns and defaults',async t=>{
+  const {db,call,service,key,id,calls,waitForRound}=await workerFixture(t,mode);
+  const source=db.conversations.find(c=>c.id===id)!;
+  const choice={modelId:'alpha',expectedModelId:'beta',expectedProjectId:source.folderId};
+  const endpoint='/chats/'+id+'/model';
+  const first={operationId:'qa_project_switch_01',text:'请整理春季活动文案',expectedModelId:'beta'};
+  await service.direct(scope,id,first,key);
+  await call(endpoint,'PATCH',choice,409);
+  await waitForRound(1);
+  assert.equal(calls[0].model,'beta');
+  const before=structuredClone(source.messages);
+  const result=await call(endpoint,'PATCH',choice);
+  assert.equal(result.conversation.modelId,'alpha');
+  assert.deepEqual(source.messages,before);
+  assert.equal(db.users[0].preferredModelId,'beta');
+  assert.equal((await call('/chats','POST',{folderId:source.folderId})).conversation.modelId,'beta');
+  assert.equal((await call()).conversations.find((c:Conversation)=>c.id===id).modelId,'alpha');
+  assert.equal(db.modelUsageRecords.length,1);
+  await call(endpoint,'PATCH',choice,409);
+  // An already accepted request is recovered with its old identity, never bought twice.
+  await service.direct(scope,id,first,key);
+  assert.equal(calls.length,1);
+  const next={operationId:'qa_project_switch_02',text:'把这段改成两句',expectedModelId:'beta'};
+  await assert.rejects(service.direct(scope,id,next,key),/模型已变化/);
+  assert.equal(calls.length,1);
+  await service.direct(scope,id,{...next,expectedModelId:'alpha'},key);
+  await waitForRound(2);
+  assert.deepEqual(calls.map(c=>c.model),['beta','alpha']);
+  assert.match(calls[1].messages,/青鸟/);
+  assert.doesNotMatch(calls[1].messages,/要修改的合同|private-bob|private-wb/);
+  assert.deepEqual(db.chatOperations?.filter(op=>op.conversationId===id&&op.workRun).map(op=>op.workRun!.modelId),['beta','alpha']);
+  assert.deepEqual(db.modelUsageRecords.filter(r=>r.activity==='task_worker').map(r=>r.modelId),['beta','alpha']);
+});
+
+test('a project model choice cannot target another owner, a fixed route, hidden model, stale project, or active local work',async t=>{
+  const {db,call,base}=await fixture(t);
+  const choice={modelId:'beta',expectedModelId:'alpha',expectedProjectId:null};
+  const path='/chats/legacy/model';
+  assert.equal((await fetch(base+path,{method:'PATCH'})).status,428);
+  for(const id of ['foreign','team'])await call('/chats/'+id+'/model','PATCH',choice,404);
+  await call(path,'PATCH',choice,409);
+  db.conversations[0].projectChat=true;
+  for(const patch of [{coordinatorMain:true},{agentId:'a'},{archived:true},{executorProfileId:'special'}]){
+    db.conversations[0]=chat('legacy',{...patch,projectChat:true});
+    await call(path,'PATCH',choice,409);
+    assert.equal((await call()).conversations[0].projectModelLock,'specialized');
+  }
+  db.conversations[0]=chat('legacy',{projectChat:true});
+  db.models.push({...db.models[0],id:'image',kind:'image'},{...db.models[0],id:'off',enabled:false},{...db.models[0],id:'unconfigured',apiKey:' '});
+  for(const modelId of ['image','off','unconfigured','missing',null,{}])await call(path,'PATCH',{...choice,modelId},409);
+  await call(path,'PATCH',{...choice,expectedProjectId:'foreign'},409);
+  db.executionTasks.push({...scope,conversationId:'legacy',provider:'codex',status:'running'} as ExecutionTask);
+  await call(path,'PATCH',choice,409);
+  assert.equal((await call()).conversations[0].projectModelLock,'busy');
+  db.executionTasks=[];
+  db.workspaceMembers[0].status='disabled';
+  await call(path,'PATCH',choice,403);
+  assert.ok(db.conversations.every(c=>!c.projectReplyModelId));
+});
+
+test('a selection changed after a direct send starts is rechecked before it can queue',async t=>{
+  const {db,service,id,calls}=await workerFixture(t);
+  const chat=db.conversations.find(c=>c.id===id)!;
+  let checks=0;
+  await assert.rejects(service.direct(scope,id,{operationId:'qa_project_switch_race',text:'为春季活动起两个标题',expectedModelId:'beta'},async()=>{
+    if(++checks===2)chat.projectReplyModelId='alpha';
+  }),/模型已变化/);
+  assert.equal(calls.length,0);
+  assert.equal(db.chatOperations?.length,0);
+  assert.equal(chat.messages.length,0);
 });

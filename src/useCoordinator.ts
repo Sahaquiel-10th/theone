@@ -500,6 +500,7 @@ export function useCoordinator(
     outputDestination?: 'chat' | 'notion' | 'local',
     featureIds:string[]=[],
     expectedProjectId?:string|null,
+    expectedModelId?:string,
   ) {
     assertCoordinatorInput(text);
     submissionError.current='';setError("");
@@ -525,7 +526,7 @@ export function useCoordinator(
     try{
       const result=await coordinatorRequest<{status?:string;failure?:unknown;message?:{content?:string};operationId?:string}>(api,`/api/coordinator/tasks/${encodeURIComponent(id)}/messages`, {
         method: "POST",
-        body: JSON.stringify({ operationId, text, attachmentIds, featureApprovals, outputDestination, expectedProjectId, ...(featureIds.length?{featureIds,confirmedExternal:true}:{}) }),
+        body: JSON.stringify({ operationId, text, attachmentIds, featureApprovals, outputDestination, expectedProjectId, expectedModelId, ...(featureIds.length?{featureIds,confirmedExternal:true}:{}) }),
       });
       if(!isCurrent())return;
       const failure=parseCoordinatorFailure(result?.failure);

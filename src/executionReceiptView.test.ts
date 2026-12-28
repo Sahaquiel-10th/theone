@@ -5,6 +5,17 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MessageMarkdown } from './MessageMarkdown.js';
 import { visibleTransfers } from './TaskTransferRail.js';
 
+test('ONE only credits a matching completed Codex round, after the actual result',()=>{
+ const content='【本机执行回执 · codex · 第 2 轮 · task_2】\n执行器本轮已结束；以下为执行器回执，是否达到目标请以验证证据为准。\n工作位置：资料\n已写入说明文档。';
+ const render=(receiptId?:string,children=content)=>renderToStaticMarkup(createElement(MessageMarkdown,{receiptId,children}));
+ const html=render('execution_receipt_task_2_1');
+ assert.match(html,/已写入说明文档。.*由 ONE 调用 Codex 执行 · 查看操作记录/s);
+ assert.doesNotMatch(html,/已完成|这轮本机操作的反馈/);
+ for(const id of [undefined,'msg_abc','execution_receipt_task_2_0','execution_receipt_task_3_1'])
+   assert.doesNotMatch(render(id),/由 ONE 调用/);
+ assert.doesNotMatch(render('execution_receipt_task_2_1',content.replace(/执行器本轮.*准/,'未开始')),/由 ONE 调用/);
+});
+
 test('cloud and local notices show one task while an active round stays visibly active',()=>{
  const notices=[{id:'cloud',taskId:'one',title:'网页',state:'completed'},{id:'local',taskId:'one',title:'网页',state:'completed'}];
  assert.equal(visibleTransfers(notices).length,1);

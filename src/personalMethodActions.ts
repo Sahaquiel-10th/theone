@@ -37,7 +37,7 @@ export function methodDraft(method:Pick<PersonalMethod,'instructions'|'kind'>,re
 }
 
 export type MethodTarget={
- draft:string;taskId?:string;onDraft:(text:string,expected:string)=>void|string;
+ draft:string;taskId?:string;projectChat?:boolean;onDraft:(text:string,expected:string)=>void|string;
 };
 export type MethodRequest =
  | {type:'save';candidate:MethodCandidate}

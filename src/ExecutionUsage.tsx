@@ -11,10 +11,13 @@ type LocalTask={
 
 /** The launcher sets startedAt after the process starts. A selected tool,
  * an old thread or a work folder is not proof of a running process. */
+export function codexRunning(task?:LocalTask|null){
+  return task?.provider==='codex' && task.status==='running' && !!task.startedAt && Number.isFinite(Date.parse(task.startedAt));
+}
+
 export function codexProgress(task?:LocalTask|null){
   if(task?.activity?.some(event=>['command','file_change','message','error'].includes(event.kind)))return;
-  return task?.provider==='codex'&&task.status==='running'&&task.startedAt&&Number.isFinite(Date.parse(task.startedAt))
-    ? 'ONE 要调用 Codex 了哟' : undefined;
+  return codexRunning(task) ? 'ONE 要调用 Codex 了哟' : undefined;
 }
 
 const power=(micros:number)=>(micros/1_000_000).toFixed(6).replace(/\.?0+$/,'')+' 电力';

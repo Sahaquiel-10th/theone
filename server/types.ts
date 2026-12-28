@@ -45,7 +45,12 @@ export type MessageRecord = Required<Pick<Message, "id" | "role" | "content" | "
 export type Conversation = {
   /** Explicitly created under the project-aware UI, even outside a project. */
   projectChat?: boolean;
+  /** Explicit choice for ordinary replies only. The original model still
+   * anchors dedicated workflows, their retry logic and local preparation. */
+  projectReplyModelId?: string;
   projectAutoTitle?: boolean;
+  /** Original direct-request title. Renaming must not break a replay of an accepted operation. */
+  projectSubmissionTitle?: string;
   /** Reference to an explicitly copied text-only snapshot of an assistant topic. */
   sourceTopic?: { mainId: string; topicId: string; latestMessageId: string };
   /** Active topic on ONE's main conversation, original topic on a delegated task. */

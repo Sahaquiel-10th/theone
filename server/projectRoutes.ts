@@ -6,10 +6,11 @@ import type { Conversation, ConversationFolder, Database, Message } from './type
 import { asyncRoute } from './middleware.js';
 import { featureMember, type FeatureScope } from './featureRuns.js';
 import { FeatureConfigError } from './officialFeatures.js';
-import { selectedChatModel } from './chatModelPreference.js';
+import { availableChatModel, projectReplyModel, selectedChatModel } from './chatModelPreference.js';
 import { uid } from './security.js';
 import { projectTeaser as teaser } from './projectChatTitle.js';
 import { executionDeliveryPending } from './executionService.js';
+import { assertConversationIdle, setConversationArchive } from './taskActivity.js';
 
 function owns(scope: FeatureScope, item: FeatureScope) {
   return scope.workspaceId === item.workspaceId && scope.userId === item.userId;
@@ -59,10 +60,10 @@ function metadata(chat: Conversation, messages = chat.messages) {
   for (let i = messages.length - 1; i >= 0; i--) {
     if (messages[i].role === 'user' && visible(messages[i])) { last = messages[i]; break; }
   }
-  const deriveTitle = chat.coordinatorMain || chat.projectChat && chat.title === '新对话';
+  const deriveTitle = chat.coordinatorMain || chat.projectChat && chat.projectSubmissionTitle === undefined && chat.title === '新对话';
   const title = deriveTitle && first?.content ? teaser(first.content) || chat.title : chat.title;
   return {
-    id: chat.id, title, modelId: chat.modelId, createdAt: chat.createdAt, updatedAt: chat.updatedAt,
+    id: chat.id, title, modelId: projectReplyModel(chat), createdAt: chat.createdAt, updatedAt: chat.updatedAt,
     archived: !!chat.archived, folderId: chat.folderId, projectChat: chat.projectChat,
     coordinatorMain: chat.coordinatorMain, lastUserAt: last?.createdAt, sourceTopic: chat.sourceTopic,
     ...(chat.coordinatorMain ? {topicId: chat.topicId ?? '', latestMessageId: messages.filter(topicText).at(-1)?.id} : {}),
@@ -98,11 +99,45 @@ function sessionRows(chat: Conversation, includeMessages: boolean) {
   });
 }
 
+// Compute once per directory page. A finished local task does not pin later
+// ordinary replies, and this picker can never alter the local task itself.
+function modelLocks(db:Database,scope:FeatureScope) {
+  const busy=new Set<string>(),specialized=new Set<string>();
+  const images=new Set(db.models.filter(m=>m.kind==='image').map(m=>m.id));
+  for(const run of db.executionTasks){
+    if(owns(scope,run)&&(['running','selecting_target','queued'].includes(run.status)||executionDeliveryPending(run)))
+      busy.add(run.conversationId);
+  }
+  for(const op of db.chatOperations??[]){
+    if(!op.conversationId||!owns(scope,op))continue;
+    const job=op.workRun;
+    if(op.status==='pending'||job&&['queued','running','prepared'].includes(job.state))busy.add(op.conversationId);
+    if(!job)continue;
+    if(job.kind==='image'||job.skills?.length||job.notionTarget||job.onboardingPractice||job.directVisual)
+      specialized.add(op.conversationId);
+    else specialized.delete(op.conversationId);
+  }
+  return (chat:Conversation)=>{
+    if(!chat.projectChat||chat.coordinatorMain||chat.archived||chat.agentId||chat.notionDocument||
+      chat.executorProfileId&&chat.executorProfileId!=='general'||images.has(chat.modelId)||specialized.has(chat.id))return 'specialized';
+    if(busy.has(chat.id))return 'busy';
+  };
+}
+
+function boundToLocalWork(task:Database['executionTasks'][number]){
+  return !!(task.providerThreadId || task.projectId || task.targetName || task.status === 'completed');
+}
+
 function listProjects(db: Database, scope: FeatureScope, includeMessages: boolean, cursor: unknown) {
   featureMember(db, scope);
   const projects = db.conversationFolders.filter(f => owns(scope, f)).map(publicProject);
   const folderIds = new Set(projects.map(p => p.id));
-  const codexIds = new Set(db.executionTasks.filter(t => owns(scope, t) && t.provider === 'codex').map(t => t.conversationId));
+  const codexIds = new Set<string>(), boundIds = new Set<string>();
+  for(const task of db.executionTasks){
+    if(!owns(scope,task))continue;
+    if(task.provider==='codex')codexIds.add(task.conversationId);
+    if(boundToLocalWork(task))boundIds.add(task.conversationId);
+  }
   // Page by immutable conversation ID. A background completion changing updatedAt
   // must not make the same chat appear on two pages or disappear between them.
   if (cursor !== undefined && (!includeMessages || typeof cursor !== 'string' || !cursor || cursor.length > 256))
@@ -111,10 +146,13 @@ function listProjects(db: Database, scope: FeatureScope, includeMessages: boolea
   if (includeMessages) owned.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   else owned.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const page = includeMessages ? owned.slice(0, 40) : owned;
+  const modelLock=modelLocks(db,scope);
   const conversations = page.flatMap(chat => sessionRows(chat, includeMessages).map(row => ({
     ...row,
+    ...(chat.projectChat?{projectModelLock:modelLock(chat)}:{}),
     folderId: row.folderId && folderIds.has(row.folderId) ? row.folderId : undefined,
     codex: codexIds.has(chat.id),
+    ...(boundIds.has(chat.id)?{localMoveLocked:true}:{}),
   })));
   return {projects, conversations, nextCursor: owned.length > page.length ? page.at(-1)?.id : undefined};
 }
@@ -128,7 +166,7 @@ export function checkLocalProjectChange(db: Database, chat: Conversation, moving
   if (!moving) return;
   if (chat.coordinatorMain)
     throw new FeatureConfigError('请在会话管理器里选取助理对话中的内容，在项目中接着聊。', 409);
-  if (runs.some(t => t.providerThreadId || t.projectId || t.targetName || t.status === 'completed'))
+  if (runs.some(boundToLocalWork))
     throw new FeatureConfigError('这段对话已绑定本机工作目录。请在会话管理器选取内容，另开对话以保留原有的续接权限。', 409);
   if (db.chatOperations?.some(o => owns(chat, o) && o.conversationId === chat.id
     && (o.status === 'pending' || o.workRun && ['queued', 'running', 'prepared'].includes(o.workRun.state))))
@@ -146,6 +184,39 @@ export function moveProjectChat(db: Database, scope: FeatureScope, chat: Convers
     chat.folderId = id;
     chat.projectChat = true;
   }
+}
+
+function editChat(db: Database, scope: FeatureScope, chat: Conversation, input: Record<string, unknown>) {
+  if (chat.coordinatorMain || chat.archived)
+    throw new FeatureConfigError('这段对话不能在这里修改，请在会话管理器中查看。', 409);
+  const {title, archived, folderId, expected} = input;
+  // Legacy clients submit only folderId. The new actions must be bound to
+  // the exact row the user saw when opening its action sheet.
+  if (title !== undefined || archived !== undefined || expected !== undefined) {
+    if (Object.keys(input).some(key => !['title','archived','folderId','expected'].includes(key)) ||
+        [title, archived, folderId].filter(v => v !== undefined).length !== 1)
+      throw new FeatureConfigError('请每次只修改一项。');
+    const prior = expected as Record<string, unknown> | undefined;
+    if (!prior || prior.title !== metadata(chat).title || prior.updatedAt !== chat.updatedAt ||
+        prior.folderId !== (chat.folderId ?? null))
+      throw new FeatureConfigError('对话已更新，请关闭窗口后重新选择。', 409);
+  }
+  if (title !== undefined) {
+    const name = nameOf(title);
+    if (/[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u.test(name))
+      throw new FeatureConfigError('请输入单行对话名称。');
+    assertConversationIdle(db, chat, '重命名');
+    chat.projectSubmissionTitle ??= chat.projectAutoTitle ? '新对话' : chat.title;
+    chat.title = name;
+  } else if (archived !== undefined) {
+    if (archived !== true) throw new FeatureConfigError('请从任务记录中恢复对话。');
+    setConversationArchive(db, chat, true);
+  } else {
+    if (expected !== undefined) assertConversationIdle(db, chat, '移动');
+    moveProjectChat(db, scope, chat, folderId);
+  }
+  chat.updatedAt = new Date().toISOString();
+  return {conversation: metadata(chat)};
 }
 
 function projectModel(db: Database, scope: FeatureScope) {
@@ -267,13 +338,29 @@ export function installProjectRoutes(app: Express, keyAuth: readonly RequestHand
     res.json(await store.mutate(db => copyCurrentTopic(db, scope(req), req.body ?? {})))));
   router.post('/chats', asyncRoute(async (req, res) =>
     res.json(await store.mutate(db => createChat(db, scope(req), req.body ?? {})))));
+  router.patch('/chats/:id/model',asyncRoute(async(req,res)=>
+    res.json(await store.mutate(db=>{
+      const owner=scope(req);
+      featureMember(db,owner);
+      const chat=conversationOf(db,owner,req.params.id);
+      const {modelId,expectedModelId,expectedProjectId}=req.body??{};
+      if((chat.folderId??null)!==expectedProjectId||projectReplyModel(chat)!==expectedModelId)
+        throw new FeatureConfigError('对话的项目或模型已变化，请核对后再选择。',409);
+      if(chat.folderId)projectOf(db,owner,chat.folderId);
+      const lock=modelLocks(db,owner)(chat);
+      if(lock==='busy')throw new FeatureConfigError('这段对话还有操作在处理，请等结果确认后再切换。',409);
+      if(lock)throw new FeatureConfigError('这段对话有专用设置。可新建普通对话选择模型。',409);
+      if(typeof modelId!=='string'||!availableChatModel(db,modelId))
+        throw new FeatureConfigError('所选模型暂不可用，请重新选择。',409);
+      chat.projectReplyModelId=modelId;
+      return {conversation:metadata(chat)};
+    }))));
   router.patch('/chats/:id', asyncRoute(async (req, res) =>
     res.json(await store.mutate(db => {
       const owner = scope(req);
       featureMember(db, owner);
       const chat = conversationOf(db, owner, req.params.id);
-      moveProjectChat(db, owner, chat, req.body?.folderId);
-      return {conversation: metadata(chat)};
+      return editChat(db, owner, chat, req.body ?? {});
     }))));
   app.use('/api/projects', router);
 }

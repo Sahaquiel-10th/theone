@@ -18,6 +18,8 @@ export interface FluidPanelInputs {
   activityProtected: boolean;
   localProtected: boolean;
   activityReported?: boolean;
+  quietActivity?: boolean;
+  quietLocal?: boolean;
 }
 
 interface PanelState {
@@ -149,7 +151,10 @@ export function createPanelLifetime(options: PanelLifetimeOptions = {}) {
       const signal = inputs[`${kind}Signal`];
       const signalChanged = signal !== panel.signal;
       panel.signal = signal;
-      if (signalChanged && signal !== '') reveal(kind, signal);
+      // Remember a quiet update without reopening a panel over the user's
+      // conversation, including after the user leaves an editor.
+      const quiet=kind==='activity'?inputs.quietActivity:inputs.quietLocal;
+      if (signalChanged && signal !== '' && !quiet) reveal(kind, signal);
       else if (kind === 'activity' && signalChanged && !signal && inputs.activityReported)
         arm(kind, FLUID_TASK_RETURN_MS);
       else if (protectionChanged) arm(kind);

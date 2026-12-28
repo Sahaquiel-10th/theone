@@ -1,6 +1,6 @@
 import {recordProductActivity,useWorkspaceVisit} from './productActivity';
 import {executionWatch,watchMessage,validExecution,type ExecutionReadIssue} from './executionWatch';
-import {ExecutionUsage,codexProgress,type ExecutionUsageSummary} from './ExecutionUsage';
+import {ExecutionUsage,codexProgress,codexRunning,type ExecutionUsageSummary} from './ExecutionUsage';
 import {LocalPreparation} from './LocalPreparation';
 import './execution-watch.css';
 import {DraftFiles, DraftFilesButton} from './DraftFiles';
@@ -21,6 +21,7 @@ import type { identityAccess } from "../server/enterprisePolicy";
 import React, { FormEvent, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, useSyncExternalStore } from "react";
 import {createModelPreference, draftModel} from './modelPreference';
 import {DefaultModelPreference} from './DefaultModelPreference';
+import {ProjectModelPicker} from './ProjectModelPicker';
 import {QuickModelPicker} from './QuickModelPicker';
 import { UnifiedCapabilityPanel } from "./UnifiedCapabilityPanel";
 import { OfficialFeaturePanel } from "./OfficialFeaturePanel";
@@ -89,6 +90,8 @@ import {withTaskFollowUps,reminderTargets} from './taskFollowUp';
 import {RailReminder,ReminderResult,ShelveAllReminders} from './TaskReminderControls';
 import {FollowUpList,TopicControl} from './TaskRecordControls';
 import './task-record-controls.css';
+import {assistantWork} from './assistantWork';
+import './assistant-work.css';
 import {TaskTransferRail, dismissibleReceiptIds, visibleTransfers, transferSettled, type Transfer} from './TaskTransferRail';
 import {taskCategory,taskUiOutcome,taskEntrySelection} from './taskAttention';
 import {taskRetryScope} from './taskRetryScope';
@@ -456,7 +459,7 @@ function executionStatusLabel(task: ExecutionTask | null, preparing = false) {
   if (task.status === "queued" || task.status === "selecting_target") return "正在连接本机";
   if (task.status === "running") return "正在替你工作";
   if(task.status==="completed"&&task.proposal)return task.proposal.checkedAt?"方案已核对":"网页待核对";
-  if (task.status === "completed") return "本轮结果已返回";
+  if (task.status === "completed") return "本轮已有结果";
   if (task.status === "cancelled") return "任务已停止";
   return "这一步还没做成";
 }
@@ -657,7 +660,7 @@ function ExecutionDisclosure({ task, events, readNotice, stale, preparing, expan
     <div className="execution-disclosure-grid" data-open={expanded}>
       <div className="execution-disclosure-clip" inert={!expanded} aria-hidden={!expanded}>
         <div id={`${idPrefix}-execution-content`} className="execution-disclosure-body">
-          {!preparing&&task?.targetName ? <p className="execution-current-step">工作文件夹：{task.targetName}（可在设置 → 本机执行中更换）</p> : null}
+          {!preparing&&task?.targetName ? <p className="execution-current-step">工作文件夹：{task.targetName}</p> : null}
           {task && !busy && task.targetName ? <StaticPreviewPanel key={task.id} taskId={task.id} entry={task.proposal?.path} readiness={localReadiness} request={(action, path) => api(`/api/executions/${encodeURIComponent(task.id)}/preview`, {method: 'POST', body: JSON.stringify({action, path})})}/> : null}
           {!busy && recovery ? <div className="execution-problem" role="status"><p>{recovery.message}</p>{recovery.canContinue && onContinue ? <button type="button" disabled={continuationDisabled} onClick={event=>onContinue(event.currentTarget)}>核对后继续这件事</button> : onCheck ? <button type="button" onClick={onCheck}>检查本机状态</button> : null}{task?<ExecutionReconcileStop actorRole={actorRole} task={task} disabled={recoveryDisabled} onReconcile={async request=>{const result=await api<{task:ExecutionTask;events:ExecutionEvent[]}>(request.path,{method:'POST',body:JSON.stringify(request.body)});onReconciled?.(result.task,result.events);}}/>:null}{task?.finalResponse?<MessageMarkdown>{task.finalResponse}</MessageMarkdown>:null}</div> : !busy && task?.status === "completed" && task.finalResponse ? <div className="markdown-body"><MessageMarkdown>{task.finalResponse}</MessageMarkdown></div> : null}
           {task&&!preparing?<ExecutionUsage task={task}/>:null}
@@ -1188,6 +1191,11 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
     assistant:()=>{if(industryPageRef.current.open)leaveIndustryPage('chat');closeWorkLayer();setView('chat');setPreviewHome(false);setActiveId('');setHistoryOpen(false);},
     draft:(id,text)=>setPanelDrafts(old=>({...old,[id]:text})),
     archived:chat=>{closeWorkLayer();void openLinkedTask(chat.id);},
+    changed:chat=>{
+      setConversations(items=>items.map(c=>c.id===chat.id?{...c,title:chat.title,archived:chat.archived,folderId:chat.folderId,updatedAt:chat.updatedAt}:c));
+      if(chat.archived&&coordinator.state.boundTask===chat.id)coordinator.dispatch({type:'bind',taskId:null});
+      void coordinator.refresh().catch(()=>{});
+    },
     open:id=>{setSelectedExecutionId('');void checkProjectExecution(id);void coordinator.load(id,true).then(()=>coordinator.acknowledge(id)).catch(e=>setProjectProblem(id,e.message));},
   });
   const [projectChecks,setProjectChecks]=useState<Record<string,'loading'|'failed'|'ready'>>({});
@@ -1200,6 +1208,11 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
     if(projectReads.current.get(id)===token)setProjectChecks(old=>({...old,[id]:confirmed?'ready':'failed'}));
   }
   const projectChatId=projects.selected?.id||'';
+  const [switchingModelIn,setSwitchingModelIn]=useState('');
+  const projectModelBusy=!!projectChatId&&switchingModelIn===projectChatId;
+  const onProjectModelBusy=useCallback((pending:boolean)=>{
+    setSwitchingModelIn(current=>pending?projectChatId:current===projectChatId?'':current);
+  },[projectChatId]);
   // The introduction (including its completed history) lives in the assistant.
   // Its async return must never take over an explicitly opened project page.
   const projectVisible=fluidEnabled&&projects.enabled&&projects.page.kind!=='assistant';
@@ -1221,10 +1234,10 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
   }
   const projectPicker=useComposerFeatures({api,text:panelDrafts[projectChatId]||'',setText:text=>setPanelDrafts(old=>({...old,[projectChatId]:text})),selected:projectChoices.map(f=>f.id),onChoose:toggleProjectSkill});
   useEffect(()=>{projectPicker.close();},[projectChatId]);
-  const projectHome=coordinator.enabled&&!projectVisible&&previewHome&&!curiousVisible&&!storyOpen&&!preview.state.pending&&!coordinator.state.boundTask&&!activeId;
+  const projectHome=coordinator.enabled&&!projectVisible&&previewHome&&!preview.state.dialogue.length&&!curiousVisible&&!storyOpen&&!preview.state.pending&&!coordinator.state.boundTask&&!activeId;
   function goHome(){
     if(industryPageRef.current.open)leaveIndustryPage('chat');
-    projects.reset();closeWorkLayer();setView('chat');setPreviewHome(!content.trim()&&!pendingAttachments.length);
+    projects.reset();closeWorkLayer();setView('chat');setPreviewHome(!preview.state.dialogue.length&&!content.trim()&&!pendingAttachments.length);
     setActiveId('');setHistoryOpen(false);preview.dispatch({type:'select',taskId:null});preview.dispatch({type:'bind',taskId:null});
   }
   const fluidHasDialogue = !projectHome&&(preview.state.dialogue.length > 0 || Boolean(preview.state.pending) || curiousVisible);
@@ -1237,6 +1250,8 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
     setFluidAttention(old=>({target:owner,version:old.version+1}));
   }
   const fluidFeedback = visibleTransfers(uniqueTransfers);
+  const background=assistantWork(fluidFeedback);
+  const usingCodex=!taskStatusUnavailable&&runningExecutions.some(codexRunning);
   const pendingReminders=reminderTargets(fluidFeedback);
   const waitingCount=pendingReminders.length;
   const shelveAllReminders=()=>void coordinator.shelveReminders(pendingReminders);
@@ -1253,6 +1268,11 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
   const hasActivity = Boolean(waitingCount||fluidActivitySignal||visiblePractice||visibleHandbookNotice||featureRunIssue);
   const fluidPanels = useFluidPanels({enabled:fluidEnabled,activitySignal:fluidActivitySignal,localSignal:fluidLocalSignal,
     compact:!fluidDesktop,hasActivity,
+    // Keep the assistant available after handoff. Readiness and explicit
+    // preparation remain accessible, even when routine progress stays quiet.
+    quietActivity:projects.enabled&&(projectVisible||composerFocused||!!content.trim()||!fluidDesktop||!!background.label),
+    quietLocal:projects.enabled&&!runtimeNotice&&!executionIssue&&!showPreparation&&fluidLocalTask?.status!=='selecting_target'&&
+      (projectVisible||composerFocused||!!content.trim()||!fluidDesktop||!!localTaskSignal),
     activityReported:Boolean(coordinator.snapshot?.recentReportedReceiptIds?.length||coordinator.snapshot?.notices.some(notice=>notice.reported)),
     activityProtected:featureRuns.some(run=>run.status==='pending') || fluidFeedback.some(task=>!transferSettled(task.state)) || fluidFeedback.some(task=>['needs_input','partial','failed','interrupted'].includes(task.outcome||task.state)),
     localProtected:preparingExecution || Boolean(awaitingExecutionOperationId) || activeExecutionMode || runtimeUpdating || !!runtimeUpdateIssue,
@@ -3093,15 +3113,16 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
         if(!confirm('使用 '+details.map(d=>d.name+'（'+(d.usageMultiplier??.6)+' 倍）').join('、')+'。按实际用量分别扣除 ONE 电力。'+(targets.length?'所需内容将发送至 '+targets.join('、')+'。':'')+'继续吗？'))throw new Error('未发送，草稿已保留。');
       }
       setProjectProblem(id,'');
-      await coordinator.direct(id,text,files.map(f=>f.id),thingDestination,choices.map(f=>f.id),project?.folderId??null);
+      await coordinator.direct(id,text,files.map(f=>f.id),thingDestination,choices.map(f=>f.id),project?.folderId??null,
+        project?.projectChat?project.modelId:undefined).catch(error=>{projects.refresh();throw error;});
       setProjectFiles(old=>({...old,[id]:(old[id]||[]).filter(f=>!files.some(v=>v.id===f.id))}));
       setProjectSkills(old=>({...old,[id]:(old[id]||[]).filter(f=>!choices.some(v=>v.id===f.id))}));
       projects.refresh();
     };
     const panel=<ThingsPanel
-        inline={inline?{blocked:uploadingAttachments||projectAttachments.some(a=>a.status!=='ready'),
+        inline={inline?{blocked:projectModelBusy||uploadingAttachments||projectAttachments.some(a=>a.status!=='ready'),
           prepareLocal:!waitingCheck&&!device.canRequestExecution?openLocalSettings:undefined,
-          localLabel:waitingCheck?'核对本机记录':!device.canRequestExecution?'准备本机执行':canResume?'继续 Codex':'本机执行',
+          localLabel:waitingCheck?'核对本机记录':!device.canRequestExecution?'准备本机执行':canResume?'继续执行':'本机执行',
           empty:<div className="project-start"><div className="one-awake-eye"><i/></div><h2>想从哪里开始？</h2></div>,
           extras:<>{projectPicker.panel}
           {!!projectAttachments.length&&<AttachmentList attachments={projectAttachments} removable onRemove={file=>setProjectFiles(old=>({...old,[thingId]:old[thingId].filter(f=>f.id!==file.id)}))}/>}
@@ -3111,8 +3132,12 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
           {projectPending&&<p role="status">ONE 正在处理，结果会留在这里。<button type="button" onClick={()=>void coordinator.stopTask(thingId).catch(e=>setProjectProblem(thingId,e.message))}>停止</button></p>}
           {projectChecks[thingId]==='failed'&&<p role="status">未能核对之前的本机记录。<button type="button" onClick={()=>void checkProjectExecution(thingId)}>重新检查</button></p>}
           {localBlocked&&!executionBusy&&<p role="status">请先核对上次本机执行记录。普通发送仍可继续聊天。</p>}
-          {canResume&&device.canRequestExecution&&<small>「继续 Codex」沿用原会话和工作文件夹。普通追问请点「发送」。</small>}</>,
+          {canResume&&device.canRequestExecution&&<small>点「发送」继续聊，点「继续执行」在原文件夹接着做。</small>}</>,
           tools:<><button type="button" onClick={projectPicker.open}><Plus size={14}/> Skills</button>
+          {project?.projectChat&&<ProjectModelPicker key={project.id} api={api} chat={project} models={models} refresh={projects.refresh}
+            onConfirmed={projects.confirmChatModel} onBusyChange={onProjectModelBusy}
+            busy={projectPending||isExecutionRunning(thingExecutionTask)||preparingConversationId===thingId&&preparingExecution||!!loadingByConversation[thingId]}
+            specialized={!!projectChoices.length||thingDestination==='notion'}/>}
           {capabilities.attachments.enabled&&<label><Paperclip size={15}/>{uploadingAttachments?'上传中':'附件'}<input type="file" hidden multiple disabled={uploadingAttachments} onChange={e=>{void uploadAttachments(Array.from(e.target.files||[]),thingId);e.target.value='';}}/></label>}</>
         }:undefined}
         renderLocalProposal={messageId=>{
@@ -3146,7 +3171,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
         onRemove={coordinator.enabled?removeCoordinatorTask:undefined}
         taskNotice={workflow?<><TaskWorkflowProgress key={thingId} workflow={workflow}/>{pauseNotice}</>:pauseNotice}
         availableContent={availableResults?.length?<TaskAvailableResults results={availableResults}/>:undefined}
-        executionDisabled={(inline?waitingCheck||localBlocked||!!executionIssue||uploadingAttachments:!device.canRequestExecution) || preparingExecution || executionBusy || Boolean(loadingByConversation[thingId])}
+        executionDisabled={(inline?projectModelBusy||waitingCheck||localBlocked||!!executionIssue||uploadingAttachments:!device.canRequestExecution) || preparingExecution || executionBusy || Boolean(loadingByConversation[thingId])}
         executionPreparing={preparingExecution && preparingConversationId===thingId}
         executionContent={preparingExecution && preparingConversationId===thingId || thingExecutionTask ? <ExecutionDisclosure stale={taskStatusUnavailable} readNotice={localFeedback(thingExecutionTask)}
           key={thingExecutionTask?.id || "thing-preparing"} task={thingExecutionTask}
@@ -3275,7 +3300,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
         </div>
         </>}
         <div className="fluid-rail-bottom">{fluidDesktop?<>
-          {projects.enabled&&<button type="button" title="任务与成果" aria-label="任务与成果" onClick={()=>openSurface('things')}><Folder size={18}/><span>任务与成果</span>{fluidReminderCount>0&&<i className="fluid-task-dot"/>}</button>}
+          {projects.enabled&&<button type="button" title="任务与成果" aria-label="任务与成果" onClick={()=>openSurface('things')}><Folder size={18}/><span>任务与成果</span>{!!background.label&&<small className="one-work-count" title={background.label}>{background.running+background.queued}</small>}{fluidReminderCount>0&&<i className="fluid-task-dot"/>}</button>}
           <button type="button" title={waitingCount?`任务记录 · ${waitingCount} 件待处理`:"任务记录"} aria-label="任务记录" onClick={openHistory}><Archive size={18}/><span>任务记录</span>{waitingCount?<i className="fluid-task-dot" aria-hidden="true"/>:null}</button>
           <button type="button" title="设置" aria-label="设置" onClick={()=>openSurface('account')}><Settings size={18}/><span>设置</span></button>
           {user.role==='admin'?<button type="button" title="管理" aria-label="管理" onClick={()=>openSurface('admin')}><ShieldCheck size={18}/><span>管理</span></button>:null}
@@ -3294,8 +3319,8 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
       {fluidEnabled?<div className="fluid-skin"><OneFluidSurface scene={fluidScene} accent={fluidAccent} executionActive={activeExecutionMode} width={fluidSize.width} height={fluidSize.height} sizing={fluidSizing} activityOpen={fluidPanels.activityOpen} localOpen={fluidPanels.localOpen} sidebarOpen={sidebarOpen} onActivityToggle={()=>toggleFluidPanel('activity')} onLocalToggle={()=>toggleFluidPanel('local')} onSidebarToggle={()=>{focusFluid('main');setSidebarOpen(value=>!value);}} attentionTarget={fluidAttention.target} attentionVersion={fluidAttention.version} onEyeReturn={()=>setFluidAttention(old=>({...old,target:'main'}))} onProgress={paintFluidContent}/></div>:null}
       {fluidEnabled&&!fluidDesktop?<div className="fluid-compact-toggle">
         <button type="button" data-task-records onClick={openHistory}>任务记录</button>
-        {hasActivity?<button type="button" data-fluid-trigger="activity" aria-expanded={fluidPanels.activityOpen} onClick={()=>toggleFluidPanel('activity')}>{waitingCount?`待处理 · ${waitingCount}`:unviewedResultCount?`任务动态 · ${unviewedResultCount}`:'任务动态'}</button>:null}
-        <button type="button" data-fluid-trigger="local" aria-expanded={fluidPanels.localOpen} onClick={()=>toggleFluidPanel('local')}>接管任务{executionBusy?' · 执行中':''}</button>
+        {hasActivity?<button type="button" data-fluid-trigger="activity" aria-expanded={fluidPanels.activityOpen} onClick={()=>toggleFluidPanel('activity')}>{waitingCount?`待处理 · ${waitingCount}`:unviewedResultCount?`任务动态 · ${unviewedResultCount}`:background.label?'任务动态 · '+(background.running+background.queued):'任务动态'}</button>:null}
+        <button type="button" data-fluid-trigger="local" aria-expanded={fluidPanels.localOpen} onClick={()=>toggleFluidPanel('local')}>本机任务{usingCodex?' · Codex':taskStatusUnavailable?' · 待核对':executionBusy?' · 处理中':''}</button>
       </div>:null}
 
       <section className="studio-surface" data-background-page={industryPage.open} aria-hidden={industryPage.open||undefined} inert={industryPage.open} ref={taskScroll.scroll} onScroll={taskScroll.onScroll} data-fluid-task-detail={fluidEnabled} data-open={Boolean(active)} aria-label={view === "chat" ? "当前任务" : "工作区内容"} hidden={studioIdle||(preview.enabled&&view==='chat'&&!active)}>
@@ -3340,7 +3365,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
                     {message.role === "assistant" ? (
                       <>
                         <div className="markdown-body">
-                          <MessageMarkdown>{message.content}</MessageMarkdown>
+                          <MessageMarkdown receiptId={message.id}>{message.content}</MessageMarkdown>
                         </div>
                         {message.finishReason === "length" ? <div className="message-completion-notice" role="status"><span>本次回答达到长度上限，尚未写完。</span>{index === active!.messages.length - 1 && !composeNew ? <button type="button" disabled={activeLoading || executionBusy} onClick={() => { if (uploadingAttachments || currentDraftRef.current.attachments.length || currentDraftRef.current.content.trim() || selectedFeaturesRef.current.length) { setError('请先发送或移走输入框里的草稿、附件和所选功能，再继续生成。'); return; } if (confirm("继续生成会产生新的额度消耗，是否继续？")) void sendMessage("请接着上一条未完成的回答继续，从中断处接上，不要重复前文。"); }}>继续生成</button> : null}</div> : message.finishReason === "filtered" ? <p className="message-completion-notice" role="status">模型服务未完整返回这次回答，请调整问题后再试。</p> : null}
                         {message.imageUrl ? <div className="task-image-result">{!hasInlineImage(message.content,message.imageUrl) ? <ImagePreview src={message.imageUrl} alt="ONE 生成的图片"/> : null}<a className="one-task-result-link" href={message.imageUrl} download>保存图片 ↗</a></div> : null}
@@ -3420,6 +3445,12 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
           onSpace={available=>setBlockedUpload(old=>old&&({...old,available}))}
           retryUpload={canResumeUpload?resumeUpload:undefined}/>}
         <form className="composer studio-composer" hidden={curiousVisible&&curiousActive} data-feature-armed={preview.enabled&&featureForNext.length>0} onSubmit={send} onFocusCapture={()=>setComposerFocused(true)} onBlurCapture={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node|null))setComposerFocused(false);}} onKeyDown={event=>{if(event.key==='Escape'&&event.target!==featurePicker.input.current&&!featurePicker.isOpen&&!isComposing){setComposerSuggestionDismiss(value=>value+1);featurePicker.input.current?.focus({preventScroll:true});}}}>
+          {fluidEnabled&&projects.enabled&&fluidDesktop&&background.label&&<button type="button" className="one-assistant-progress"
+            aria-expanded={fluidPanels.activityOpen} onClick={()=>toggleFluidPanel('activity')}>
+            <span className="task-indicator running" aria-hidden="true"/><span aria-live="polite">{background.label}{usingCodex?' · ONE 正在用 Codex':''}</span>
+            <span>{fluidPanels.activityOpen?'收起进展':'查看进展'}</span>
+            {!preview.state.pending&&!coordinator.state.boundTask&&<small>可以继续和 ONE 聊</small>}
+          </button>}
           {coordinator.enabled&&coordinator.state.boundTask&&coordinator.state.boundTask!==activeId?taskPauseNotice(coordinator.state.boundTask):null}
           {!models.length ? <div className="chat-error"><span>模型未就绪，请联系管理员。</span><button type="button" onClick={() => void refresh()}>重试</button></div> : null}
           {pendingRequests.length ? <details className="one-pending-answers"><summary>有 {pendingRequests.length} 条消息待确认 · 查看原结果，不重复扣费</summary>{pendingRequests.map(item => <button type="button" key={item.operationId} onClick={() => void recoverAnswer(item.operationId)}>查看 {dateTime(item.createdAt)} 的结果</button>)}</details> : null}
@@ -3483,7 +3514,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
             <button id="one-studio-send" className="primary send" type="submit" aria-label={composeMode === "execution" ? "发送并继续执行" : "发送消息"} title={targetLoading ? (preview.enabled ? "ONE 正在回复，可以先编辑下一条" : "这件事正在回复，可以新开一件事") : "发送消息"} disabled={uploadingAttachments || pendingAttachments.some(a => a.status && a.status !== "ready") || (composeMode === "execution" ? !localDevice.canRequestExecution || preparingExecution || executionBusy || !content.trim() || pendingAttachments.length > 0 : !activeModelId || targetLoading || (!content.trim() && !pendingAttachments.length))}>
               {composeMode === "execution" ? <Zap size={18} /> : <ArrowUp size={19} />}
             </button>
-            {composeMode==='chat' && !demo.enabled && outputDestination !== 'notion' && currentModel?.kind==='chat' ? <button type="button" className="composer-execute" aria-label={localDevice.canRequestExecution?'发送并执行本机任务':'准备本机执行'} title={blockedUpload?'请先继续或取消待上传文件':!localDevice.canRequestExecution?'查看本机准备情况':'把当前要求和相关上下文交给本机执行'} disabled={!content.trim()||targetLoading||!!blockedUpload||uploadingAttachments||pendingAttachments.some(file=>file.status!=='ready')||pendingAttachments.length>0&&!coordinator.enabled||preparingExecution||executionBusy} onClick={event=>{if(!localDevice.canRequestExecution){prepareOnThisComputer();return;}setShowPreparation(false);void executeDraft(content,event.currentTarget,coordinator.enabled?undefined:targetConversation?.id);}}><Zap size={16}/><span>本机执行</span></button> : null}
+            {composeMode==='chat' && !demo.enabled && outputDestination !== 'notion' && currentModel?.kind==='chat' ? <button type="button" className="composer-execute" aria-label={localDevice.canRequestExecution?'发送并执行本机任务':'准备本机执行'} title={blockedUpload?'请先继续或取消待上传文件':!localDevice.canRequestExecution?'查看本机准备情况':'让 ONE 在这台电脑上处理'} disabled={(!content.trim()&&localDevice.canRequestExecution)||targetLoading||!!blockedUpload||uploadingAttachments||pendingAttachments.some(file=>file.status!=='ready')||pendingAttachments.length>0&&!coordinator.enabled||preparingExecution||executionBusy} onClick={event=>{if(!localDevice.canRequestExecution){prepareOnThisComputer();return;}setShowPreparation(false);void executeDraft(content,event.currentTarget,coordinator.enabled?undefined:targetConversation?.id);}}><Zap size={16}/><span>本机执行</span></button> : null}
           </div>
           </div>
           <div className="studio-compose-tools">
@@ -3524,8 +3555,8 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
           {fluidDesktop&&!hasActivity?<div className="fluid-panel-empty"><p>暂无任务</p><button type="button" onClick={()=>openSurface('things')}>查看所有任务 <ArrowUpRight size={12}/></button></div>:null}
                   </div>
         </section>
-        <section className="fluid-local-panel" data-open={fluidPanels.localOpen} aria-label="接管任务" aria-hidden={!fluidPanels.localOpen} inert={!fluidPanels.localOpen} {...fluidInteraction('local')}>
-          <header className="fluid-panel-heading"><h2>接管任务</h2><button type="button" aria-label="收起本机执行" onClick={()=>toggleFluidPanel('local')}><X size={15}/></button></header>
+        <section className="fluid-local-panel" data-open={fluidPanels.localOpen} aria-label="本机任务" aria-hidden={!fluidPanels.localOpen} inert={!fluidPanels.localOpen} {...fluidInteraction('local')}>
+          <header className="fluid-panel-heading"><h2>本机任务</h2><button type="button" aria-label="收起本机执行" onClick={()=>toggleFluidPanel('local')}><X size={15}/></button></header>
           <div className="fluid-panel-content" data-fluid-panel-content="local">
           <div className="fluid-runtime-notices">{renderRuntimeNotices()}</div>
           {showPreparation&&!executionBusy&&!preparingExecution&&!awaitingExecutionOperationId?renderDraftPreparation():fluidLocalTask||preparingExecution||awaitingExecutionOperationId?<ExecutionDisclosure idPrefix="fluid-local" stale={taskStatusUnavailable} readNotice={localFeedback(fluidLocalTask)} task={fluidLocalTask} events={fluidLocalTask?.activity??[]} preparing={preparingExecution||Boolean(awaitingExecutionOperationId)} expanded={true} onToggle={()=>toggleFluidPanel('local')} onStop={source=>void cancelExecution(source,preparingExecution||awaitingExecutionOperationId?null:fluidLocalTask)} onContinue={source=>void sendExecutionMessage(executionResumeInstruction,fluidLocalTask,source,true)} awaitingInput={Boolean(executionAppearance.waiting&&executionAppearance.waiting.id===fluidLocalTask?.id&&executionAppearance.waiting.round===(fluidLocalTask?.reportRound??0))} onEndWait={()=>{if(fluidLocalTask)executionAppearance.endWait(fluidLocalTask);}} actorRole={user.role} onReconciled={rememberReconciledExecution} localReadiness={localDevice.status==='confirmed'?localDevice.value:undefined} continuationDisabled={preparingExecution||executionBusy||!localDevice.canRequestExecution||!!executionIssue} onCheck={()=>{if(fluidLocalTask)void loadLatestExecution(fluidLocalTask.conversationId,fluidLocalTask.id,true);}}/>:<LocalTaskEmptyState unavailable={taskStatusUnavailable} canExecute={localDevice.canRequestExecution&&composeMode==='chat'&&!demo.enabled&&outputDestination!=='notion'&&currentModel?.kind==='chat'} onCompose={()=>{focusFluid('main');requestAnimationFrame(()=>featurePicker.input.current?.focus({preventScroll:true}));}} onSettings={()=>{setAccountSection('device');openSurface('account');}} onRetry={()=>void refreshExecutionTasks()}/>}
@@ -3848,7 +3879,7 @@ function AgentEditorPage({ agent, agents, models, onCancel, onSaved }: {
         <fieldset className="agent-tool-settings"><legend>可用能力</legend><label><input type="checkbox" checked={draft.allowFileUpload} onChange={(e) => setDraft({ ...draft, allowFileUpload: e.target.checked, allowImageInput: e.target.checked ? draft.allowImageInput : false })} /><span><Paperclip size={16} />文件上传</span></label><label><input type="checkbox" checked={draft.allowImageInput} disabled={!draft.allowFileUpload} onChange={(e) => setDraft({ ...draft, allowImageInput: e.target.checked })} /><span><Image size={16} />图片理解</span></label><label><input type="checkbox" checked={draft.allowWebSearch} onChange={(e) => setDraft({ ...draft, allowWebSearch: e.target.checked })} /><span><Globe2 size={16} />联网搜索</span></label></fieldset>
         {error ? <div className="error">{error}</div> : null}
       </form>
-      <section className="agent-debug"><header><div><strong>预览与调试</strong><small>{chatModels.find((model) => model.id === draft.modelId)?.name || "尚未选择模型"}</small></div><button className="secondary" onClick={() => setDebugMessages([])}>清空</button></header><div className="debug-messages">{debugMessages.length ? debugMessages.map((message, index) => <div key={index} className={`debug-message ${message.role}`}><MessageMarkdown>{message.content}</MessageMarkdown></div>) : <div className="debug-empty"><span style={{ background: draft.color }}>{draft.avatar}</span><h3>{draft.name || "你的智能体"}</h3><p>{draft.description || "发一条消息测试"}</p></div>}{debugging ? <div className="typing">正在生成测试回答…</div> : null}</div><form className="debug-composer" onSubmit={debug}><textarea rows={2} value={debugInput} onChange={(e) => setDebugInput(e.target.value)} placeholder="输入一条测试消息" /><button className="primary send" disabled={!debugInput.trim() || !draft.modelId || debugging}><Send size={17} /></button></form></section>
+      <section className="agent-debug"><header><div><strong>预览与调试</strong><small>{chatModels.find((model) => model.id === draft.modelId)?.name || "尚未选择模型"}</small></div><button className="secondary" onClick={() => setDebugMessages([])}>清空</button></header><div className="debug-messages">{debugMessages.length ? debugMessages.map((message, index) => <div key={index} className={`debug-message ${message.role}`}><MessageMarkdown receiptId={message.id}>{message.content}</MessageMarkdown></div>) : <div className="debug-empty"><span style={{ background: draft.color }}>{draft.avatar}</span><h3>{draft.name || "你的智能体"}</h3><p>{draft.description || "发一条消息测试"}</p></div>}{debugging ? <div className="typing">正在生成测试回答…</div> : null}</div><form className="debug-composer" onSubmit={debug}><textarea rows={2} value={debugInput} onChange={(e) => setDebugInput(e.target.value)} placeholder="输入一条测试消息" /><button className="primary send" disabled={!debugInput.trim() || !draft.modelId || debugging}><Send size={17} /></button></form></section>
     </div>
   </section>;
 }

@@ -37,7 +37,7 @@ export function LocalPreparation({api,disabled,onReady,readyLabel='继续这件�
   if(projectSetup&&!pending){
     const device=readiness.status==='confirmed'?readiness.value:undefined;
     if(!device?.connected||!['ready','unselected'].includes(device.folder.state))return null;
-    if(device.executor.state==='ready')return <small role="status">{device.platform==='macos'?'Codex 已就绪':'本机文件工具已就绪'}</small>;
+    if(device.executor.state==='ready')return <small role="status">本机已就绪</small>;
   }
   async function act(button:HTMLButtonElement) {
     if(disabled||active.current)return;

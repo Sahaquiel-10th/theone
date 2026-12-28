@@ -208,6 +208,24 @@
   min-height: 48px;
 }
 .one-session-manager .sm-footer small { margin-right: auto; }
+.one-session-manager .sm-selection { flex: none; gap: 7px; }
+.one-session-manager .sm-selection small { flex: 1 1 100%; }
+.one-session-manager .sm-selection button { flex: none; }
+.one-session-manager .sm-destination {
+  display: flex;
+  flex: 1 1 154px;
+  align-items: center;
+  gap: 8px;
+  color: var(--sm-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.one-session-manager .sm-destination select {
+  flex: 1;
+  max-width: none;
+  width: 0;
+  color: var(--sm-ink);
+}
 .one-session-manager :is(.sm-empty, .sm-import) {
   margin: auto;
   width: min(100%, 550px);
@@ -253,6 +271,7 @@
   .one-session-manager .sm-tools { flex-wrap: wrap; gap: 6px; }
   .one-session-manager .sm-tools label { flex: 1 1 100%; }
   .one-session-manager .sm-tools select { flex: 1 1 40%; max-width: none; }
+  .one-session-manager .sm-destination { flex-basis: 100%; }
   .one-session-manager .sm-message { padding: 7px 4px; }
   .one-session-manager .sm-preview-head { gap: 6px; flex-wrap: wrap; }
   .one-session-manager .sm-preview-name { flex: 1 0 min(115px, 100%); }

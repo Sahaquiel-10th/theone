@@ -2,12 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {ExecutionUsage,codexProgress,type ExecutionUsageSummary} from './ExecutionUsage';
+import {ExecutionUsage,codexProgress,codexRunning,type ExecutionUsageSummary} from './ExecutionUsage';
 
 const active={status:'running',provider:'codex' as const,startedAt:'2026-12-18T00:00:00Z'};
 const base:ExecutionUsageSummary={preparationCalls:1,executionCalls:2,pending:0,reviewing:0,released:0,unknown:0,gatewayThisRound:false};
 
 test('Codex progress needs actual startup in this round and never labels the built-in tool',()=>{
+  assert.ok(codexRunning({...active,activity:[{kind:'command',text:'正在处理'}]}));
+  assert.equal(codexRunning({...active,provider:'local_agent'}),false);
+  assert.equal(codexRunning({...active,status:'queued'}),false);
+  assert.equal(codexRunning({...active,startedAt:undefined}),false);
   assert.equal(codexProgress(active),'ONE 要调用 Codex 了哟');
   for(const status of ['queued','selecting_target','failed','completed','cancelled'])assert.equal(codexProgress({...active,status}),undefined);
   for(const startedAt of [undefined,'','invalid'])assert.equal(codexProgress({...active,startedAt}),undefined);

@@ -3,7 +3,7 @@ import express, { type Express, type RequestHandler } from "express";
 import type { Store } from "./db.js";
 import type { KnowledgeService } from "./knowledge/knowledgeService.js";
 import { asyncRoute } from "./middleware.js";
-import { CoordinatorService } from "./coordinatorService.js";
+import { CoordinatorService, ProjectModelChanged } from "./coordinatorService.js";
 import { CoordinatorTopicError } from "./coordinatorTopic.js";
 import {
   CoordinatorError,
@@ -347,7 +347,9 @@ export function installCoordinatorRoutes(
         if(acceptedOperation){ownedOperation=acceptedOperation;accepted=undefined;historySaved=false;failure=parseCoordinatorFailure(acceptedOperation.failure)??{...failure,outcome:'unknown'};}
       }catch{accepted=undefined;failure={...failure,outcome:'unknown'};}
     }
-    const body={error:adminValidation?e.message:coordinatorRecoveryCopy(failure),failure,
+    const changed=e instanceof ProjectModelChanged&&accepted===false;
+    const body={error:adminValidation||changed?e.message:coordinatorRecoveryCopy(failure),failure,
+      ...(changed?{code:'PROJECT_MODEL_CHANGED'}:{}),
       ...(accepted===false?{accepted:false,...(req.path==='/messages'?{historySaved}:{})}:{}),
       ...(e instanceof CoordinatorInputTooLongError?{code:e.code,inputChars:e.inputChars,maxInputChars:e.maxInputChars}:{}),requestId:res.locals.requestId};
     if(e instanceof CoordinatorInputError||e instanceof CoordinatorInputTooLongError){res.status(e.status).json(body);return;}

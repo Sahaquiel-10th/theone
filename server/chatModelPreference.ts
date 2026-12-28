@@ -1,10 +1,18 @@
 import {featureMember, type FeatureScope} from './featureRuns.js';
 import {FeatureConfigError} from './officialFeatures.js';
 import {publicModel} from './serializers.js';
-import type {Database, ModelConfig} from './types.js';
+import type {Conversation, Database, ModelConfig} from './types.js';
 
 function available(model: ModelConfig) {
   return model.enabled && Boolean(model.apiKey?.trim());
+}
+
+export function projectReplyModel(chat: Conversation) {
+  return chat.projectChat ? chat.projectReplyModelId ?? chat.modelId : chat.modelId;
+}
+
+export function availableChatModel(db:Database,id:unknown){
+  return typeof id==='string' && !!id && db.models.some(model=>model.id===id&&model.kind==='chat'&&available(model));
 }
 
 /** Use only the authenticated account's saved choice. A per-turn ID alone
@@ -42,8 +50,7 @@ export function saveChatModel(db: Database, scope: FeatureScope, modelId: unknow
   const user = db.users.find(item => item.id === scope.userId)!;
   if (modelId === null) delete user.preferredModelId;
   else {
-    if (typeof modelId !== 'string' || !modelId || !db.models.some(model =>
-      model.id === modelId && model.kind === 'chat' && available(model)))
+    if (typeof modelId !== 'string' || !availableChatModel(db,modelId))
       throw new FeatureConfigError('所选模型暂不可用，请重新选择。', 409);
     user.preferredModelId = modelId;
   }
