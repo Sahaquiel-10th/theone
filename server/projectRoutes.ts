@@ -1,5 +1,7 @@
 import express, { type Express, type RequestHandler } from 'express';
 import type { Store } from './db.js';
+import type { OneKeyPresence } from './oneKeyPresence.js';
+import { folderProjectName } from './projectFolder.js';
 import type { Conversation, ConversationFolder, Database, Message } from './types.js';
 import { asyncRoute } from './middleware.js';
 import { featureMember, type FeatureScope } from './featureRuns.js';
@@ -213,7 +215,8 @@ function copyCurrentTopic(db: Database, scope: FeatureScope, input: Record<strin
   return {conversation: metadata(copy), project: publicProject(project), reused: false};
 }
 
-export function installProjectRoutes(app: Express, keyAuth: readonly RequestHandler[], store: Store) {
+export function installProjectRoutes(app: Express, keyAuth: readonly RequestHandler[], store: Store,
+  presence?: Pick<OneKeyPresence, 'createProjectFromFolder'>) {
   const router = express.Router();
   const scope = (req: express.Request) => ({workspaceId: req.workspaceId!, userId: req.user!.id});
   router.use(...keyAuth);
@@ -224,6 +227,24 @@ export function installProjectRoutes(app: Express, keyAuth: readonly RequestHand
 
   router.get('/', asyncRoute(async (req, res) =>
     res.json(listProjects(await store.read(), scope(req), req.query.messages === '1', req.query.cursor))));
+  router.post('/from-folder', asyncRoute(async (req, res) => {
+    if (!presence || !req.oneKeyDeviceId || !req.oneKeyInstallationId)
+      throw new FeatureConfigError('请从原来的 ONE Key 打开 ONE，再选择文件夹。', 428);
+    if (Object.keys(req.query).length) throw new FeatureConfigError('请在电脑上选择文件夹。');
+    const name = folderProjectName(req.body);
+    if (res.destroyed) return;
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    res.once('close', cancel);
+    try {
+      const project = await presence.createProjectFromFolder({
+        ...scope(req), deviceId:req.oneKeyDeviceId, installationId:req.oneKeyInstallationId
+      }, name, controller.signal);
+      res.json({project: publicProject(project)});
+    } finally {
+      res.off('close', cancel);
+    }
+  }));
   router.post('/', asyncRoute(async (req, res) =>
     res.json(await store.mutate(db => {
       const owner = scope(req);

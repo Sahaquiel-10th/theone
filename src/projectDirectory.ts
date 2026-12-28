@@ -38,16 +38,24 @@ export function sessionRows(data:Directory){
     return {...c,projectId:project?.id,projectName:project?.name,title:(c.archived?'已归档 · ':'')+c.title};
   });
 }
-export async function readSessions(read:(url:string)=>Promise<Directory>,live:()=>boolean){
-  const seen=new Set<string>(),rows:ProjectChat[]=[];
+export type ProjectSessions = ReturnType<typeof sessionRows>;
+
+export async function readSessions(
+  read:(url:string)=>Promise<Directory>,
+  live:()=>boolean,
+  onPartial?:(sessions:ProjectSessions)=>void,
+){
+  const seen=new Set<string>(),rows=new Map<string,ProjectSessions[number]>();
   let cursor='';
-  do{
+  while(live()){
     if(seen.has(cursor))throw new Error('会话列表发生变化，请重新载入。');
     seen.add(cursor);
     const page=await read('/api/projects?messages=1'+(cursor?'&cursor='+encodeURIComponent(cursor):''));
     if(!live())return;
-    rows.push(...page.conversations);
+    // Each page includes the project catalogue. Only index its new messages.
+    for(const row of sessionRows(page))rows.set(row.id,row);
     cursor=page.nextCursor||'';
-    if(!cursor)return sessionRows({projects:page.projects,conversations:[...new Map(rows.map(row=>[row.id,row])).values()]});
-  }while(live());
+    if(!cursor)return [...rows.values()];
+    onPartial?.([...rows.values()]);
+  }
 }

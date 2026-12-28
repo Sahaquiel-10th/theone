@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowUpRight, ChevronDown, ChevronUp, FilePlus2, FolderOpen, MessageSquareText, Search, X } from 'lucide-react';
 import { COORDINATOR_MAX_INPUT_CHARS } from './coordinatorInput';
 import {
@@ -10,6 +10,9 @@ import './session-manager.css';
 type Props = {
   sessions: OneSession[];
   projectId?: string;
+  epoch?: number;
+  error?: string;
+  onRetry?: () => void;
   busy?: boolean;
   loading?: boolean;
   onOpen: (id: string) => void;
@@ -28,17 +31,20 @@ function Highlight({ content, term }: { content: string; term: string }) {
   return <>{content.slice(0, start)}<mark>{content.slice(start, start + term.length)}</mark>{content.slice(start + term.length)}</>;
 }
 
-function ImportPanel({ initial, onAdd, onCancel }: {
+function ImportPanel({ initial, paste, setPaste, onAdd, onCancel }: {
   initial: SourceFilter; onAdd: (result: ImportResult) => void; onCancel: () => void;
+  paste: string; setPaste: (text:string) => void;
 }) {
-  const [source, setSource] = useState<LocalSession['source']>(initial === 'deepseek' || initial === 'doubao' ? initial : 'codex');
-  const [paste, setPaste] = useState('');
+  const [source, setSource] = useState<LocalSession['source']>(paste ? 'doubao' : initial === 'deepseek' || initial === 'doubao' ? initial : 'codex');
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
   const worker = useRef<Worker | null>(null);
   const folder = useRef<HTMLInputElement>(null);
   const picker = useRef<HTMLInputElement>(null);
-  useEffect(() => () => worker.current?.terminate(), []);
+  useLayoutEffect(() => () => {
+    worker.current?.terminate();
+    worker.current = null;
+  }, []);
 
   function load(source: ImportSource, input: HTMLInputElement, directory: boolean) {
     const files = Array.from(input.files || []);
@@ -61,6 +67,7 @@ function ImportPanel({ initial, onAdd, onCancel }: {
       reader.onerror = fail;
       reader.onmessageerror = fail;
       reader.onmessage = ({ data }: MessageEvent<ImportResult>) => {
+        if (worker.current !== reader) return;
         finish();
         if (data.sessions.length) return onAdd(data);
         setProblem(data.oversized ? '文件太大。请选单个 64 MB 以内的文件，或分批添加。'
@@ -117,8 +124,8 @@ function ImportPanel({ initial, onAdd, onCancel }: {
 
 type Result = ReturnType<typeof searchSessions>[number];
 
-function SessionPreview({ result, term, projectId, onOpen, onContinue, busy, back, remove }: Pick<Props, 'onOpen' | 'onContinue' | 'busy' | 'projectId'> & {
-  result: Result; term: string; back: () => void; remove: () => void;
+function SessionPreview({ result, term, projectId, onOpen, onContinue, busy, back, remove, pin }: Pick<Props, 'onOpen' | 'onContinue' | 'busy' | 'projectId'> & {
+  result: Result; term: string; back: () => void; remove: () => void; pin: () => void;
 }) {
   const { session, matches } = result;
   const { messages } = session;
@@ -159,7 +166,8 @@ function SessionPreview({ result, term, projectId, onOpen, onContinue, busy, bac
   const tooLong = quote.length >= COORDINATOR_MAX_INPUT_CHARS;
   const titleId = useId();
 
-  return <section aria-labelledby={titleId} className="sm-preview">
+  // Keep the current preview while later pages reorder search results.
+  return <section aria-labelledby={titleId} className="sm-preview" onFocusCapture={pin}>
     <div className="sm-preview-head">
       <button type="button" className="sm-back sm-light" onClick={back}><ArrowLeft/>列表</button>
       <div className="sm-preview-name">
@@ -209,9 +217,10 @@ function SessionPreview({ result, term, projectId, onOpen, onContinue, busy, bac
   </section>;
 }
 
-export default function SessionManager({ sessions, projectId, onOpen, onContinue, busy, loading }: Props) {
+export default function SessionManager({ sessions, projectId, epoch, error, onRetry, onOpen, onContinue, busy, loading }: Props) {
   const [local, setLocal] = useState<LocalSession[]>([]);
   const [importing, setImporting] = useState(false);
+  const [paste, setPaste] = useState('');
   const [query, setQuery] = useState('');
   const term = useDeferredValue(query.trim());
   const [source, setSource] = useState<SourceFilter>('all');
@@ -233,8 +242,13 @@ export default function SessionManager({ sessions, projectId, onOpen, onContinue
     setProject(nextProject);
     setNotice('');
   }
-  useEffect(() => { reset(projectId); }, [projectId]);
-  useEffect(() => { setLimit(40); if (list.current) list.current.scrollTop = 0; }, [project, term, source]);
+  // A fresh entry returns to the requested list, without resetting local
+  // imports or a paste in progress. Back from a preview keeps the search.
+  useLayoutEffect(() => {
+    setImporting(false);
+    reset(projectId);
+  }, [projectId, epoch]);
+  useEffect(() => { setLimit(40); if (list.current) list.current.scrollTop = 0; }, [project, term, source, epoch]);
 
   function add(result: ImportResult) {
     const merged = new Map(local.map(s => [sessionKey(s), s]));
@@ -254,6 +268,7 @@ export default function SessionManager({ sessions, projectId, onOpen, onContinue
     }
     setLocal([...merged.values()]);
     setImporting(false);
+    if (result.sessions[0].source === 'doubao' && included.size) setPaste('');
     reset();
     setSource(result.sessions[0].source);
     setNotice(['已在本机读取 ' + included.size + ' 段会话',
@@ -268,12 +283,16 @@ export default function SessionManager({ sessions, projectId, onOpen, onContinue
     setNotice('已从本机列表移除，原文件保留。');
   }
 
+  const addLabel = paste ? '继续添加片段' : '添加本机会话';
+  const addButton = <button type="button" onClick={() => setImporting(true)}><FilePlus2/>{addLabel}</button>;
+  const checking = loading && !error;
+
   return <section className="one-session-manager" aria-label="会话管理器">
     <div className="sm-head">
       <h2>会话管理器</h2>
-      {!importing && !!current && <button type="button" onClick={() => setImporting(true)}><FilePlus2/>添加本机会话</button>}
+      {!importing && addButton}
     </div>
-    {importing ? <ImportPanel initial={source} onAdd={add} onCancel={() => setImporting(false)}/> : <>
+    {importing ? <ImportPanel initial={source} paste={paste} setPaste={setPaste} onAdd={add} onCancel={() => setImporting(false)}/> : <>
       <div className="sm-tools">
         <label><Search/><input type="search" autoComplete="off" spellCheck={false} aria-label="搜索会话" placeholder="搜索标题、项目或对话内容"
           value={query} onKeyDown={e => {
@@ -289,10 +308,14 @@ export default function SessionManager({ sessions, projectId, onOpen, onContinue
           {[...projects].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </select>
       </div>
+      {!!error && <div className="sm-notice" role="alert">
+        <span>{error}</span>
+        {onRetry && <button type="button" onClick={onRetry}>重新加载</button>}
+      </div>}
       {notice && <div className="sm-notice" role="status">{notice}<button type="button" className="sm-light" aria-label="关闭提示" onClick={() => setNotice('')}><X/></button></div>}
       {current ? <div className="sm-body" data-open={sessionKey(current.session) === picked}>
         <div className="sm-list">
-          <div className="sm-count"><small>{results.length} 段会话</small>
+          <div className="sm-count"><small role="status">{results.length} 段会话{checking ? ' · 继续读取中…' : error ? ' · 未读完' : ''}</small>
             {!!local.length && <button type="button" className="sm-light" onClick={() => {
               setLocal([]); reset(); setNotice('已清空本机列表，原文件保留。');
             }}>清空本机列表</button>}
@@ -301,27 +324,31 @@ export default function SessionManager({ sessions, projectId, onOpen, onContinue
             {results.slice(0, limit).map(r => {
               const { session } = r;
               const at = Date.parse(session.updatedAt);
-              return <button type="button" className="sm-row" key={sessionKey(session)} aria-current={r === current}
-                onClick={() => setPicked(sessionKey(session))}>
-                <span><small title={session.projectName}>{[sourceLabel(session), session.projectName].filter(Boolean).join(' · ')}</small>
-                  {Number.isFinite(at) && <time dateTime={session.updatedAt}>{dateLabel.format(at)}</time>}</span>
-                <strong><Highlight content={session.title} term={term}/></strong>
-                <span><Highlight content={r.snippet} term={term}/></span>
-              </button>;
+              return <div className="sm-item" key={sessionKey(session)} data-current={r === current}>
+                <button type="button" className="sm-row" aria-current={r === current} title="预览会话"
+                  onClick={() => setPicked(sessionKey(session))}>
+                  <span><small title={session.projectName}>{[sourceLabel(session), session.projectName].filter(Boolean).join(' · ')}</small>
+                    {Number.isFinite(at) && <time dateTime={session.updatedAt}>{dateLabel.format(at)}</time>}</span>
+                  <strong><Highlight content={session.title} term={term}/></strong>
+                  <span><Highlight content={r.snippet} term={term}/></span>
+                </button>
+                {session.source === 'one' && !session.pastTopic && <button type="button" className="sm-light sm-open"
+                  aria-label={'打开「' + session.title + '」'} onClick={() => onOpen(session.id)}>打开<ArrowUpRight/></button>}
+              </div>;
             })}
             {limit < results.length && <button type="button" className="sm-light" onClick={() => setLimit(n => n + 40)}>显示更多会话</button>}
           </div>
         </div>
         <SessionPreview key={JSON.stringify([sessionKey(current.session), term])} result={current} term={term} projectId={project} onOpen={onOpen}
-          onContinue={onContinue} busy={busy} back={() => setPicked('')} remove={removeCurrent}/>
-      </div> : loading && !all.length ? <div className="sm-empty" role="status">正在读取 ONE 会话…</div> : <div className="sm-empty">
+          onContinue={onContinue} busy={busy} back={() => setPicked('')} remove={removeCurrent} pin={() => setPicked(sessionKey(current.session))}/>
+      </div> : checking ? <div className="sm-empty" role="status">正在读取 ONE 会话…</div>
+        : error && !all.length ? null : <div className="sm-empty">
         <MessageSquareText/>
-        <h3>{all.length ? '没有找到匹配的会话' : '在这里找到曾经聊过的事'}</h3>
+        <h3>{error ? '已读取的会话中没有匹配项' : all.length ? '没有找到匹配的会话' : '在这里找到曾经聊过的事'}</h3>
         <p>{project && (source === 'codex' || source === 'doubao' || source === 'deepseek') ? '本机会话没有关联项目，切换到全部项目后再试。'
           : term || project ? '换个关键词，或在全部项目中查找。' : '可以添加本机 Codex 会话、DeepSeek 导出文件或豆包对话片段。'}</p>
         <div className="sm-actions">
           {(term || project || source !== 'all') && <button type="button" onClick={() => reset()}>清除筛选</button>}
-          <button type="button" className="sm-primary" onClick={() => setImporting(true)}>添加本机会话</button>
         </div>
       </div>}
     </>}

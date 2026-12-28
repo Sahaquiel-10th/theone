@@ -460,7 +460,7 @@ app.post("/api/me/recharge-orders", ...keyAuth, (_req, res) => {
 });
 app.get("/api/capabilities", ...keyAuth, asyncRoute(async (_req, res) => res.json({ attachments: { enabled: true, maxFiles: attachmentMaxFiles, maxBytes: attachmentMaxBytes, imageMaxBytes: ATTACHMENT_IMAGE_MAX_BYTES, extensions: ["png", "jpg", "jpeg", "webp", "gif", "pdf", "docx", "xls", "xlsx", "csv", "txt", "md", "json", "pptx"] }, webSearch: { enabled: publicWebSearch.enabled(await store.read()) }, knowledge: { providers: ["getnote", "notion", "yinxiang", "flowus", "flomo", "ima"] } })));
 
-installProjectRoutes(app, keyAuth, store);
+installProjectRoutes(app, keyAuth, store, oneKeyPresence);
 app.get("/api/folders", ...keyAuth, asyncRoute(async (req, res) => { const db = await store.read(); res.json({ folders: db.conversationFolders.filter((item) => item.workspaceId === req.workspaceId && item.userId === req.user!.id).sort((a, b) => a.createdAt.localeCompare(b.createdAt)) }); }));
 app.post("/api/folders", ...keyAuth, asyncRoute(async (req, res) => {
   const folder: ConversationFolder = { id: uid("fld"), workspaceId: req.workspaceId!, userId: req.user!.id, name: requiredString(req.body.name, "文件夹名称").slice(0, 48), createdAt: now() };

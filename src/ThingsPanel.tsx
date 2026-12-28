@@ -58,7 +58,7 @@ export function ThingsPanel({
   fluid = false,
   onCloseDetail,
 }: {
-  inline?:{extras?:ReactNode;tools?:ReactNode;blocked:boolean;localLabel:string;empty?:ReactNode};
+  inline?:{extras?:ReactNode;tools?:ReactNode;blocked:boolean;localLabel:string;prepareLocal?:()=>void;empty?:ReactNode};
   one?: ReactNode;
   items: Thing[];
   selectedId: string;
@@ -311,7 +311,7 @@ export function ThingsPanel({
                 >
                   {sending.includes(selected.id) ? "正在发送…" : sendLabel}
                 </button>
-                {onExecuteDraft ? <button className="things-compose-execute" type="button" disabled={!draft.trim()||executionDisabled||executionPreparing||sending.includes(selected.id)||selected.messagesLoaded===false} onClick={event=>{const inputError=coordinatorInputFeedback(draft);if(inputError){setErrors(old=>({...old,[selected.id]:inputError}));return;}setErrors(old=>({...old,[selected.id]:''}));void onExecuteDraft(selected.id,draft,event.currentTarget).catch(e=>setErrors(old=>({...old,[selected.id]:e instanceof Error?e.message:'执行未确认，草稿已保留'})));}}><Zap size={14} aria-hidden="true"/><span>{inline?.localLabel||"本机执行"}</span></button> : null}
+                {onExecuteDraft ? <button className="things-compose-execute" type="button" disabled={(!draft.trim()&&!inline?.prepareLocal)||executionDisabled||executionPreparing||sending.includes(selected.id)||selected.messagesLoaded===false} onClick={event=>{if(inline?.prepareLocal){inline.prepareLocal();return;}const inputError=coordinatorInputFeedback(draft);if(inputError){setErrors(old=>({...old,[selected.id]:inputError}));return;}setErrors(old=>({...old,[selected.id]:''}));void onExecuteDraft(selected.id,draft,event.currentTarget).catch(e=>setErrors(old=>({...old,[selected.id]:e instanceof Error?e.message:'执行未确认，草稿已保留'})));}}><Zap size={14} aria-hidden="true"/><span>{inline?.localLabel||"本机执行"}</span></button> : null}
                 </div>
                 </div>
               </form>

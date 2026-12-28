@@ -133,3 +133,51 @@ main.one-fluid-workspace .fluid-rail[data-projects=true] button .project-short{d
 .project-dialogue .project-skill-chips button{background:var(--fluid-hover)}
 
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=true] .fluid-rail[data-projects=true] .one-project-tree button[aria-current=true]{color:var(--fluid-frame-ink);background:#ffffff1c}
+
+/* Keep project navigation in the same material and typography as the workspace. */
+main.one-fluid-workspace .one-settings-dialog.project-editor {
+  box-sizing:border-box;width:min(446px,calc(100vw - 28px));max-height:calc(100dvh - 36px);
+  background:var(--fluid-menu-fill,var(--fluid-material));color:var(--fluid-ink);
+  border:1px solid var(--fluid-line);box-shadow:0 20px 72px #0b182836;overflow:auto;
+}
+main.one-fluid-workspace .project-editor>header {padding:22px 24px 10px}
+main.one-fluid-workspace .project-editor .settings-icon-button{color:var(--fluid-muted)}
+main.one-fluid-workspace .project-editor .settings-dialog-body {padding:10px 24px 24px}
+main.one-fluid-workspace .project-editor .project-form {padding:0;gap:12px}
+.project-editor .project-form label {display:flex;flex-wrap:wrap;gap:6px;align-items:baseline;font-size:13px}
+.project-editor .project-form input {flex:0 0 100%;height:44px;color:var(--fluid-ink);border:1px solid var(--fluid-line);background:var(--fluid-input);padding:10px 13px;font-size:14px}
+.project-editor .project-form input:focus-visible{outline:2px solid var(--fluid-focus);outline-offset:1px}
+.project-editor .project-form input::placeholder{color:var(--fluid-muted);opacity:.84}
+.project-editor .project-form small,.project-editor .project-form span,.project-editor p{color:var(--fluid-muted);font-size:12px;line-height:1.65;overflow-wrap:anywhere;margin:0}
+main.one-fluid-workspace .project-editor .project-form .create-from-folder{
+  display:flex;align-items:center;justify-content:flex-start;gap:10px;width:100%;min-height:46px;
+  padding:10px 14px;border-radius:12px;font-size:14px;font-weight:580
+}
+.project-editor .project-form .create-from-folder svg:last-child{margin-left:auto}
+.project-editor .project-form .create-from-folder:enabled:hover {filter:brightness(1.035)}
+.project-editor .project-form .create-chat-only {display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--fluid-line);padding-top:15px;margin-top:5px}
+main.one-fluid-workspace .project-editor .create-chat-only button {background:transparent;color:inherit;white-space:nowrap;border:1px solid var(--fluid-line);border-radius:10px;padding:8px 10px;font-size:12px}
+main.one-fluid-workspace .project-editor .settings-choice-list button {color:inherit;overflow-wrap:anywhere}
+main.one-fluid-workspace .project-editor :is(.settings-choice-list button,.create-chat-only button,.settings-icon-button):enabled:hover {background:var(--fluid-hover)}
+main.one-fluid-workspace .project-editor .project-problem {margin-top:12px;display:flex;align-items:center;gap:4px}
+main.one-fluid-workspace .project-editor .project-problem button {padding:4px}
+main.one-fluid-workspace .project-dialogue>header{gap:6px}
+main.one-fluid-workspace .project-dialogue>header>button {margin-right:0;padding:8px}
+main.one-fluid-workspace .project-dialogue>header :is(.project-breadcrumb,.project-folder-button){max-width:27%;min-width:0}
+main.one-fluid-workspace .project-dialogue>header .project-breadcrumb {color:var(--fluid-muted);padding-inline:2px}
+main.one-fluid-workspace .project-dialogue>header .project-folder-button {border:1px solid var(--fluid-line);padding:7px 10px;max-width:32%}
+main.one-fluid-workspace .project-dialogue>header .project-folder-button svg:last-child{width:13px}
+.one-fluid-workspace .project-pages{container:project-page / inline-size}
+@container project-page (max-width:610px){
+  main.one-fluid-workspace .project-dialogue>header {gap:3px;flex-wrap:wrap}
+  main.one-fluid-workspace .project-dialogue>header .project-breadcrumb {max-width:38%}
+  main.one-fluid-workspace .project-dialogue>header strong{font-size:13px}
+  main.one-fluid-workspace .project-dialogue>header .project-move span{display:none}
+  main.one-fluid-workspace .project-dialogue>header .project-folder-button{order:2;max-width:100%;padding:6px 8px;font-size:12px}
+  main.one-fluid-workspace .project-dialogue>header:has(.project-folder-button)::before{content:"";order:1;flex-basis:100%;height:0}
+  main.one-fluid-workspace .project-index>header {flex-wrap:wrap;row-gap:6px}
+}
+@media(max-width:490px){
+ main.one-fluid-workspace .project-editor>header{padding:18px 18px 6px}
+ main.one-fluid-workspace .project-editor .settings-dialog-body{padding:8px 18px 18px}
+}

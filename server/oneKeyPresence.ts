@@ -1,5 +1,6 @@
 import { acceptsMedia } from "./oneKeyMedia.js";
-import {executionProjectKey,originalProjectTask,projectFolderKey,projectStorageKey,projectFolderCapability} from './projectFolder.js';
+import {executionProjectKey,originalProjectTask,projectFolderKey,projectStorageKey,projectFolderCapability,ProjectFolderError,selectedFolderName} from './projectFolder.js';
+import {assertLocalDeviceReadinessScope} from './localDeviceReadiness.js';
 import crypto from "node:crypto";
 import {proposalMatches,proposalTask,currentCheck,type ProposalOwner} from './localProposal.js';
 import { activeMember, companyWorkspace } from "./enterprisePolicy.js";
@@ -38,6 +39,7 @@ type PendingLocalRequest = {
   socket: WebSocket;
   taskId: string;
   configuration?: boolean;
+  folder?: boolean;
   change?: boolean;
   preparationPhase?: string;
   previewAction?: 'start' | 'stop' | 'status';
@@ -76,6 +78,8 @@ type SocketState = {
   capabilities: Set<string>;
   runtime?: RuntimeIdentity;
   runtimeOwner?: Pick<UpdateOwner, "userId" | "workspaceId">;
+  authenticatedVolume?: string;
+  authenticatedPublicKey?: string;
   update?: RuntimeUpdateProgress;
   updateStartedAt?: number;
   updateLoaded?: boolean;
@@ -371,24 +375,99 @@ export class OneKeyPresence {
   async localConfiguration(scope: { deviceId: string; installationId?: string; workspaceId: string; userId: string; projectId?: string }, change: boolean, options?:LocalReadOnlyProbeOptions) {
     if(change&&options)throw new Error('只读探测不能更换工作文件夹');
     await this.requireProof({ ...scope, method: change ? "POST" : "GET", path: "/api/me/local-device" },options);
-    const socket = await this.ownedSocket(scope), state = this.states.get(socket)!;
-    if (!state.capabilities.has("local_configuration_v1")) throw new OneKeyPresenceError("此启动器尚不支持目录设置，请先升级 ONE");
+    const socket = await this.ownedSocket(scope);
     const db = await this.store.read();
     const projectKey=projectFolderKey(db,scope);
-    this.requireProjectSupport(socket,projectKey);
-    if (await this.ownedSocket(scope) !== socket || !state.authenticated) throw new OneKeyPresenceError('本机连接已变更，请重新检查');
-    if (change && this.preserveUpdateTransport(state)) throw new OneKeyPresenceError('正在更新 ONE，请连接新版后再更换工作目录');
-    if (change && db.executionTasks.some(t => t.deviceId === scope.deviceId && t.installationId === scope.installationId && !executionTerminal(t.status))) throw new OneKeyPresenceError("本机还有任务在执行，请停止或等结束后更换目录");
-    if (change && [...this.pendingLocal.values()].some(p => p.socket === socket && p.configuration && p.change)) throw new OneKeyPresenceError('本机正在设置或准备工具，请完成后再更换目录');
-    const requestId = uid("cfg");
-    options?.signal?.throwIfAborted();
-    const result=await this.configurationResult(requestId,{deviceId:scope.deviceId,socket,taskId:'device_settings',configuration:true,change,workspaceId:scope.workspaceId,userId:scope.userId},
-      {type:'local_configuration',taskId:'device_settings',requestId,change,projectKey},options?.timeoutMs??120_000,'本机目录设置未返回，请检查电脑上的选择窗口',options?.signal);
+    const result = await this.requestFolder(db, scope, socket, projectKey, change, options);
     if(projectKey){
       projectFolderKey(await this.store.read(),scope);
       if(await this.ownedSocket(scope)!==socket)throw new OneKeyPresenceError('本机连接已变更，请重新检查');
     }
     return result;
+  }
+
+  private checkFolderRequest(db: Database, scope: UpdateOwner, socket: WebSocket, projectKey: string | undefined, change: boolean) {
+    const state = this.states.get(socket);
+    const device = db.oneKeyDevices.find(item => item.id === scope.deviceId && item.status === 'active');
+    if (!device || device.userId !== scope.userId || device.workspaceId !== scope.workspaceId ||
+        this.readinessConnectionToken(scope.deviceId,scope.installationId) !== socket || !state?.authenticated)
+      throw new OneKeyPresenceError('本机连接已变更，请重新检查');
+    if (!state.capabilities.has('local_configuration_v1')) throw new OneKeyPresenceError('此启动器尚不支持目录设置，请先升级 ONE','ONE_KEY_UPGRADE_REQUIRED');
+    this.requireProjectSupport(socket,projectKey);
+    if (change && this.preserveUpdateTransport(state)) throw new ProjectFolderError('正在更新 ONE，请连接新版后再选择工作目录。','PROJECT_FOLDER_BUSY');
+    if (change && db.executionTasks.some(t => t.deviceId === scope.deviceId && t.installationId === scope.installationId && !executionTerminal(t.status))) throw new ProjectFolderError('本机还有任务在执行，请停止或等结束后选择目录。','PROJECT_FOLDER_BUSY');
+    if (change && [...this.pendingLocal.values()].some(p => p.socket === socket && p.configuration && p.change)) throw new ProjectFolderError('本机正在设置或准备工具，请完成后再选择目录。','PROJECT_FOLDER_BUSY');
+    return {state, device};
+  }
+
+  private requestFolder(db: Database, scope: UpdateOwner, socket: WebSocket, projectKey: string | undefined, change: boolean, options?: LocalReadOnlyProbeOptions) {
+    this.checkFolderRequest(db, scope, socket, projectKey, change);
+    const requestId = uid("cfg");
+    options?.signal?.throwIfAborted();
+    return this.configurationResult(requestId,{deviceId:scope.deviceId,socket,taskId:'device_settings',configuration:true,folder:true,change,workspaceId:scope.workspaceId,userId:scope.userId},
+      {type:'local_configuration',taskId:'device_settings',requestId,change,projectKey},options?.timeoutMs??120_000,'本机目录设置未返回，请检查电脑上的选择窗口',options?.signal);
+  }
+
+  /** Only this operation can address a not-yet-persisted grant. The fresh ID
+   * stays private until commit. A cancelled or failed attempt cannot turn the
+   * launcher's local preference into a usable project or a default grant. */
+  async createProjectFromFolder(owner: UpdateOwner, name?: string, signal?: AbortSignal) {
+    const {workspaceId, userId, deviceId, installationId} = owner;
+    const scope = {workspaceId, userId, deviceId, installationId};
+    const socket = await this.ownedSocket(scope);
+    const id = uid('fld');
+    const key = projectStorageKey({...scope, projectId: id});
+    if (!key) throw new ProjectFolderError('未能确认新项目，请重新打开 ONE。');
+    const proof = () => this.requireProof({...scope, method:'POST', path:'/api/projects/from-folder'}, {signal});
+    const verify = (db: Database) => {
+      signal?.throwIfAborted();
+      const {state, device} = this.checkFolderRequest(db, scope, socket, key, true);
+      if (state.runtimeOwner?.workspaceId !== workspaceId || state.runtimeOwner.userId !== userId ||
+          state.deviceId !== deviceId || state.authenticatedPublicKey !== device.publicKey ||
+          state.authenticatedVolume !== device.volumeUUID ||
+          !acceptsMedia(device, state.installationId, state.authenticatedVolume))
+        throw new OneKeyPresenceError('请重新插入原来的 ONE Key，确认这台电脑后再创建项目。');
+      if (!state.runtime) throw new OneKeyPresenceError('请先更新 ONE 启动器。', 'ONE_KEY_UPGRADE_REQUIRED');
+      if (assertLocalDeviceReadinessScope(db, scope).busy)
+        throw new ProjectFolderError('请先核对本机任务的执行状态，结束后再选择文件夹。');
+      if (db.conversationFolders.some(f => f.id === id) || db.conversations.some(c => c.folderId === id) ||
+          db.executionTasks.some(t => t.projectId === id))
+        throw new ProjectFolderError('项目编号已存在，未创建新项目。');
+      return state.runtime.platform;
+    };
+    await proof();
+    const before = await this.store.read();
+    const platform = verify(before);
+    let chosen: string | undefined;
+    try {
+      chosen = (await this.requestFolder(before, scope, socket, key, true, {signal})).targetName;
+    } catch (error) {
+      if (error instanceof ProjectFolderError || error instanceof OneKeyPresenceError) throw error;
+      if (error instanceof Error && /已取消选择|没有选择本地文件夹/.test(error.message))
+        throw new ProjectFolderError('已取消选择，未创建项目。', 'PROJECT_FOLDER_CANCELLED');
+      if (error instanceof Error && /选择窗口|正在选择|还有一个文件夹/.test(error.message))
+        throw new ProjectFolderError('请先完成或取消电脑上已打开的文件夹选择窗口。','PROJECT_FOLDER_BUSY');
+      throw new ProjectFolderError('未创建项目。请改选一个允许 ONE 读写的具体文件夹。');
+    }
+    const folderName = selectedFolderName(chosen, platform);
+    // A native picker may have been open for two minutes. Check presence
+    // again and independently read back the exact newly saved preference.
+    await proof();
+    const after = await this.store.read();
+    verify(after);
+    let confirmed: string | undefined;
+    try {
+      confirmed = (await this.requestFolder(after, scope, socket, key, false, {signal, timeoutMs: 8_000})).targetName;
+    } catch {
+      throw new ProjectFolderError('未能核对文件夹，未创建项目。请检查原盘和电脑连接。');
+    }
+    if (chosen !== confirmed) throw new ProjectFolderError('文件夹已变化，未创建项目。请重新选择。');
+    return this.store.mutate(db => {
+      verify(db);
+      const project = {id, workspaceId, userId, name: name || folderName, createdAt: new Date().toISOString()};
+      db.conversationFolders.push(project);
+      return project;
+    });
   }
 
   private configurationResult(requestId:string,pending:Omit<PendingLocalRequest,'resolve'|'reject'|'timeout'>,message:Record<string,unknown>,timeoutMs:number,timeoutMessage:string,signal?:AbortSignal){
@@ -397,7 +476,9 @@ export class OneKeyPresence {
       const cleanup=()=>{clearTimeout(timeout);this.pendingLocal.delete(requestId);signal?.removeEventListener('abort',abort);};
       const fail=(error:Error)=>{cleanup();reject(error);};
       const abort=()=>fail(new OneKeyPresenceError('本机只读检查已结束','LOCAL_READINESS_ABORTED'));
-      const timeout=setTimeout(()=>fail(new OneKeyPresenceError(timeoutMessage)),timeoutMs);
+      const timeout=setTimeout(()=>fail(pending.folder && pending.change
+        ? new ProjectFolderError('选择超时。请先关闭电脑上的选择窗口，重新检查后再选择。','PROJECT_FOLDER_TIMEOUT')
+        : new OneKeyPresenceError(timeoutMessage)),timeoutMs);
       this.pendingLocal.set(requestId,{...pending,resolve:value=>{cleanup();resolve(value);},reject:fail,timeout});
       signal?.addEventListener('abort',abort,{once:true});
       if(signal?.aborted){abort();return;}
@@ -628,6 +709,8 @@ export class OneKeyPresence {
       clearTimeout(state.authTimeout);
       state.authenticated = true;
       state.runtimeOwner = {userId: device.userId, workspaceId: device.workspaceId};
+      state.authenticatedVolume = device.volumeUUID;
+      state.authenticatedPublicKey = device.publicKey;
       state.capabilities = new Set(Array.isArray(message.capabilities) ? message.capabilities.filter((item): item is string => typeof item === "string").slice(0, 20) : []);
       if ((message.platform === "macos" || message.platform === "windows")
         && (["arm64", "x86_64", "amd64"] as unknown[]).includes(message.architecture)
@@ -844,6 +927,7 @@ export class OneKeyPresence {
       this.pendingLocal.delete(message.requestId);
       clearTimeout(pending.timeout);
       if (!device || (pending.configuration ? device.workspaceId !== pending.workspaceId || device.userId !== pending.userId : !task || task.workspaceId !== device.workspaceId || task.userId !== device.userId)) pending.reject(new OneKeyPresenceError("ONE Key 或执行任务已失效"));
+      else if (pending.folder && message.type === 'tool_result') pending.reject(new Error('未收到本机的文件夹选择结果'));
       else if (message.type === "local_error" || message.ok === false) pending.reject(new Error(message.error?.slice(0, 2000) || "本机工具执行失败"));
       else if(message.targetName!==undefined&&(typeof message.targetName!=='string'||message.targetName.length>4096||/[\x00-\x1f\x7f]/.test(message.targetName)))pending.reject(new OneKeyPresenceError('本机未返回有效的完整目录绑定'));
       else pending.resolve({ targetName: message.targetName, output: message.output?.slice(0, 120_000) ?? "" });

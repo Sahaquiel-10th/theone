@@ -21,6 +21,7 @@ import type { identityAccess } from "../server/enterprisePolicy";
 import React, { FormEvent, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, useSyncExternalStore } from "react";
 import {createModelPreference, draftModel} from './modelPreference';
 import {DefaultModelPreference} from './DefaultModelPreference';
+import {QuickModelPicker} from './QuickModelPicker';
 import { UnifiedCapabilityPanel } from "./UnifiedCapabilityPanel";
 import { OfficialFeaturePanel } from "./OfficialFeaturePanel";
 import { FeatureBudgetSettings, approveFeaturePrices } from './FeatureBudgetSettings';
@@ -1199,7 +1200,9 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
     if(projectReads.current.get(id)===token)setProjectChecks(old=>({...old,[id]:confirmed?'ready':'failed'}));
   }
   const projectChatId=projects.selected?.id||'';
-  const projectVisible=fluidEnabled&&projects.enabled&&projects.page.kind!=='assistant'&&!curiousVisible;
+  // The introduction (including its completed history) lives in the assistant.
+  // Its async return must never take over an explicitly opened project page.
+  const projectVisible=fluidEnabled&&projects.enabled&&projects.page.kind!=='assistant';
   const projectApi=projectLocalApi(api,projects.selected?.folderId);
   const projectDevice=useLocalDeviceReadiness(projectApi);
   const layerChat=projects.index.chats.get(thingId);
@@ -1445,7 +1448,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
     </div>;
   }
   function openLocalSettings(){
-    if(projectVisible&&projects.selected?.folderId){projects.go({kind:'project',id:projects.selected.folderId});return;}
+    if(projectVisible&&projects.selected?.folderId&&projects.project){projects.setFolderOpen(true);return;}
     setAccountSection('device');openSurface('account');
   }
   function taskPauseNotice(id:string) {
@@ -2350,6 +2353,9 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
     if(coordinator.enabled && currentModel?.kind !== 'image' && !(composeNew && draftAgentId)){
       const inputError=coordinatorInputFeedback(rawText);
       if(inputError){setError(inputError);return false;}
+      if(!localExecution&&['saving','checking','unknown'].includes(modelPreference.getSnapshot().phase)){
+        setError('模型切换结果还未确认。请在输入框下方核对模型后再发送，草稿已保留。');return false;
+      }
       if(uploadingAttachments||pendingAttachments.some(a=>a.status&&a.status!=='ready')){setError('请等待附件解析完成');return;}
       if(coordinator.changingTopic||coordinator.state.pending||(!rawText.trim()&&!pendingAttachments.length))return;
       if(!localExecution&&methodCommands.current?.handle(rawText,coordinator.state.boundTask||undefined))return false;
@@ -3094,6 +3100,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
     };
     const panel=<ThingsPanel
         inline={inline?{blocked:uploadingAttachments||projectAttachments.some(a=>a.status!=='ready'),
+          prepareLocal:!waitingCheck&&!device.canRequestExecution?openLocalSettings:undefined,
           localLabel:waitingCheck?'核对本机记录':!device.canRequestExecution?'准备本机执行':canResume?'继续 Codex':'本机执行',
           empty:<div className="project-start"><div className="one-awake-eye"><i/></div><h2>想从哪里开始？</h2></div>,
           extras:<>{projectPicker.panel}
@@ -3368,7 +3375,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
         <ProjectPages space={projects} home={goHome} thread={projectVisible&&projects.selected?renderThings(true):null}/>
       </section>}
       {fluidEnabled&&projects.enabled&&<ProjectControls space={projects}/>}
-      <aside style={projectVisible?{display:'none'}:undefined} data-project-home={projectHome} className={`studio-assistant ${activityExpanded ? "activity-is-open" : ""}`} data-background-page={industryPage.open} aria-hidden={industryPage.open||undefined} inert={industryPage.open} aria-label="ONE 指挥台" onPointerDownCapture={()=>{if(fluidEnabled)focusFluid('main');}} onFocusCapture={()=>{if(fluidEnabled)focusFluid('main');}}>
+      <aside style={projectVisible?{display:'none'}:undefined} data-project-home={projectHome} className={`studio-assistant ${activityExpanded ? "activity-is-open" : ""}`} data-background-page={industryPage.open} aria-hidden={industryPage.open||projectVisible||undefined} inert={industryPage.open||projectVisible} aria-label="ONE 指挥台" onPointerDownCapture={()=>{if(fluidEnabled)focusFluid('main');}} onFocusCapture={()=>{if(fluidEnabled)focusFluid('main');}}>
         {!fluidEnabled?renderAttentionInbox():null}
         {curiousVisible||view==='chat'&&workLayer!=='guide'&&!guideEffectPreview&&(!fluidEnabled||!fluidHasDialogue)&&profileLoaded&&!storyHidden&&storyOpen?renderStory():null}
         {!fluidEnabled?renderGuideDelivery():null}
@@ -3483,6 +3490,8 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
             <div className="studio-compose-tools-left">{preview.enabled && composeMode==="chat"?<button type="button" className="composer-add-feature" aria-label="添加下一条使用的 Skills" aria-expanded={featurePicker.isOpen} onClick={featurePicker.open}><Plus size={16}/><span>Skills</span></button>:null}
             {canAttach && capabilities.attachments.enabled && composeMode === "chat" ? <label className="studio-attach" title="添加文件或图片"><Paperclip size={15} /><span>{uploadingAttachments ? "上传中" : "附件"}</span><input aria-label="添加附件" type="file" multiple accept={attachmentAccept} disabled={uploadingAttachments} onChange={event => { void uploadAttachments(event.target.files); event.target.value = ""; }} /></label> : <span />}
             {!demo.enabled&&composeMode==='chat'&&<DraftFilesButton open={()=>setDraftFilesOpen(true)}/>}</div>
+            {!demo.enabled&&composeMode==='chat'&&coordinator.enabled&&!draftModelOverride&&currentModel?.kind!=='image'&&!(composeNew&&draftAgentId)&&
+              <QuickModelPicker value={modelState} onSelect={modelPreference.select} onCheck={modelPreference.check}/>}
             {!demo.enabled && composeMode === 'chat' && currentModel?.kind === 'chat' ? <DocumentDestinationPicker api={api} value={outputDestination} onChange={setOutputDestination} localDisabled={!localDevice.canRequestExecution || executionBusy || preparingExecution} localDisabledHint={preparingExecution?'正在准备本机执行，请稍候':executionBusy?'本机任务结束后可保存':!localDevice.canRequestExecution?localDeviceDescription:undefined} onLocalSettings={()=>{setAccountSection('device');openSurface('account');}} onSettings={() => openSurface('knowledge')} /> : null}
             {projects.enabled&&!projectHome&&projects.index.main?.latestMessageId&&!preview.state.pending&&<button type="button" className="project-topic-join" onClick={()=>projects.startMove(projects.index.main!.id)}><FolderInput size={15}/>加入项目</button>}
             {composeMode==='chat'&&currentModel?.kind==='chat'&&!coordinator.state.boundTask&&!preview.state.pending?renderTopicControl():null}

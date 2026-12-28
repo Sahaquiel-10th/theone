@@ -1,11 +1,34 @@
 import {useEffect, useRef, useState} from 'react';
-import {FolderOpen, RefreshCw} from 'lucide-react';
+import {ChevronDown,FolderOpen, RefreshCw} from 'lucide-react';
 import type {api as Api} from './oneApi';
 import {ONE_LOCAL_SETTINGS_EVENT,refreshLocalDeviceReadiness} from './localDeviceReadinessStore';
 import {LocalPreparation} from './LocalPreparation';
+import {SettingsDialog} from './SettingsControls';
+import {useLocalDeviceReadiness} from './useLocalDeviceReadiness';
 import {projectLocalApi} from './projectFolderApi';
 import './project-folder.css';
 export {projectLocalApi};
+
+export function ProjectFolderButton({api,projectId,name,open,setOpen}:{api:typeof Api;projectId:string;name:string;open:boolean;setOpen:(open:boolean)=>void}){
+  const local=projectLocalApi(api,projectId);
+  const readiness=useLocalDeviceReadiness(local);
+  // Preparing the execution tools and granting a project folder are separate.
+  // Some launchers can prompt on first run even without an existing grant.
+  const device=readiness.status==='confirmed'?readiness.value:undefined;
+  const path=device?.connected&&device.folder.state==='ready'?device.folder.targetName:undefined;
+  const label=path?'已授权 · '+(path.split(/[\\/]/).filter(Boolean).at(-1)||path):
+    (device?.folder.state==='unselected'?'授权文件夹':'项目文件夹');
+  return <>
+    <button type="button" className="project-folder-button" aria-haspopup="dialog" aria-expanded={open}
+      aria-label={path?'项目文件夹，'+path:label} title={path||'查看或授权本项目的文件夹'} onClick={()=>setOpen(true)}>
+      <FolderOpen/><span>{label}</span><ChevronDown/>
+    </button>
+    {open&&<SettingsDialog title="项目文件夹" className="project-editor project-folder-dialog" onClose={()=>setOpen(false)}>
+      <p>「{name}」的所有对话共用这个文件夹。授权后，ONE 可以按要求在这里读取、创建和修改文件。</p>
+      <ProjectFolder api={api} projectId={projectId}/>
+    </SettingsDialog>}
+  </>;
+}
 
 export function ProjectFolder({api,projectId}:{api:typeof Api;projectId:string}){
   const local=projectLocalApi(api,projectId);
@@ -59,11 +82,11 @@ export function ProjectFolder({api,projectId}:{api:typeof Api;projectId:string})
       </div>
       <div role="status" title={current.path}>
         {current.busy==='check'?'正在检查这台电脑…':current.busy?'请在电脑上选择或新建文件夹。':
-          current.error||current.path||'需要在本机工作时再选。仅用于这个项目。'}
+          current.error||current.path||'尚未授权。在这台电脑上选择或新建一个文件夹。'}
       </div>
-      {current.path&&<small>{current.notice||'更换后，原任务需选回原文件夹才能继续。'}</small>}
+      {current.path&&<small>{current.notice||'已授权本项目读写。更换后，原任务需选回原文件夹才能继续。'}</small>}
     </div>
     {current.error&&<button type="button" onClick={()=>void check()}><RefreshCw size={14}/>重新检查</button>}
-    {!upgradeRequired&&<button type="button" disabled={!!current.busy} onClick={()=>void check(true)}>{current.path?'更换':'选择文件夹'}</button>}
+    {!upgradeRequired&&<button type="button" className={current.path?'':'choose-folder'} disabled={!!current.busy} onClick={()=>void check(true)}>{current.path?'更换文件夹':'选择并授权'}</button>}
   </div>;
 }

@@ -9,3 +9,10 @@
 .one-project-folder .project-folder-header{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;min-height:22px}
 .one-project-folder .project-folder-header small[role=status]{margin:0}
 .one-fluid-workspace .project-index .one-project-folder>button{border:1px solid var(--fluid-line,currentColor);background:color-mix(in srgb,var(--fluid-input) 66%,transparent);padding:8px 12px}
+.one-fluid-workspace .one-project-folder{margin:0;background:var(--fluid-hover);border-color:var(--fluid-line)}
+.one-fluid-workspace .one-project-folder>button{border-color:var(--fluid-line);background:var(--fluid-input);color:var(--fluid-ink)}
+.one-fluid-workspace .one-project-folder>button:enabled:hover{background:var(--fluid-hover)}
+.one-fluid-workspace :is(.project-index,.project-folder-dialog) .one-project-folder>button.choose-folder:enabled{background:var(--fluid-accent);color:var(--fluid-on-accent);border-color:transparent}
+.one-fluid-workspace .project-folder-dialog .one-project-folder{margin-top:15px}
+.one-fluid-workspace .project-folder-dialog .one-project-folder>div{flex:1 1 calc(100% - 35px)}
+.one-fluid-workspace .project-folder-dialog .one-project-folder>button{flex:1;font-size:13px;justify-content:center}
