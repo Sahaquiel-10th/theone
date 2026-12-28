@@ -30,19 +30,17 @@ export function executionReceiptPresentation(content: string) {
 export function executionReceiptPreview(raw:string){
   const receipt=executionReceiptPresentation(raw);
   if(!receipt)return;
-  return resultFirst(receipt);
+  const result=completedExecutionOutput(receipt);
+  return result?[result.text,completedNotice,result.location].filter(Boolean).join('\n'):receipt.body;
 }
 
-export function resultFirst(receipt:{body:string}){
-  let content=receipt.body;
-  if(content.startsWith(completedNotice+'\n')){
-    // Only a completed operation can put the result before its notice.
-    // Keep errors and unconfirmed outcomes at the top.
-    const lines=content.slice(completedNotice.length+1).split('\n');
-    const location=lines[0]?.startsWith('工作位置：')?lines.shift():undefined;
-    content=[lines.join('\n'),completedNotice,location].filter(Boolean).join('\n');
-  }
-  return content;
+export function completedExecutionOutput(receipt:{body:string}){
+  // Errors and unconfirmed outcomes must stay at the top.
+  if(!receipt.body.startsWith(completedNotice+'\n'))return;
+  const lines=receipt.body.slice(completedNotice.length+1).split('\n');
+  const location=lines[0]?.startsWith('工作位置：')?lines.shift():undefined;
+  const text=lines.join('\n');
+  return text.trim()?{text,location}:undefined;
 }
 
 // A model can quote a receipt in prose. Only attribute a real completed

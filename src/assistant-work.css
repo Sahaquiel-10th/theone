@@ -15,3 +15,14 @@ main.one-fluid-workspace.one-shell.one-studio .studio-composer .one-assistant-pr
   margin-inline-start:auto; padding:0 5px; border:1px solid currentColor; border-radius:9px;
 }
 .one-fluid-workspace[data-sidebar-open="false"] .one-work-count {display:none}
+
+/* The generic settings-card style for details is too prominent under an answer. */
+.one-shell .one-local-feedback details.one-result-evidence {
+  margin:4px 0 0; padding:0; border:0; border-radius:0; background:transparent;
+  box-shadow:none; backdrop-filter:none; overflow-wrap:anywhere;
+}
+.one-local-feedback .one-result-evidence > summary {
+  display:list-item; width:fit-content; max-width:100%; padding:4px 0;
+  line-height:1.55; list-style:revert;
+}
+.one-local-feedback .one-result-evidence > summary:hover {color:var(--fluid-ink);text-decoration:underline}

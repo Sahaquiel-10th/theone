@@ -3,7 +3,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { internalTaskId } from './taskLink';
-import { executionCredit, executionReceiptPresentation, resultFirst } from './executionReceiptPresentation';
+import { completedExecutionOutput, executionCredit, executionReceiptPresentation } from './executionReceiptPresentation';
 import { Children, isValidElement, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 function codeText(children: ReactNode): string {
@@ -77,13 +77,14 @@ export function MessageMarkdown({ children, receiptId, allowImages = true, priva
   const receipt = executionReceiptPresentation(children);
   if (receipt) {
     const credit=executionCredit(receiptId,receipt);
+    const output=credit?completedExecutionOutput(receipt):undefined;
     return <div className="one-local-feedback">
       {!credit&&<small>{receipt.headline}</small>}
-      <MessageMarkdown allowImages={allowImages} privateImagesOnly={privateImagesOnly} codeTools={codeTools} taskLinkIds={taskLinkIds} suppressTaskLinks={suppressTaskLinks} taskLinkBase={taskLinkBase}>{credit?resultFirst(receipt):receipt.body}</MessageMarkdown>
+      <MessageMarkdown allowImages={allowImages} privateImagesOnly={privateImagesOnly} codeTools={codeTools} taskLinkIds={taskLinkIds} suppressTaskLinks={suppressTaskLinks} taskLinkBase={taskLinkBase}>{output?.text??receipt.body}</MessageMarkdown>
       <details className="one-result-evidence">
         <summary>{credit&&<>{credit} · </>}查看操作记录</summary>
         <small>{receipt.provenance}</small>
-        {receipt.originalBody?<pre>{receipt.originalBody}</pre>:null}
+        {(receipt.originalBody||output)&&<pre>{receipt.originalBody??receipt.body}</pre>}
         {receipt.tools?<pre>{receipt.tools}</pre>:null}
       </details>
     </div>;

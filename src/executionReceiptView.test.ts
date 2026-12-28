@@ -10,6 +10,8 @@ test('ONE only credits a matching completed Codex round, after the actual result
  const render=(receiptId?:string,children=content)=>renderToStaticMarkup(createElement(MessageMarkdown,{receiptId,children}));
  const html=render('execution_receipt_task_2_1');
  assert.match(html,/已写入说明文档。.*由 ONE 调用 Codex 执行 · 查看操作记录/s);
+ assert.doesNotMatch(html.split('<details')[0],/工作位置|本轮操作已结束/);
+ assert.match(html.split('<details')[1],/工作位置：资料/);
  assert.doesNotMatch(html,/已完成|这轮本机操作的反馈/);
  for(const id of [undefined,'msg_abc','execution_receipt_task_2_0','execution_receipt_task_3_1'])
    assert.doesNotMatch(render(id),/由 ONE 调用/);
