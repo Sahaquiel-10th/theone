@@ -87,6 +87,33 @@ directory at `/srv/theone/shared/runtime-updates.previous`. To roll back the
 offered release, move that directory back into place; do not re-sign or edit a
 published `stable.json`.
 
+## Additional administrator Key
+
+An administrator's newly activated Key starts with personal access. In
+设备管理, sign in with an original administrator Key and expand one verified
+device on the same personal account to grant or remove access. A granted Key
+cannot delegate, revoke other administrator Keys or reissue an administrator
+Key. Reopen ONE from the target Key after a grant. Removal also blocks an
+existing administrator session on its next authenticated request.
+
+If the original is temporarily unavailable, an authorized production operator
+can run `deploy/admin-key.ts` from the verified release in the local console.
+Confirm the exact serial with the owner and independently derive the SHA-256
+of the physical Key's Ed25519 public key in SPKI PEM format. Never transfer
+the credential file. The command requires local root socket access to MySQL.
+
+1. Run `sudo /usr/bin/node --import tsx deploy/admin-key.ts check SERIAL PUBLIC_SHA256 REVISION`
+   with the current revision (zero before the first change). This checks the
+   binding and rolls back. A mismatch requires investigating the target.
+2. For an approved change only, ensure no concurrent deployment and run
+   `sudo /usr/bin/node deploy/check-mysql-schema.mjs` to check for active work.
+   With automatic service restart on exit, stop the cached writer
+   `theone.service` and run the same command as in step 1 with `grant` or
+   `remove` in place of `check`. The transaction includes its audit receipt.
+3. Verify the service restarted, check `/api/health`, and repeat the read-only
+   check with the returned revision. On interruption verify state before retrying.
+   A grant can be reversed with `remove` using the new revision.
+
 ## First local MySQL cutover
 
 The server's existing databases are not reused. After deploying the release that

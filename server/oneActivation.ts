@@ -43,7 +43,7 @@ function checkKey(db: Database, scope: Owner, purpose: Target["kind"]) {
   guard(device && validInstallationId(scope.installationId), "UNAVAILABLE", 409);
   const user = owner(db, scope.userId, scope.workspaceId);
   if (purpose === "link" && user.role === "admin") {
-    guard(keySessionRole(user, device) === "admin", "UNAUTHORIZED", 403);
+    guard(keySessionRole(db, user, device) === "admin", "UNAUTHORIZED", 403);
   }
   return user;
 }

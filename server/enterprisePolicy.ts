@@ -47,7 +47,7 @@ export function identityAccess(db: Database, scope: EnterpriseScope, sessionDevi
   if (!member || !user || !workspace) throw new Error("账号或空间授权已失效");
   const device = sessionDeviceId ? activeSessionKey(db, user.id, workspace.id, sessionDeviceId) : undefined;
   const personalKeySession = workspace.kind !== "company" && member.role === "owner" && !!device;
-  const role = sessionDeviceId ? keySessionRole(user, device) : user.role;
+  const role = sessionDeviceId ? keySessionRole(db, user, device) : user.role;
   return {
     ...(device ? { keySessionId: device.id } : {}),
     personalKeySession, workspaceId: workspace.id, workspaceName: workspace.name, kind: workspace.kind ?? "personal",

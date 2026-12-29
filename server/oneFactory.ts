@@ -60,7 +60,7 @@ function guard(ok:unknown,code:keyof typeof messages="INVALID",status=400):asser
 function authorize(db:Database, a:Admin) {
   const key=activeSessionKey(db,a.userId,a.workspaceId,a.deviceId);
   const user=db.users.find(u=>u.id===a.userId && u.enabled && u.defaultWorkspaceId===a.workspaceId);
-  guard(user && keySessionRole(user,key)==="admin" &&
+  guard(user && keySessionRole(db,user,key)==="admin" &&
     db.workspaces.some(w=>w.id===a.workspaceId && w.status==="active" && w.kind!=="company") &&
     db.workspaceMembers.some(m=>m.workspaceId===a.workspaceId && m.userId===a.userId &&
       m.role==="owner" && m.status!=="disabled"),"FORBIDDEN",403);
@@ -102,7 +102,7 @@ function reissueHash(code:string) {
   return hash("ONE-REISSUE-V1:"+text.slice(4));
 }
 function eligible(e:Entry, key:OneKeyDevice|undefined, admin:Admin) {
-  if(!key || key.id===admin.deviceId || !own(admin,e) || !e.readyAt || !validVolume(e.volumeUUID) ||
+  if(!key || key.adminGrant || key.id===admin.deviceId || !own(admin,e) || !e.readyAt || !validVolume(e.volumeUUID) ||
     !validHardware(e.hardwareHash) || e.profile!=="the-one-v1" || e.replaces ||
     key.accessScope!=="personal" || key.serialNumber!==e.serial || key.volumeUUID!==e.volumeUUID)return false;
   return e.reissue ? key.status==="revoked" && e.reissue.oldDeviceId===key.id : key.status==="active";

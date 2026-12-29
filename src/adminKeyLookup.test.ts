@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { OneKeysTab } from "./AdminKeys";
+import { adminChangeTarget, applyAdminChange, deviceRows, OneKeysTab } from "./AdminKeys";
 import { accountScope, adminOwnerLabel, keyInventory, type AdminKey } from "./oneNumber";
 
 const first = { id: "first", username: "one_abc", defaultWorkspaceId: "a", enabled: true,
@@ -19,6 +19,64 @@ const devices: AdminKey[] = [device,
 ];
 const users = [first, second];
 const inventory = keyInventory(users, devices);
+
+const issuer: AdminKey = { ...device, id: "primary", serialNumber: "ORIGINAL", isCurrent: true, adminAccess: "primary" };
+const eligible: AdminKey = { ...device, isCurrent: false, source: "factory", adminChange: { issuerId: issuer.id, revision: 2 } };
+const targetFor = (fields: Partial<AdminKey> = {}, current: AdminKey = issuer) =>
+  adminChangeTarget(deviceRows(keyInventory(users, [{ ...eligible, ...fields }]), [])[0], current);
+
+test("admin actions need an explicit permission for the same primary Key, account, workspace and active scan", () => {
+  assert.equal(targetFor()?.label, "设为超管 Key");
+  assert.equal(targetFor({ source: "scan", adminAccess: "granted" })?.label, "撤销超管权限");
+  for (const fields of [
+    { adminChange: undefined }, { adminChange: { issuerId: "other", revision: 2 } },
+    { adminChange: { issuerId: issuer.id, revision: -1 } }, { adminChange: { issuerId: issuer.id, revision: 1.2 } },
+    { id: issuer.id }, { source: "legacy" }, { source: undefined }, { status: "revoked" }, { adminAccess: "primary" },
+    { isCurrent: true }, { isCurrent: undefined }, { userId: second.id, workspaceId: second.defaultWorkspaceId },
+    { userId: second.id }, { workspaceId: "other" }
+  ] satisfies Partial<AdminKey>[]) assert.equal(targetFor(fields), undefined);
+  for (const fields of [
+    { adminAccess: "granted" }, { adminAccess: undefined }, { isCurrent: false }, { status: "revoked" },
+    { userId: second.id }, { workspaceId: second.defaultWorkspaceId }
+  ] satisfies Partial<AdminKey>[]) assert.equal(targetFor({}, { ...issuer, ...fields }), undefined);
+});
+
+test("grant and withdrawal confirm and submit only the exact binding, and require matching receipts", async () => {
+  for (const enable of [true, false]) {
+    const target = targetFor({ adminAccess: enable ? undefined : "granted", managementNumber: "ALIAS" })!;
+    assert.ok(target.confirmation.message.includes(serial));
+    assert.ok(target.confirmation.details.includes(adminOwnerLabel(first)));
+    assert.match(target.confirmation.details.join(""), enable ? /重新登录.*管理 ONE 平台/ : /不会挂失.*个人空间/);
+    const receipt = { id: eligible.id, adminAccess: enable ? "granted" : null, revision: 3 };
+    const result = await applyAdminChange(target, async <T>(path: string, options?: RequestInit) => {
+      assert.equal(path, "/api/admin/one-keys/d1/admin-access");
+      assert.equal(options?.method, "POST");
+      assert.deepEqual(JSON.parse(String(options?.body)), { issuerId: issuer.id, revision: 2, enable, serialNumber: serial });
+      return { device: receipt } as T;
+    }, new AbortController().signal);
+    assert.match(result, enable ? /已获超管权限/ : /权限已撤销/);
+    for (const fields of [{ id: "another" }, { revision: 2 }, { adminAccess: enable ? null : "granted" }]) {
+      await assert.rejects(applyAdminChange(target, async <T>() => ({ device: { ...receipt, ...fields } } as T), new AbortController().signal));
+    }
+  }
+});
+
+test("collapsed rows never offer admin changes and a granted session cannot report other admin Keys lost", () => {
+  const request = async () => { throw new Error("render must be read-only"); };
+  for (const primary of [true, false]) {
+    const rows: AdminKey[] = [
+      { ...issuer, isCurrent: primary }, { ...eligible, isCurrent: !primary, adminAccess: "granted" },
+      { ...eligible, id: "peer", serialNumber: "PEER", adminAccess: "granted" },
+      { ...eligible, id: "ordinary", serialNumber: "ORDINARY" }
+    ];
+    const html = renderToStaticMarkup(createElement(OneKeysTab, { initialScope: "", inventory: keyInventory(users, rows), request, reload: request }));
+    assert.match(html, /原超管 Key/);
+    assert.match(html, /已授权超管 Key/);
+    assert.doesNotMatch(html, /设为超管 Key|撤销超管权限|挂失 ORIGINAL/);
+    assert.equal(html.includes("挂失 PEER"), primary);
+    assert.ok(html.includes("挂失 ORDINARY"));
+  }
+});
 
 test("support can disambiguate duplicate nicknames by login, ONE number and exact Key", () => {
   assert.deepEqual(users.filter(inventory.search("小林").matchesUser), users);

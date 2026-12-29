@@ -255,6 +255,12 @@ export type OneKeyDevice = {
   id: string; serialNumber: string; workspaceId: string; userId: string; status: "active" | "revoked";
   /** WeChat-issued Keys never inherit platform privileges, even if the owner is later promoted. */
   accessScope?: "personal";
+  /** Independently revocable elevation of a single verified personal Key. */
+  adminRevision?: number;
+  adminGrant?: {
+    deviceId: string; userId: string; workspaceId: string; revision: number;
+    issuer: { kind: "primary"; id: string } | { kind: "operator" }; grantedAt: string;
+  };
   volumeUUID?: string; trustedInstallations?: string[];
   /** Revoked test credential, permanently retired when its replacement passes inspection. */
   returnedToStockAt?: string;

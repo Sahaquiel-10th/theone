@@ -2,7 +2,7 @@ import {MySales} from './SalesDesk';
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy, QrCode, Usb } from "lucide-react";
 import type { api } from "./oneApi";
-import { accountScope, formatOneNumber, type KeySummary, type OneAccount } from "./oneNumber";
+import { accountScope, adminKeyLabel, formatOneNumber, type KeySummary, type OneAccount } from "./oneNumber";
 import { SettingsDialog } from "./SettingsControls";
 
 type Account = OneAccount & {
@@ -84,7 +84,11 @@ export function PersonalKeyList({ devices, showScope = false }: { devices: Perso
       <summary>查看设备编号</summary>
       <div><strong>{device.serialNumber}</strong><CopyNumber value={device.serialNumber} label="设备编号" /></div>
     </details>
-    <small>{showScope && device.accessScope === "personal" && "仅限个人空间 · "}绑定于 {day(device.createdAt)} · {device.revokedAt ? `挂失于 ${day(device.revokedAt)}` : device.lastUsedAt ? `最近使用 ${day(device.lastUsedAt)}` : "尚未使用"}</small>
+    <small>
+      {showScope && device.status === "active" && (device.adminAccess || device.accessScope === "personal") &&
+        <>{adminKeyLabel(device) || "仅限个人空间"} · </>}
+      绑定于 {day(device.createdAt)} · {device.revokedAt ? `挂失于 ${day(device.revokedAt)}` : device.lastUsedAt ? `最近使用 ${day(device.lastUsedAt)}` : "尚未使用"}
+    </small>
   </li>)}</ul>;
 }
 
@@ -126,7 +130,7 @@ export function WechatBinding({ user, request }: { user: Account; request: typeo
     </div>
     <p className="settings-muted">
       {linked ? "用同一微信激活新设备，即可沿用个人空间。" : "绑定后，用同一微信激活新设备即可沿用个人空间。"}
-      {role === "admin" && "进入管理后台仍需原管理员 Key。"}
+      {role === "admin" && "新设备不会自动获得超管权限。请用原超管 Key 登录，在「设备管理」中单独授权。"}
     </p>
     {!linked && state === "failed" && <p role="alert">无法开始绑定，请确认当前 ONE Key 已连接后重试。</p>}
   </section>;

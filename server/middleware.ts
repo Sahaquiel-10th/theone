@@ -14,6 +14,7 @@ declare global {
       workspaceId?: string;
       oneKeyDeviceId?: string;
       oneKeyInstallationId?: string;
+      oneKeyAdminRevision?: number;
       oneRuntimeStatus?: Awaited<ReturnType<OneKeyPresence["runtimeStatus"]>>;
     }
   }
@@ -57,8 +58,10 @@ export function auth(secret: string, injected?: AuthDependencies, options?: { ru
     req.workspaceId = access.workspaceId;
     req.oneKeyDeviceId = payload.deviceId;
     req.oneKeyInstallationId = payload.installationId;
+    req.oneKeyAdminRevision = payload.adminRevision;
     if (payload.deviceId) {
       try {
+        const roleBeforeProof = user.role;
         const binding = { deviceId: payload.deviceId, installationId: payload.installationId, userId: user.id, workspaceId: access.workspaceId };
         // Old launchers cannot answer challenges while installing. This one
         // metadata-only route still checks the exact owner, Key and computer.
@@ -83,10 +86,19 @@ export function auth(secret: string, injected?: AuthDependencies, options?: { ru
         }
         // The browser token and account role alone cannot authorize an admin
         // operation. Cap each session using the Key that just proved presence.
-        if (user.role === "admin") {
-          const device = activeSessionKey(db, user.id, access.workspaceId, payload.deviceId);
+        if (roleBeforeProof === "admin") {
+          // A grant can change while waiting for a live signature. Old sessions
+          // must never inherit a newly granted (or subsequently reissued) right.
+          const current = await dependencies.store.read();
+          const device = activeSessionKey(current, user.id, access.workspaceId, payload.deviceId);
           if (!device) return res.status(428).json({ error: "当前 ONE Key 已失效", code: "ONE_KEY_REQUIRED" });
-          if (keySessionRole(user, device) !== "admin") req.user = { ...user, role: "user" };
+          const actual = current.users.find(u => u.id === user.id && u.enabled);
+          if (!actual) return res.status(401).json({ error: "账号不可用", code: "ACCOUNT_UNAVAILABLE" });
+          if (actual.role !== roleBeforeProof)
+            return res.status(409).json({ error: "账号权限已变化，请重新登录。", code: "SESSION_CHANGED" });
+          if (keySessionRole(current, actual, device) !== "admin") req.user = { ...actual, role: "user" };
+          else if (device.accessScope === "personal" && (payload.role !== "admin" || payload.adminRevision !== device.adminRevision))
+            return res.status(401).json({ error: "设备权限已更新，请从 ONE Key 重新打开。", code: "SESSION_CHANGED" });
         }
       } catch (error) {
         return res.status(428).json({ error: error instanceof Error ? error.message : "请插入 ONE Key", code: error && typeof error === "object" && "code" in error ? error.code : "ONE_KEY_REQUIRED", requestId: res.locals.requestId });

@@ -28,7 +28,7 @@ test("reissue eligibility needs one server-authorized, verified, noncurrent fact
   for (const fields of ineligible) assert.deepEqual(check(fields), []);
   const other: Partial<AdminKey>[] = [
     { isCurrent: true }, { isCurrent: undefined }, { workspaceId: "other" }, { userId: "another" },
-    { source: "legacy" }, { source: "scan" }, { status: "revoked" }
+    { source: "legacy" }, { source: "scan" }, { status: "revoked" }, { adminAccess: "primary" }, { adminAccess: "granted" }
   ];
   for (const key of other) assert.deepEqual(check({}, key), []);
 });

@@ -100,7 +100,8 @@ export class OneKeyService {
       if (!device || !trustedComputer(device, installationId) || !user || !member || !db.workspaces.some(w=>w.id===code.workspaceId&&w.status==='active')) return { error: "ONE Key 绑定已失效" } as const;
       for(const order of (db.rechargeOrders??[]).filter(o=>o.workspaceId===code.workspaceId&&o.userId===code.userId&&o.status==='paid'&&o.product?.kind==='key'&&o.fulfilledDeviceId===device.id&&!o.membershipActivatedAt))activateKeyMembership(db,{workspaceId:code.workspaceId,userId:code.userId},order.id);
       code.usedAt = now();
-      return { userId: user.id, role: keySessionRole(user, device), workspaceId: code.workspaceId, deviceId: device.id, installationId } as const;
+      return { userId: user.id, role: keySessionRole(db, user, device), workspaceId: code.workspaceId, deviceId: device.id, installationId,
+        ...(device.adminRevision !== undefined && { adminRevision: device.adminRevision }) } as const;
     });
     if ("error" in outcome) throw new Error(outcome.error);
     return outcome;
@@ -118,6 +119,10 @@ export function revokeDevice(db: Database, deviceId: string) {
   const device = db.oneKeyDevices.find((item) => item.id === deviceId);
   if (!device) throw new Error("ONE Key 不存在");
   device.status = "revoked";
+  if (device.adminGrant) {
+    delete device.adminGrant;
+    device.adminRevision = (device.adminRevision ?? 0) + 1;
+  }
   device.revokedAt = now();
   for (const challenge of db.deviceChallenges) if (challenge.deviceId === deviceId && !challenge.usedAt) challenge.usedAt = device.revokedAt;
   for (const code of db.oneTimeLoginCodes) if (code.deviceId === deviceId && !code.usedAt) code.usedAt = device.revokedAt;

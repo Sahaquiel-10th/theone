@@ -89,7 +89,7 @@ test("personal device list folds serials behind read-only disclosure, including 
   assert.doesNotMatch(html.replace(/<details\b.*?<\/details>/g, ""), /ONE-0001|OLD|<button/);
 });
 
-test("WeChat linking accepts the original admin or user Key only in the owner's personal workspace", () => {
+test("WeChat linking explains separate admin authorization only in the owner's personal workspace", () => {
   const access = { kind: "personal", workspaceId: alice.defaultWorkspaceId, personalKeySession: true };
   const render = (user: Parameters<typeof WechatBinding>[0]["user"]) =>
     renderToStaticMarkup(createElement(WechatBinding, { user, request }));
@@ -98,11 +98,12 @@ test("WeChat linking accepts the original admin or user Key only in the owner's 
     const html = render(user);
     assert.match(html, /绑定微信<\/button>/);
     assert.match(html, /当前 ONE 号/);
-    assert.equal(html.includes("原管理员 Key"), role === "admin");
+    assert.equal(html.includes("原超管 Key"), role === "admin");
+    assert.equal(html.includes("新设备不会自动获得超管权限"), role === "admin");
     const linked = render({ ...user, access: { ...access, wechatLinked: true } });
     assert.match(linked, /微信已绑定/);
     assert.doesNotMatch(linked, /<button/);
-    assert.equal(linked.includes("原管理员 Key"), role === "admin");
+    assert.equal(linked.includes("原超管 Key"), role === "admin");
     assert.equal(render({ ...user, access: undefined }), "");
     assert.equal(render({ ...user, enabled: false }), "");
     assert.equal(render({ ...user, access: { ...access, personalKeySession: false } }), "");
@@ -110,6 +111,19 @@ test("WeChat linking accepts the original admin or user Key only in the owner's 
     assert.equal(render({ ...user, access: { ...access, workspaceId: "other" } }), "");
   }
   assert.equal(render({ ...alice, access }), "");
+});
+
+test("personal device labels reflect explicit grants, never both personal-only and admin", () => {
+  const devices = [
+    { ...key, current: true, accessScope: "personal" as const, adminAccess: "granted" as const },
+    { ...key, id: "d2", current: false, adminAccess: "primary" as const },
+    { ...key, id: "d3", current: false, status: "revoked" as const, adminAccess: "granted" as const }
+  ];
+  const html = renderToStaticMarkup(createElement(PersonalKeyList, { devices, showScope: true }));
+  assert.equal(html.match(/已授权超管 Key/g)?.length, 1);
+  assert.match(html, /原超管 Key/);
+  assert.doesNotMatch(html, /仅限个人空间|设为超管 Key|撤销超管权限/);
+  assert.doesNotMatch(renderToStaticMarkup(createElement(PersonalKeyList, { devices })), /超管/);
 });
 
 test("only the admin view distinguishes personal-only Keys, without inferring scope from serial numbers", () => {

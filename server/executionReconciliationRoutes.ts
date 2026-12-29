@@ -5,6 +5,7 @@ import {asyncRoute, requireRole} from './middleware.js';
 import {ExecutionReconciliationError, reconcileStoppedExecution} from './executionReconciliation.js';
 import {publicExecutionTask, taskEvents} from './executionService.js';
 import {executionUsageByTask} from './executionUsage.js';
+import {activeSessionKey, keyAdminAccess} from './oneKeyAccess.js';
 
 export const manualExecutionStopConfirmation = 'manually_checked_original_execution_stopped';
 
@@ -27,7 +28,9 @@ export function installExecutionReconciliationRoutes(app: express.Express, keyAu
       const result = await store.mutate(database => {
         // Recheck the administrative restriction at the point of mutation,
         // not only in middleware before another concurrent account change.
-        if (!database.users.some(user => user.id === scope.userId && user.enabled && user.role === 'admin'))
+        const device = activeSessionKey(database, scope.userId, scope.workspaceId, scope.deviceId);
+        const user = database.users.find(u => u.id === scope.userId);
+        if (!keyAdminAccess(database, user, device) || device?.adminRevision !== req.oneKeyAdminRevision)
           throw new ExecutionReconciliationError('当前账号不能人工结束本机操作。');
         const task = database.executionTasks.find(task => task.id === req.params.id && task.workspaceId === scope.workspaceId
           && task.userId === scope.userId && task.deviceId === scope.deviceId && task.installationId === scope.installationId);

@@ -115,8 +115,9 @@ class MySqlStore implements Store {
         const after = this.state;
         result = fn(after);
         const assign = prepareOneNumberChanges(before, after);
-        // Never expose a newly allocated number from the cache before commit.
-        if (assign || before.factoryBook?.revision !== after.factoryBook?.revision || before.referralBook?.revision !== after.referralBook?.revision) this.state = before;
+        // Never expose a newly allocated number or administrative grant before commit.
+        const keyAccessChanged = after.oneKeyDevices.some((d, i) => d.adminRevision !== before.oneKeyDevices[i]?.adminRevision);
+        if (assign || keyAccessChanged || before.factoryBook?.revision !== after.factoryBook?.revision || before.referralBook?.revision !== after.referralBook?.revision) this.state = before;
         await persistRelationalState(this.pool, before, after, assign);
         this.state = after;
       } catch (error) {
@@ -290,8 +291,10 @@ async function persistRelationalState(pool: mysql.Pool, before: Database, after:
              WHERE lookup_key = ? AND user_id = ? AND workspace_id = ?
                AND JSON_UNQUOTE(JSON_EXTRACT(record_json, '$.id')) = ?
                AND JSON_UNQUOTE(JSON_EXTRACT(record_json, '$.status')) = ?
-               AND JSON_UNQUOTE(JSON_EXTRACT(record_json, '$.accessScope')) <=> ?`,
-            [stableJson(item), stringOrNull(item.updatedAt), metadata.lookupKey, metadata.userId, metadata.workspaceId, item.id, old.status, old.accessScope ?? null]
+               AND JSON_UNQUOTE(JSON_EXTRACT(record_json, '$.accessScope')) <=> ?
+               AND JSON_UNQUOTE(JSON_EXTRACT(record_json, '$.adminRevision')) <=> ?`,
+            [stableJson(item), stringOrNull(item.updatedAt), metadata.lookupKey, metadata.userId, metadata.workspaceId, item.id, old.status, old.accessScope ?? null,
+              old.adminRevision === undefined ? null : String(old.adminRevision)]
           );
           if (updated.affectedRows !== 1) throw new Error("设备状态已更新，请重新加载设备数据");
           continue;

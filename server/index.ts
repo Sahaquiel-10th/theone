@@ -367,8 +367,11 @@ app.post("/api/auth/one-key/redeem", asyncRoute(async (req, res) => {
   if (!user) return res.status(401).json({ error: "账号不可用", code: "ACCOUNT_UNAVAILABLE" });
   const device = activeSessionKey(db, user.id, binding.workspaceId, binding.deviceId);
   if (!device) return res.status(401).json({ error: "ONE Key 绑定已失效", code: "ONE_KEY_REQUIRED" });
-  const role = keySessionRole(user, device);
-  const token = signToken({ sub: user.id, role, workspaceId: binding.workspaceId, deviceId: binding.deviceId, installationId: binding.installationId }, jwtSecret, oneKeySessionSeconds * 1000);
+  const role = keySessionRole(db, user, device);
+  if (role !== binding.role || device.adminRevision !== binding.adminRevision)
+    return res.status(401).json({ error: "设备权限已更新，请从 ONE Key 重新打开。", code: "SESSION_CHANGED" });
+  const token = signToken({ sub: user.id, role, workspaceId: binding.workspaceId, deviceId: binding.deviceId, installationId: binding.installationId,
+    adminRevision: binding.adminRevision }, jwtSecret, oneKeySessionSeconds * 1000);
   await store.mutate((mutable) => mutable.auditLogs.push({ id: uid("aud"), workspaceId: binding.workspaceId, actorUserId: user.id, action: "auth.key.login", targetType: "one_key", targetId: binding.deviceId, requestId: res.locals.requestId, createdAt: now() }));
   const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
   res.setHeader("Set-Cookie", `one_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${oneKeySessionSeconds}${secure}`);

@@ -7,8 +7,8 @@ import {
 import { confirmAction } from "./ConfirmAction";
 import { ReissueDialog, type ReissueTarget } from "./ReissueDialog";
 import { Pagination } from "./SettingsControls";
-import { adminOwnerLabel, formatOneNumber, keyNumber, type AdminKey, type keyInventory, type OneAccount } from "./oneNumber";
-import { KEY_LOST_EVENT, SESSION_EVENT, type api } from "./oneApi";
+import { adminKeyLabel, adminOwnerLabel, formatOneNumber, keyNumber, type AdminKey, type keyInventory, type OneAccount } from "./oneNumber";
+import { ApiError, KEY_LOST_EVENT, SESSION_EVENT, type api } from "./oneApi";
 
 type Props = {
   inventory: ReturnType<typeof keyInventory>;
@@ -34,7 +34,7 @@ function retiredSerial(made?: MadeKey) {
 export function reissueTarget(row: Device): ReissueTarget | undefined {
   const { device, owner } = row.bound ?? {};
   const made = row.made;
-  if (made?.canReissue !== true || !device || !owner || device.isCurrent !== false ||
+  if (made?.canReissue !== true || !device || !owner || device.isCurrent !== false || device.adminAccess !== undefined ||
     device.source !== "factory" || device.userId !== owner.id || device.workspaceId !== owner.defaultWorkspaceId ||
     device.serialNumber !== made.serial || row.serial !== made.serial || device.status !== made.status ||
     !made.readyAt || !made.hardwareRecorded || made.replaces) return;
@@ -44,6 +44,58 @@ export function reissueTarget(row: Device): ReissueTarget | undefined {
   } else if ((stage !== "pending" && stage !== "reserved") || made.status !== "revoked" ||
     !!made.replacedBy !== (stage === "reserved")) return;
   return { serial: made.serial, owner: adminOwnerLabel(owner), stage, expectedRevision: made.reissueRevision ?? 0 };
+}
+
+// Only use a permission supplied for this exact primary Key and binding.
+// The serial shown in the confirmation is also submitted for the server to check.
+export function adminChangeTarget(row: Device, issuer?: AdminKey) {
+  const { device, owner } = row.bound ?? {};
+  const change = device?.adminChange;
+  if (!issuer?.isCurrent || issuer.adminAccess !== "primary" || issuer.status !== "active" ||
+    !device || !owner?.enabled || !change || !issuer.id || change.issuerId !== issuer.id ||
+    !Number.isSafeInteger(change.revision) || change.revision < 0 ||
+    issuer.userId !== owner.id || issuer.workspaceId !== owner.defaultWorkspaceId ||
+    device.userId !== owner.id || device.workspaceId !== owner.defaultWorkspaceId ||
+    !device.id || device.id === issuer.id || device.isCurrent !== false ||
+    (device.source !== "scan" && device.source !== "factory") ||
+    (device.adminAccess !== undefined && device.adminAccess !== "granted") ||
+    !device.serialNumber || device.serialNumber !== row.serial || device.status !== "active" ||
+    row.status !== "active" || (row.made && (row.made.serial !== row.serial || row.made.status !== "active"))) return;
+  const enable = device.adminAccess !== "granted";
+  const serialNumber = device.serialNumber;
+  return {
+    id: device.id, label: enable ? "设为超管 Key" : "撤销超管权限",
+    body: { issuerId: issuer.id, revision: change.revision, serialNumber, enable },
+    confirmation: {
+      title: enable ? "将这把 Key 设为超管 Key？" : "撤销这把 Key 的超管权限？",
+      message: "请核对设备编号 " + serialNumber,
+      details: [
+        adminOwnerLabel(owner),
+        "仅变更本人账号下的这一把 Key，其他设备的权限保持不变。",
+        enable ? "持有这把 Key 的人重新登录后，就能以你的身份管理 ONE 平台。"
+          : "撤销后这把 Key 不能再进入管理后台。设备不会挂失，重新登录仍可使用个人空间。"
+      ],
+      confirmLabel: enable ? "确认授权" : "确认撤销", danger: true
+    }
+  };
+}
+type AdminChange = NonNullable<ReturnType<typeof adminChangeTarget>>;
+
+export async function applyAdminChange(target: AdminChange, request: Props["request"], signal: AbortSignal) {
+  const { id, body } = target;
+  const { serialNumber, enable, revision } = body;
+  const result = await request<{ device: { id: string; adminAccess: "granted" | null; revision: number } }>(
+    "/api/admin/one-keys/" + encodeURIComponent(id) + "/admin-access",
+    { method: "POST", body: JSON.stringify(body), cache: "no-store", signal: deadline(signal) });
+  if (result?.device?.id !== id || result.device.adminAccess !== (enable ? "granted" : null) ||
+      result.device.revision !== revision + 1) throw new Error();
+  return serialNumber + (enable ? " 已获超管权限。请用这把 Key 重新登录后进入管理后台。"
+    : " 的超管权限已撤销。设备未挂失，重新登录仍可使用个人空间。");
+}
+
+function canRevoke(device: AdminKey, issuer?: AdminKey) {
+  return !device.isCurrent && device.status === "active" &&
+    (device.adminAccess === undefined || issuer?.adminAccess === "primary");
 }
 
 // The factory ledger is scoped to the operator. Only an exact issuance serial can
@@ -143,12 +195,21 @@ function DeviceList({ inventory, initialScope, initialDeviceId, request, reload,
   const [reissue, setReissue] = useState<ReissueTarget>();
   const lifetime = useRef<AbortController | null>(null);
   useEffect(() => {
-    const controller = new AbortController();
-    lifetime.current = controller;
-    return () => controller.abort();
+    const listeners = new AbortController();
+    lifetime.current = new AbortController();
+    const disconnect = () => {
+      lifetime.current?.abort();
+      lifetime.current = new AbortController();
+      setBusy(false); setNotice(""); setInvalid(true);
+    };
+    for (const event of [SESSION_EVENT, KEY_LOST_EVENT, "pagehide"]) {
+      window.addEventListener(event, disconnect, { signal: listeners.signal });
+    }
+    return () => { listeners.abort(); lifetime.current?.abort(); };
   }, []);
   const { rows, loading, error, refresh } = useFactoryList<MadeKey>(request, "inventory", batch?.id);
   const owner = inventory.owners.get(scope);
+  const issuer = inventory.rows.find(row => row.device.isCurrent)?.device;
   const devices = useMemo(() => deviceRows(inventory, rows, batch?.id), [inventory, rows, batch?.id]);
   const scoped = devices.filter(row => (!scope || (owner && scope === row.bound?.scope)) && (!deviceId || (owner && row.bound?.device.id === deviceId)));
   const matching = matchDevices(scoped, inventory, search).filter(row =>
@@ -159,13 +220,37 @@ function DeviceList({ inventory, initialScope, initialDeviceId, request, reload,
   }
 
   async function reloadDevices() {
+    const signal = lifetime.current?.signal;
     refresh();
-    await reload().then(() => setInvalid(false)).catch(() => setInvalid(true));
+    try { await reload(); if (!signal?.aborted) setInvalid(false); }
+    catch { if (!signal?.aborted) setInvalid(true); }
+  }
+
+  async function changeAccess(target: AdminChange) {
+    const signal = lifetime.current?.signal;
+    if (busy || loading || invalid || !signal || signal.aborted) return;
+    const { serialNumber, enable } = target.body;
+    setBusy(true);
+    try {
+      if (!await confirmAction(target.confirmation, signal) || signal.aborted) return;
+      setNotice(serialNumber + (enable ? " 正在授权…" : " 正在撤销超管权限…"));
+      const message = await applyAdminChange(target, request, signal);
+      if (signal.aborted) return;
+      setNotice(message);
+      await reloadDevices();
+    } catch (err) {
+      if (signal.aborted) return;
+      const status = err instanceof ApiError ? err.status : undefined;
+      setNotice(serialNumber + (status === 409 ? " 的设备状态已变化。请核对最新权限。"
+        : status === 401 || status === 403 ? " 未能变更权限。请用本人原超管 Key 重新登录后核对。"
+        : " 的权限变更结果尚未确认。请先刷新并核对设备状态。"));
+      await reloadDevices();
+    } finally { if (!signal.aborted) setBusy(false); }
   }
 
   async function revoke(device: AdminKey, owner: OneAccount) {
     const signal = lifetime.current?.signal;
-    if (busy || invalid || !signal || device.isCurrent || device.status !== "active" || device.userId !== owner.id || device.workspaceId !== owner.defaultWorkspaceId) return;
+    if (busy || invalid || !signal || !canRevoke(device, issuer) || device.userId !== owner.id || device.workspaceId !== owner.defaultWorkspaceId) return;
     const number = keyNumber(device);
     setBusy(true);
     try {
@@ -217,7 +302,7 @@ function DeviceList({ inventory, initialScope, initialDeviceId, request, reload,
       }} />
     </div>
     {notice && <p role="status" className="key-message">{notice}</p>}
-    {invalid && <p role="alert">绑定状态未能更新，已暂停挂失和返工。请点刷新重试。</p>}
+    {invalid && <p role="alert">设备状态待核对，已暂停挂失、返工和权限变更。请确认 Key 已连接后点刷新。</p>}
     {error && <p role="alert">{batch ? "未能读取本批次设备。" : "制盘记录读取失败，目前只显示已绑定设备。"}请确认管理员 Key 已连接，点刷新重试。</p>}
     {!(batch && (error || loading)) && <>
       <div className="key-result-count" role="status">
@@ -228,7 +313,7 @@ function DeviceList({ inventory, initialScope, initialDeviceId, request, reload,
         <p role="alert">这批已领 {batch.used} 把，设备记录不完整，请刷新核对。</p>}
       {matching.slice((page - 1) * pageSize, page * pageSize).map(row =>
         <DeviceRow key={row.bound?.device.id ?? row.serial} row={row} disabled={busy || invalid || loading}
-          revoke={revoke} reissue={setReissue} />)}
+          issuer={issuer} changeAccess={batch ? undefined : changeAccess} revoke={revoke} reissue={setReissue} />)}
       <Pagination page={page} size={pageSize} total={matching.length} onChange={setPage} />
       {!loading && !matching.length && <p className="key-empty">{filtered ? "没有匹配的设备，试试清除筛选。" :
         batch ? batchEmptyMessage(batch, Date.now()) :
@@ -248,9 +333,10 @@ function DeviceList({ inventory, initialScope, initialDeviceId, request, reload,
   </section>;
 }
 
-function DeviceRow({ row, disabled, revoke, reissue }: {
+function DeviceRow({ row, disabled, revoke, reissue, issuer, changeAccess }: {
   row: Device; disabled: boolean; revoke: (device: AdminKey, owner: OneAccount) => void;
   reissue: (target: ReissueTarget) => void;
+  issuer?: AdminKey; changeAccess?: (target: AdminChange) => void;
 }) {
   const [open, setOpen] = useState(false);
   const { made, bound, status } = row;
@@ -258,6 +344,7 @@ function DeviceRow({ row, disabled, revoke, reissue }: {
   const number = device ? keyNumber(device) : row.serial;
   const boundStatus = status === "active" || status === "revoked";
   const target = open && reissueTarget(row);
+  const change = open && changeAccess && adminChangeTarget(row, issuer);
   return <article className="key-item">
     <div className="key-item-line">
       <button type="button" className="key-disclosure key-device-summary" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -269,12 +356,14 @@ function DeviceRow({ row, disabled, revoke, reissue }: {
         </> : boundStatus ? "账号与空间待核对" : "尚未绑定"}</span>
         <span><strong>{factoryState[status]}</strong>
           {made?.reissueStatus && <small>{{ pending: "待返工", reserved: "返工待复检", replaced: "已返工" }[made.reissueStatus]}</small>}
-          {device?.isCurrent && <small>请换另一把管理员 Key 挂失</small>}
+          {device?.adminAccess && status === "active" && <small>{adminKeyLabel(device)}</small>}
+          {device?.isCurrent && device.adminAccess !== "primary" &&
+            <small>{device.adminAccess === "granted" ? "如需挂失，请用原超管 Key 操作" : "请换另一把管理员 Key 挂失"}</small>}
           {device ? <small>绑定于 {time(device.createdAt)}</small>
           : made && <small>领号于 {time(made.createdAt)}</small>}</span>
       </button>
       {device?.isCurrent && <small className="key-current">本机使用中</small>}
-      {owner && device && !device.isCurrent && status === "active" && <button type="button" className="danger" aria-label={"挂失 " + number}
+      {owner && device && canRevoke(device, issuer) && status === "active" && <button type="button" className="danger" aria-label={"挂失 " + number}
         disabled={disabled} onClick={() => revoke(device, owner)}>挂失</button>}
     </div>
     {open && <div className="key-expanded">
@@ -284,6 +373,7 @@ function DeviceRow({ row, disabled, revoke, reissue }: {
         {!made && <small>{row.source === "legacy" ? "历史设备沿用原绑定，管理编号和原号都可搜索。" : "暂无制盘详情"}</small>}
       </div>
       {made && <FactoryRecord row={made} />}
+      {change && <button type="button" disabled={disabled} onClick={() => changeAccess(change)}>{change.label}</button>}
       {target && <button type="button" disabled={disabled} onClick={() => reissue(target)}>
         {target.stage ? "重新生成返工码" : "生成返工码"}
       </button>}

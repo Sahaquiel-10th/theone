@@ -14,13 +14,20 @@ export type KeySummary = {
   createdAt: string;
   lastUsedAt?: string;
   revokedAt?: string;
+  adminAccess?: "primary" | "granted";
 };
 export type AdminKey = KeySummary & {
   userId: string; workspaceId: string; username: string;
   managementNumber?: string;
   isCurrent?: boolean;
   source?: "legacy" | "scan" | "factory";
+  adminChange?: { issuerId: string; revision: number };
 };
+
+export function adminKeyLabel(device: KeySummary) {
+  if (device.status !== "active") return "";
+  return device.adminAccess === "primary" ? "原超管 Key" : device.adminAccess === "granted" ? "已授权超管 Key" : "";
+}
 
 export function keyNumber(device: AdminKey) {
   return device.managementNumber || device.serialNumber;

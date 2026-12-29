@@ -9,6 +9,8 @@ import { auth, requireOneKeySession, requireRole } from "./middleware.js";
 import { installKeyPresenceWatch } from "./keyPresenceWatch.js";
 import { OneKeyPresence } from "./oneKeyPresence.js";
 import { OneKeyService } from "./oneKeyService.js";
+import { changeKeyAdminAccess, keySessionRole } from "./oneKeyAccess.js";
+import { computerHash } from "./oneKeyMedia.js";
 import { signToken } from "./security.js";
 import type { Database, OneKeyDevice } from "./types.js";
 
@@ -63,7 +65,7 @@ async function fixture(t: TestContext) {
     sockets.push(socket);
     const [raw] = await once(socket, "message");
     const challenge = JSON.parse(raw.toString());
-    socket.send(JSON.stringify({ type: "auth_response", challengeId: challenge.challengeId, signature: sign(challenge.nonce) }));
+    socket.send(JSON.stringify({ type: "auth_response", challengeId: challenge.challengeId, signature: sign(challenge.nonce), volumeUUID: device.volumeUUID }));
     const [reply] = await once(socket, "message");
     assert.equal(JSON.parse(reply.toString()).type, "ready");
     socket.on("message", raw => {
@@ -75,7 +77,7 @@ async function fixture(t: TestContext) {
     return socket;
   }
   async function redeem({ device, sign }: typeof legacy) {
-    const challenge = await keys.challenge(device.id, installationId);
+    const challenge = await keys.challenge(device.id, installationId, device.volumeUUID);
     const { loginCode } = await keys.verify(challenge.challengeId, sign(challenge.nonce));
     return keys.redeem(loginCode);
   }
@@ -90,6 +92,42 @@ async function fixture(t: TestContext) {
   }
   return { db, keys, owner, personal, legacy, connect, redeem, sessionFor, oneKeyPresence, installationId };
 }
+
+test("an explicit grant requires fresh Key login, cannot transfer and can be revoked mid-session", async t => {
+  const { db, owner, personal, legacy, installationId, redeem, connect, sessionFor } = await fixture(t);
+  db.auditLogs = [];
+  const u = db.users[0], d = personal.device;
+  u.wechatBinding = { workspaceId: owner.workspaceId, subjectHash: "test", linkedAt: d.createdAt };
+  d.serialNumber = "ONE-USB-F260812-0025";
+  d.volumeUUID = crypto.randomUUID();
+  d.trustedInstallations = [computerHash(installationId)];
+  await connect(personal);
+  const prior = sessionFor(personal, {role:(await redeem(personal)).role});
+  const admin = "/api/admin/users";
+  assert.equal((await prior(admin)).status, 403);
+  const change = (enable: boolean, revision: number) => changeKeyAdminAccess(db, {
+    issuer: { kind:"primary", id:legacy.device.id }, requestId:"test", serialNumber:d.serialNumber,
+    targetId:d.id, enable, revision
+  });
+  assert.equal(change(true, 0).status, 200);
+  assert.equal((await prior(admin)).status, 401);
+  assert.equal((await sessionFor(personal)(admin)).status, 401);
+  const next = await redeem(personal);
+  assert.equal(next.role, "admin");
+  const elevated = sessionFor(personal, {role:next.role,adminRevision:next.adminRevision});
+  assert.equal((await elevated(admin)).status, 204);
+  assert.equal((await (await elevated()).json()).access, "platform_admin");
+  assert.equal(keySessionRole(db, u, {...d, id:"other"}), "user");
+  assert.equal(keySessionRole(db, u, {...d, workspaceId:"second"}), "user");
+  assert.equal(keySessionRole(db, {...u, role:"user"}, d), "user");
+  assert.equal(keySessionRole(db, {...u, wechatBinding:undefined}, d), "user");
+  assert.equal(change(false, 1).status, 200);
+  assert.equal((await elevated(admin)).status, 403);
+  assert.equal((await (await elevated()).json()).access, "personal");
+  assert.equal((await redeem(personal)).role, "user");
+  assert.equal(change(true, 2).status, 200);
+  assert.equal((await elevated(admin)).status, 401);
+});
 
 test("a personal Key shares the admin's workspace but never the original Key's administrative authority", async t => {
   const { db, owner, legacy, personal, redeem, connect, sessionFor } = await fixture(t);
