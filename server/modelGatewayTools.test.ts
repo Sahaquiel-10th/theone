@@ -324,7 +324,7 @@ test("only explicitly long text-only replies get extra time on either protocol, 
   const tool = { type: 'function' as const, function: { name: 'read_fixture', description: 'test', parameters: { type: 'object' } } };
   t.mock.method(console, 'log', () => {});
   t.mock.method(console, 'error', () => {});
-  const schedule = t.mock.method(globalThis, 'setTimeout');
+  t.mock.timers.enable({apis:['setTimeout']});
   let deadline: AbortSignal;
   t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
     assert.equal('longTextGeneration' in JSON.parse(String(init.body)), false);
@@ -341,11 +341,14 @@ test("only explicitly long text-only replies get extra time on either protocol, 
       const failed = assert.rejects(result, (error: unknown) => error instanceof gateway.ModelDeadlineError &&
         error instanceof gateway.ModelRequestError && error.status === 408 && error.timeoutMs === limit);
       await new Promise<void>(resolve => setImmediate(resolve));
-      const scheduled = schedule.mock.calls.at(-1)!;
-      assert.equal(scheduled.arguments[1], limit);
-      assert.equal(deadline.aborted, false);
-      scheduled.arguments[0]();
-      assert.equal(deadline.aborted, true);
+      // Node's HTTP client may also schedule a socket cleanup here. Only
+      // observe the signal for this request, independent of other timers.
+      const signal = deadline;
+      setTimeout(() => {}, 3000);
+      t.mock.timers.tick(limit - 1);
+      assert.equal(signal.aborted, false);
+      t.mock.timers.tick(1);
+      assert.equal(signal.aborted, true);
       await failed;
     };
     await check(defaults, {textOnly: true}, 150_000);
