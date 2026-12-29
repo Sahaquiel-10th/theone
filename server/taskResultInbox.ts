@@ -150,6 +150,8 @@ function structuredCloudBrief(run:WorkRun,operationId:string,scope:TaskResultSco
   const completed=progress?.steps.filter(step=>step.status==='completed').map(step=>step.title).slice(-3)??[];
   const prefix=completed.length?`已完成：${completed.join('、')}。`:'';
   const modelDiagnostic=workflowModelDiagnostic(run,{...scope,operationId});
+  if(modelDiagnostic?.failure.code==='model_timeout'&&(run.feasibilityReply||run.workflow?.spec.steps.length===1&&run.steps?.length===1&&run.steps[0].effect==='model'&&!run.notionTarget))
+    return '等待模型回复超时。原问题已保留，请打开原会话查看处理选项。';
   if(modelDiagnostic)return clip(prefix+modelDiagnostic.summary+modelDiagnostic.next,340);
   if(run.notionReceipt&&run.notionReceipt.state!=='verified'&&!notionDeliveryConfirmed(run.notionReceipt,operationId))return clip(prefix+notionVerificationPresentation({...run.notionReceipt,writeAcknowledged:notionWriteAcknowledged(run.notionReceipt,operationId)}).message,340);
   const blocked=progress?.steps.find(step=>['failed','needs_input','waiting'].includes(step.status));

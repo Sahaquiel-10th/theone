@@ -1,4 +1,4 @@
-import {ModelRequestError,ModelResponseError,type ToolChatResult} from './modelGateway.js';
+import {ModelDeadlineError,ModelRequestError,ModelResponseError,type ToolChatResult} from './modelGateway.js';
 
 /** Private, operation-owned attempt state. It is never accepted from model JSON.
  * Unknown provider costs consume the task's internal ceiling, not the wallet. */
@@ -70,7 +70,9 @@ export async function runRecoverableTextModel(input:{
    // Only the owner can record the reservation while this exact claim runs.
    const latest=await input.load();
    if(!valid(latest,input.digest)||latest!.state!=='running'||latest!.attempt!==current.attempt)throw new TextModelRecoveryError();
-   const retry=textModelRetryable(error)&&latest!.reservedMicros>0&&current.attempt<2;
+   // Once our full deadline has elapsed, upstream generation may still
+   // be running. Retain its uncertain cost without buying a duplicate.
+   const retry=!(error instanceof ModelDeadlineError)&&textModelRetryable(error)&&latest!.reservedMicros>0&&current.attempt<2;
    const next:TextModelAttempt={...latest!,state:retry?'retryable':'exhausted',uncertainMicros:latest!.uncertainMicros+(textModelRetryable(error)?latest!.reservedMicros:0),reservedMicros:0};
    if(!await input.save(latest,next))throw new TextModelRecoveryError();
    if(!retry)throw error;

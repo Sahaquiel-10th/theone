@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
-import { callModel, callModelWithTools, fetchWithTimeout, parseProviderUsage, safeProviderReason, ModelResponseError } from "./modelGateway.js";
+import { callModel, callModelWithTools, fetchWithTimeout, parseProviderUsage, safeProviderReason, ModelResponseError, ModelRequestError, ModelDeadlineError, type ToolModelOptions } from "./modelGateway.js";
 import type { ModelConfig } from "./types.js";
 import {runTaskOrchestrator} from './taskOrchestrator.js';
 import {runRecoverableTextModel,type TextModelAttempt} from './modelStepRecovery.js';
@@ -306,11 +306,81 @@ test("malformed or contradictory cache counters cannot enter billing", () => {
   ]) assert.equal(parseProviderUsage(usage), undefined);
 });
 
+test("only explicitly long text-only replies get extra time on either protocol, including the response body", async t => {
+  // Exercise startup configuration in isolated module instances without a real network call or a five-minute sleep.
+  const previous = process.env.MODEL_REQUEST_TIMEOUT_MS;
+  const load = async (limit?: number): Promise<typeof import('./modelGateway.js')> => {
+    try {
+      if (limit === undefined) delete process.env.MODEL_REQUEST_TIMEOUT_MS;
+      else process.env.MODEL_REQUEST_TIMEOUT_MS = String(limit);
+      return await import(`./modelGateway.js?deadline=${limit}`);
+    } finally {
+      if (previous === undefined) delete process.env.MODEL_REQUEST_TIMEOUT_MS;
+      else process.env.MODEL_REQUEST_TIMEOUT_MS = previous;
+    }
+  };
+  const defaults = await load(), shorter = await load(45_000), longer = await load(420_000);
+  const long = { textOnly: true, longTextGeneration: true };
+  const tool = { type: 'function' as const, function: { name: 'read_fixture', description: 'test', parameters: { type: 'object' } } };
+  t.mock.method(console, 'log', () => {});
+  t.mock.method(console, 'error', () => {});
+  const schedule = t.mock.method(globalThis, 'setTimeout');
+  let deadline: AbortSignal;
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    assert.equal('longTextGeneration' in JSON.parse(String(init.body)), false);
+    deadline = init.signal!;
+    return new Response(new ReadableStream({
+      // The body deliberately stalls after headers without observing the fetch signal.
+      start(controller) { controller.enqueue(new TextEncoder().encode('{')); }
+    }));
+  });
+  for (const protocol of ['openai', 'anthropic'] as const) {
+    const model = { id: 'deadline', enabled: true, apiKey: 'fixture', kind: 'chat', protocol, baseUrl: 'https://test.invalid', model: 'fixture' } as ModelConfig;
+    const check = async (gateway: typeof defaults, options: ToolModelOptions, limit: number, tools: typeof tool[] = []) => {
+      const result = gateway.callModelWithTools(model, [{role: 'user', content: '测试'}], tools, 'deadline', options);
+      const failed = assert.rejects(result, (error: unknown) => error instanceof gateway.ModelDeadlineError &&
+        error instanceof gateway.ModelRequestError && error.status === 408 && error.timeoutMs === limit);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      const scheduled = schedule.mock.calls.at(-1)!;
+      assert.equal(scheduled.arguments[1], limit);
+      assert.equal(deadline.aborted, false);
+      scheduled.arguments[0]();
+      assert.equal(deadline.aborted, true);
+      await failed;
+    };
+    await check(defaults, {textOnly: true}, 150_000);
+    await check(defaults, {longTextGeneration: true}, 150_000);
+    await check(defaults, {longTextGeneration: true}, 150_000, [tool]);
+    await check(defaults, long, 300_000);
+    await check(defaults, {...long, timeoutMs: 550_000}, 300_000);
+    await check(defaults, {...long, timeoutMs: 500}, 500);
+    await check(shorter, long, 45_000);
+    await check(longer, long, 420_000);
+  }
+});
+
+test("upstream HTTP timeouts remain distinct from the local deadline", async t => {
+  t.mock.method(console, 'log', () => {});
+  t.mock.method(console, 'error', () => {});
+  let status = 408;
+  t.mock.method(globalThis, 'fetch', async () => new Response('{}', {status}));
+  for (const protocol of ['openai', 'anthropic'] as const) {
+    const model = { id: 'upstream', enabled: true, apiKey: 'fixture', kind: 'chat', protocol, baseUrl: 'https://test.invalid', model: 'fixture' } as ModelConfig;
+    for (status of [408, 504]) {
+      await assert.rejects(callModelWithTools(model, [{role: 'user', content: '测试'}], [], 'upstream', {textOnly: true, longTextGeneration: true}),
+        (error: unknown) => error instanceof ModelRequestError && !(error instanceof ModelDeadlineError) && error.status === status);
+    }
+  }
+});
+
 test("the gateway deadline also covers a stalled response body", async () => {
   const server = createServer((_req, res) => { res.writeHead(200, { "Content-Type": "application/json" }); res.write("{"); });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   const address = server.address(); if (!address || typeof address === "string") throw Error("no address");
-  try { await assert.rejects(fetchWithTimeout(`http://127.0.0.1:${address.port}`, {}, 80), /超时/); }
+  try {
+    await assert.rejects(fetchWithTimeout(`http://127.0.0.1:${address.port}`, {}, 80), (error: unknown) =>
+      error instanceof ModelDeadlineError && error.status === 408 && error.reason === "模型响应超时，已等待 1 秒；没有收到完整结果");
+  }
   finally { server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); }
 });
 

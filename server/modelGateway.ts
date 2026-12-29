@@ -52,6 +52,8 @@ export type ToolModelOptions = {
   timeoutMs?: number;
   /** A pure generation stage forbids tools explicitly on the provider wire. */
   textOnly?: boolean;
+  /** Opt in only for a long, tool-free generation. This never overrides an operator's deadline. */
+  longTextGeneration?: boolean;
   /** Retain native tool history definitions while forbidding new calls. */
   finalSummaryTools?: ModelToolDefinition[];
   maxOutputTokens?: number;
@@ -64,11 +66,31 @@ export function outputTokenLimit(value?: number) {
 }
 
 const requestTimeoutMs = numberEnv("MODEL_REQUEST_TIMEOUT_MS", 150000);
+const longTextRequestTimeoutMs = numberEnv("MODEL_REQUEST_TIMEOUT_MS", 300000);
+
+function toolModelTimeoutMs(options: ToolModelOptions) {
+  // callModelWithTools rejects all tool definitions and forced tools in text-only mode.
+  const longText = options.textOnly === true && options.longTextGeneration === true;
+  const limit = longText ? longTextRequestTimeoutMs : requestTimeoutMs;
+  if (!options.timeoutMs) return limit;
+  return Math.min(limit, Math.max(longText ? 1 : 1000, options.timeoutMs));
+}
+
 export class ModelRequestError extends Error {
   constructor(readonly status:number, readonly reason:string) {
     super(`模型服务请求未成功（${status}）：${reason}`);
   }
 }
+function timeoutReason(timeoutMs: number) {
+  return `模型响应超时，已等待 ${Math.max(1, Math.round(timeoutMs / 1000))} 秒；没有收到完整结果`;
+}
+/** The local request deadline expired. A provider's HTTP 408/504 stays a ModelRequestError. */
+export class ModelDeadlineError extends ModelRequestError {
+  constructor(readonly timeoutMs: number) {
+    super(408, timeoutReason(timeoutMs));
+  }
+}
+
 /** Sanitized protocol failure: no provider body, prompt, or credential enters
  * diagnostics. Only a pure model stage may opt into a bounded retry. */
 export class ModelResponseError extends Error {
@@ -138,14 +160,22 @@ export function parseProviderUsage(value: unknown): ChatResult["usage"] {
 
 export async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let expired: ModelDeadlineError | undefined;
+  const timeout = setTimeout(() => {
+    expired = new ModelDeadlineError(timeoutMs);
+    controller.abort();
+    // After headers arrive, aborting fetch alone may leave a pending body read.
+    void reader?.cancel().catch(() => {});
+  }, timeoutMs);
   try {
     const response = await fetch(url, { ...init, redirect: "error", signal: controller.signal });
+    if (expired) throw expired;
     // These gateway paths are non-streaming. Keep the deadline active until the
     // body finishes too; otherwise a stalled body can hold a user's funds forever.
     const maxBytes = 64 * 1024 * 1024;
     if (Number(response.headers.get("content-length")) > maxBytes) { controller.abort(); throw new Error("模型响应过大"); }
-    const reader = response.body?.getReader();
+    reader = response.body?.getReader();
     const chunks: Uint8Array[] = []; let length = 0;
     if (reader) {
       while (true) {
@@ -156,11 +186,14 @@ export async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs
         chunks.push(value);
       }
     }
+    // cancel() may resolve read() as done. Never parse a truncated body as a reply.
+    if (expired) throw expired;
     const bytes = Buffer.concat(chunks);
     return new Response(bytes, { status: response.status, statusText: response.statusText, headers: response.headers });
   } catch (error) {
+    if (expired) throw expired;
     if (error instanceof Error && error.name === "AbortError") {
-      throw new ModelRequestError(408,`模型响应超时，已等待 ${Math.max(1, Math.round(timeoutMs / 1000))} 秒；没有收到完整结果`);
+      throw new ModelRequestError(408, timeoutReason(timeoutMs));
     }
     throw new ModelRequestError(503,"无法连接模型服务，请稍后重试");
   } finally {
@@ -316,7 +349,7 @@ export async function callModelWithTools(
         temperature: 0.2,
         max_tokens: outputTokenLimit(options.maxOutputTokens)
       })
-    }, options.timeoutMs?Math.min(requestTimeoutMs,Math.max(1000,options.timeoutMs)):requestTimeoutMs);
+    }, toolModelTimeoutMs(options));
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
       throw new ModelRequestError(response.status, safeProviderReason(payload,response.status));
@@ -457,7 +490,7 @@ async function callAnthropicModelWithTools(
         tool_choice: options.textOnly ? {type:'none'} : definitions.length ? (options.finalSummaryTools ? {type:'none'} : options.requiredTool ? { type: "tool", name: wireName(options.requiredTool), disable_parallel_tool_use: true } : { type: "auto" }) : undefined,
         max_tokens: outputTokenLimit(options.maxOutputTokens)
       })
-    }, options.timeoutMs?Math.min(requestTimeoutMs,Math.max(1000,options.timeoutMs)):requestTimeoutMs);
+    }, toolModelTimeoutMs(options));
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
       throw new ModelRequestError(response.status, safeProviderReason(payload,response.status));

@@ -42,3 +42,10 @@ test('real recovery component shows facts and safe internal issue ID without inv
  const empty=renderToStaticMarkup(createElement(TaskRecoveryGuidance,{recovery:{kind:'input',message:'请上传要填写的 XLSX 模板。',requestId:'https://secret.invalid/token'}}));
  assert.doesNotMatch(empty,/已完成|secret.invalid/);assert.match(empty,/补充.*资料/);
 });
+
+test('a question timeout offers an explicit new answer and explains the new usage',()=>{
+ const recovery={kind:'retry' as const,question:true as const,message:'未收到答案。这次没有扣电力。',requestId:'work_12345'};
+ const markup=renderToStaticMarkup(createElement(TaskRecoveryGuidance,{recovery}));
+ assert.match(markup,/重新回答这个问题/);assert.match(markup,/按正常用量计费/);assert.match(markup,/work_12345/);
+ assert.doesNotMatch(markup,/正在自动恢复|需要 ONE 支持人员|内部问题/);
+});

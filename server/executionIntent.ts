@@ -16,6 +16,22 @@ function currentRequest(text:string){
   return currentRequestSource(text).replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"\n]*"|'[^'\n]*'|`[^`]*`/g,'');
 }
 
+/** A capability question can describe an entire production pipeline. Only
+ * the user's own final question counts, never a quoted task or its payload.
+ * Keep explicit delivery requests and polite imperatives on the normal path. */
+export function feasibilityQuestion(text:string):boolean {
+  const request=currentRequest(text.normalize('NFKC')).replace(/‘[^’]*’|《[^》]*》/gu,'')
+    .replace(/[^\S\n]/gu,'').trim();
+  const question=request.replace(/[?。.!~]+$/u,'');
+  // "是否完成" asks about status. "是否能够完成" asks about capability.
+  const capability=/(是否能够|是否可以|是否能|能否|能不能|可不可以|能够|可以|能)(?:都|全部|完全)?(?:实现|做到|做得到|完成|落地|办到|跑通|做)(?:这(?:些|几[个项]|个)(?:任务|事情|功能|需求)?)?([呢吗么]?)$/u.exec(question);
+  const possible=/(?:是否(?:可行|具备可行性)(?:呢|吗|么)?|可不可行|(?:可行|有可行性)[吗么])$/u.test(question);
+  if(!possible&&!(capability&&(/否|不/u.test(capability[1])||/[吗么]/u.test(capability[2]))))return false;
+  if(/(?:示例|例句|资料|数据|转写稿|客户原话|用户原话|原话|翻译|改写):/u.test(request))return false;
+  if(/(?:请|帮我|帮忙|替我|为我|给我|麻烦)(?!你?(?:问|看|判断|评估|分析|说明|解释|说说|告诉|回答|确认))|立刻|马上|现在就|直接(?:做|执行|生成|交付)|立即/u.test(request))return false;
+  return !/(?:^|[,。;:!?\n])(?:先|再|然后|顺便|同时|另外|继续|接着)?(?:动手|开工|执行|修改|改写|翻译|写|撰写|做一|做个|制作|生成|整理|筛选|创建|新建|保存|导出|交付|发送|发布|把[^,。;:!?\n]+(?:做成|写成|改成|保存|导出))/u.test(request);
+}
+
 function notionSaveStatusQuery(text:string):boolean {
   const request=currentRequest(text).trim();
   return /^[^。；;\n！？?]{0,120}(?:了[吗么]|了没(?:有)?)[？?。！!\s]*$/u.test(request)
@@ -52,7 +68,7 @@ export function existingTaskActionRequested(text:string,boundTaskId?:string){
     ||/(?:继续|接着)(?:处理|完成|修改|写|做)?(?:同一(?:件|个)|这(?:件|个)|原(?:来|先)?(?:的)?(?:任务|事情)|已有(?:的)?(?:任务|事情))|(?:修改|更新|修订|编辑|删去|删除|完善|补充)(?:当前|已有|原来|原|这(?:篇|件|个))[^，,。；;\n]{0,12}(?:任务|事情|正文|原文|页面|草稿|文章)/.test(positive);
 }
 export function coordinatorTaskIntent(text:string,boundTaskId?:string){
-  const request=currentRequest(text),onlyAnswer=discussionOnly(request)||existingTaskRecordReadRequested(text)||notionSaveStatusQuery(text);
+  const request=currentRequest(text),onlyAnswer=discussionOnly(request)||existingTaskRecordReadRequested(text)||notionSaveStatusQuery(text)||feasibilityQuestion(text);
   const creationBan=/(?:不要|不用|无需|不必|不需要|禁止|别|不)(?:再|重新)?(?:创建|新建|另建|新开|分派|建)(?:一个|新的|独立)?(?:任务|事情)|(?:don't|do not)\s+create\s+(?:a\s+)?task/i.test(request);
   const existingTaskOnly=!onlyAnswer&&creationBan&&existingTaskActionRequested(request,boundTaskId);
   return {answerOnly:onlyAnswer||creationBan&&!existingTaskOnly,existingTaskOnly};

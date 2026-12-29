@@ -6200,3 +6200,15 @@ test('directory original timeout is recoverable only with an intact binding and 
  assert.equal(recovered.jobs.at(-1)!.state,'completed',JSON.stringify(recovered.jobs.at(-1)));
  assert.equal((await f.store.read()).modelUsageRecords.length,0);
 });
+
+test('feasibility in main chat cannot trigger a job, local execution or media generation',async()=>{
+  const f=fixture();
+  f.setRoute(()=>answer('可先验证一段短视频，自动采集需要授权。'));
+  const request=input('qa_feasibility_router_01','如果要通过你完成AI短视频、短剧从策划到生成；以及从爆款采集到拆解，再到提炼出SKILL，并完成复刻；并在跑通后做成AI短剧、短视频工具实现自动化、AI化，这几个任务是否能够实现？');
+  const reply=await f.service.dispatch(a,request,key,undefined,async()=>assert.fail('no local action requested'));
+  assert.equal(reply.taskId,undefined);assert.equal(reply.taskIds.length,0);
+  assert.equal(f.calls.length,1);assert.equal(f.calls[0].modelId,'router');
+  assert.match(JSON.stringify(f.calls[0].messages),/只回答可行性问题/);
+  assert.equal(f.calls[0].tools.some(tool=>['delegate_task','delegate_tasks','execute_local_task','generate_image'].includes(tool.function.name)),false);
+  assert.equal((await f.store.read()).chatOperations!.filter(o=>o.workRun).length,0);
+});

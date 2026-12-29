@@ -15,7 +15,7 @@ export function recoveryGuidance(input:{recovery:TaskRecovery;workflow?:TaskWork
   support:{next:'这一步已停止，需要 ONE 支持人员检查。你暂时不用操作，可以先查看已有成果。'},
   review_notion:{next:'只核对原保存结果；不会重新生成或保存。'},
   review_local:{next:'先核对原电脑的结束反馈；未确认前不会另起一轮修改文件。'},
-  retry:{next:'当前已暂停。需要继续时，只处理未完成部分；已有成果保留。'},
+  retry:{next:input.recovery.question?'点“重新回答这个问题”即可沿用原问题。新回答按正常用量计费。':'当前已暂停。需要继续时，只处理未完成部分；已有成果保留。'},
   resume:{next:'这一条尚未开始。确认继续后再执行，较早的待办仍保留在历史中。'},
   review_image:{next:'先查看已有图片和用量；重新生成前会确认本次范围与用量。'},
  };

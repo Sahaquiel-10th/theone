@@ -1,0 +1,53 @@
+import {feasibilityQuestion} from './executionIntent.js';
+import {resolveTaskInputSource} from './taskInputSource.js';
+import {taskContinuation} from './taskContinuation.js';
+import {workflowModelDiagnostic} from './workflowModelDiagnostics.js';
+import type {ChatOperation} from './chatOperations.js';
+import type {Conversation,Database} from './types.js';
+import type {WorkflowSpec} from './taskWorkflow.js';
+
+export const feasibilityGuidance='本轮只回答可行性问题。先用一句话说明能做到哪一步，再按用户列出的目标简要说明能直接完成的部分、需要的素材或授权，以及依赖哪些外部工具。最后给一个可先验证的小步骤。没有验证过的能力请说明条件。不要执行、声称已开始制作或展开完整方案。除非用户指定篇幅，尽量在 500 字内答清楚。';
+export const feasibilityTokens=2400;
+
+export function questionWorkflow(historyCount=0):WorkflowSpec {
+  return {version:1,steps:[{id:'answer',kind:'model',title:'回答可行性问题',
+    instruction:'针对用户最新的问题，逐项判断可行性和前提，直接给出简明回答。',required:true,inputs:[],historyCount}]};
+}
+
+type Scope={workspaceId:string;userId:string};
+const owned=(item:Scope,scope:Scope)=>item.workspaceId===scope.workspaceId&&item.userId===scope.userId;
+
+// Only an explicit click on the latest failed question can create a fresh
+// billed reply. Old single-draft chats must prove the same facts as new ones.
+export function canReanswer(db:Database,scope:Scope,chat:Conversation,op:ChatOperation):boolean {
+  const run=op.workRun,workflow=run?.workflow;
+  if(!run?.inputSource||!owned(chat,scope)||!owned(op,scope)||!chat.projectChat||chat.agentId||chat.notionDocument||
+      op.conversationId!==chat.id||op.status!=='completed'||op.executionCancelled||
+      run.state!=='failed'||run.resultOutcome!=='failed'||workflow?.phase!=='failed'||workflow.spec?.steps?.length!==1||
+      run.executorId!=='general'||run.inputContentMode!=='material'||run.materialSources?.length||run.materialSource||
+      run.directSpreadsheet||run.directVisual||run.executionMode||run.localExecution||run.kind==='image'||run.fixedWorkflow||
+      run.onboardingPractice||run.notionTarget||run.notionReceipt||run.dependsOnOperationIds?.length||run.knowledgeContext?.length||
+      run.contract?.execution!=='model'||run.contract.requiredTools?.length!==0||run.contract.requiredFeatureIds?.length!==0||
+      run.contract.knowledgeSourceIds?.length||run.skills?.length!==0||run.steps?.length!==1||
+      run.steps[0].operation?.execution!=='failed'||!run.resultMessageId||op.assistantMessageId!==run.resultMessageId)return false;
+  const step=workflow.spec.steps[0];
+  if(step?.kind!=='model'||step.inputs?.length!==0||step.executorId||step.id!==(run.feasibilityReply?'answer':'draft'))return false;
+  const diagnostic=workflowModelDiagnostic(run,{...scope,operationId:op.id});
+  if(diagnostic?.failure.code!=='model_timeout'||diagnostic.failure.outcome!=='failed'||diagnostic.returnedTextChars)return false;
+  const state=taskContinuation(db,scope,chat);
+  if(!state.canResume||state.queued.length||state.jobs.at(-1)?.id!==op.id)return false;
+  const receipt=db.messages.find(m=>owned(m,scope)&&m.conversationId===chat.id&&m.id===run.resultMessageId);
+  if(!receipt||receipt.role!=='assistant'||receipt.requestId!==op.requestId||receipt.attachmentIds?.length||receipt.imageUrl)return false;
+  const shown=chat.messages.find(m=>m.id===run.resultMessageId);
+  if(!shown||shown.role!=='assistant'||shown.requestId!==op.requestId||shown.content!==receipt.content||shown.attachments?.length||shown.imageUrl)return false;
+  const attempts=Object.values(run.textModelAttempts??{});
+  if(attempts.length!==1||attempts[0]?.state!=='exhausted'||attempts[0].reservedMicros!==0||attempts[0].responseDiagnostic)return false;
+  const usage=db.modelUsageRecords.filter(r=>owned(r,scope)&&r.requestId===op.requestId);
+  if(!usage.length||usage.length!==attempts[0].attempt||usage.some(r=>r.conversationId!==chat.id||r.activity!=='task_worker'||
+    r.status!=='failed'||r.chargedMicros!==0||r.reservedMicros!==0||r.modelId!==run.modelId))return false;
+  try {
+    const original=resolveTaskInputSource(db,scope,run.inputSource,{taskId:chat.id,inputMessageId:run.inputMessageId});
+    return !original.reference.attachmentIds.length&&original.content===run.instruction.trim()&&feasibilityQuestion(original.content)
+      &&(!original.reference.origin||run.feasibilityReply===true&&original.reference.origin.conversationId===chat.id);
+  } catch {return false;}
+}

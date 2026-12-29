@@ -10,7 +10,7 @@ import { ChatOperationError } from './chatOperations.js';
 import { CoordinatorService } from './coordinatorService.js';
 import { saveExecutionInput } from './executionService.js';
 import { defaultTaskValues, updateTaskConfig } from './aiTaskConfig.js';
-import type { ToolChatResult } from './modelGateway.js';
+import { ModelDeadlineError, ModelRequestError, type ToolChatResult, type ToolModelOptions } from './modelGateway.js';
 
 const scope = {workspaceId: 'wa', userId: 'alice'};
 const otherWorkspace = {workspaceId: 'wb', userId: 'alice'};
@@ -281,7 +281,7 @@ test('stable full-history cursor cannot skip conversations when background activ
   assert.equal((await call()).conversations.length, 46);
 });
 
-async function workerFixture(t: TestContext, contextMode: 'legacy' | 'adaptive' = 'legacy') {
+async function workerFixture(t: TestContext, contextMode: 'legacy' | 'adaptive' = 'legacy', failRound = 0, upstreamTimeout=false) {
   const {db, call, store} = await fixture(t);
   Object.assign(db, {
     settings: {safetyRules: '合成测试', rechargeCnyPerPower: 7}, knowledgeConnections: [], auditLogs: [],
@@ -297,14 +297,16 @@ async function workerFixture(t: TestContext, contextMode: 'legacy' | 'adaptive' 
       values: {...defaultTaskValues(task), modelId: 'alpha', enabled: true}}, scope.userId, 'now');
     updateTaskConfig(db.settings, db.models, task, {revision: 1, action: 'publish'}, scope.userId, 'now');
   }
-  const calls: {model: string; messages: string}[] = [];
+  const calls: {model: string; messages: string; options?: ToolModelOptions; tools:number}[] = [];
   const result = (content: string): ToolChatResult => ({
     content, finishReason: 'stop', toolCalls: [], usage: {inputTokens: 5, outputTokens: 5, totalTokens: 10, source: 'provider'},
   });
   const service = new CoordinatorService(store, {recallWithDiagnostics: async () => { throw Error('unexpected knowledge access'); }}, {
     contextMode,
-    modelCall: async (model, messages) => {
-      calls.push({model: model.id, messages: JSON.stringify(messages)});
+    modelCall: async (model, messages, tools, _requestId, options) => {
+      calls.push({model: model.id, messages: JSON.stringify(messages),options,tools:tools.length});
+      if(upstreamTimeout&&calls.length>=failRound&&calls.length<=failRound+1)throw new ModelRequestError(408,'synthetic timeout');
+      if(calls.length===failRound)throw new ModelDeadlineError(150000);
       return result(JSON.stringify({outcome: 'completed', content: '合成回复中的暗号为青鸟。', summary: '合成测试已完成。'}));
     },
     reportCall: async () => result('合成测试已完成。'),
@@ -560,4 +562,88 @@ test('a selection changed after a direct send starts is rechecked before it can 
   assert.equal(calls.length,0);
   assert.equal(db.chatOperations?.length,0);
   assert.equal(chat.messages.length,0);
+});
+
+const feasibilityPrompt='如果要通过你完成AI短视频、短剧从策划到生成；以及从爆款采集到拆解，再到提炼出SKILL，并完成复刻；并在跑通后做成AI短剧、短视频工具实现自动化、AI化，这几个任务是否能够实现？';
+test('a feasibility follow-up in an existing chat answers briefly without producing a deliverable or switching model',async t=>{
+  const {service,key,id,db,calls,waitForRound}=await workerFixture(t,'adaptive');
+  await service.direct(scope,id,{operationId:'project_warmup_question',text:'我应该如何使用你更好发挥你的作用？需要我提供你哪些信息？'},key);
+  await waitForRound(1);
+  const input={operationId:'project_feasibility_question',text:feasibilityPrompt};
+  await service.direct(scope,id,input,key);
+  const task=await waitForRound(2);
+  assert.equal(calls.length,2);
+  assert.equal(task.jobs[1].workflow?.steps[0].title,'回答可行性问题');
+  const q=calls[1];
+  assert.equal(q.model,'beta');assert.equal(q.tools,0);assert.equal(q.options?.textOnly,true);
+  assert.equal(q.options?.maxOutputTokens,2400);assert.ok(!q.options?.longTextGeneration);
+  assert.match(q.messages,/只回答可行性问题/);assert.match(q.messages,/青鸟/);assert.ok(q.messages.includes(feasibilityPrompt));
+  assert.doesNotMatch(q.messages,/整理完整成果|形成可直接交付的完整正文|用户未限制篇幅时不擅自增加/);
+  assert.equal(db.executionTasks?.length,0);
+  await service.direct(scope,id,input,key);
+  assert.equal(calls.length,2);
+  await service.direct(scope,id,{operationId:'project_actual_delivery',text:'请直接写一份详细的制作方案。'},key);
+  await waitForRound(3);
+  assert.equal(calls[2].options?.longTextGeneration,true);assert.equal(calls[2].options?.maxOutputTokens,12000);
+  assert.match(calls[2].messages,/形成可直接交付的完整正文/);
+});
+for(const legacy of [true,false])test('explicit reanswer after a confirmed '+(legacy?'old draft':'new question')+' deadline requires the exact failed receipt and zero charge',async t=>{
+  const {service,key,id,db,calls,waitForRound}=await workerFixture(t,'adaptive',2,legacy);
+  const failedCalls=legacy?2:1;
+  await service.direct(scope,id,{operationId:'project_original_question',text:'请介绍有哪些创作方式'},key);
+  await waitForRound(1);
+  await service.direct(scope,id,{operationId:'project_timeout_question',text:feasibilityPrompt},key);
+  const op=db.chatOperations!.filter(o=>o.conversationId===id&&o.workRun).at(-1)!;
+  const job=op.workRun!;
+  if(legacy){
+    // Replay a pre-upgrade plan through the real worker and model checkpoints.
+    const {createWorkflowRun}=await import('./taskWorkflow.js');
+    job.feasibilityReply=undefined;
+    job.workflow=createWorkflowRun({version:1,steps:[{id:'draft',kind:'model',title:'整理完整成果',required:true,historyCount:20,
+      instruction:'依据完整任务目标、全部约束及前置真实资料，形成可直接交付的完整正文；不要把中间片段当成终稿。',inputs:[]}]},{...scope,operationId:op.id});
+    job.workflowModels={draft:job.workflowModels!.answer};
+  }
+  await service.resume(scope,key);
+  for(let n=0;n<800&&job.state!=='failed';n++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(job.state,'failed');assert.equal(calls.length,1+failedCalls);
+  const detail=await service.task(scope,id);
+  assert.equal(detail.recovery.kind,'retry',detail.recovery.message);
+  assert.ok('question' in detail.recovery&&detail.recovery.question);assert.match(detail.recovery.message,/没有扣电力/);
+  const bill=db.modelUsageRecords.find(r=>r.requestId===op.requestId)!;
+  assert.equal(bill.status,'failed');assert.equal(bill.chargedMicros,0);
+  await service.resume(scope,key);assert.equal(calls.length,1+failedCalls);
+  for(const wrong of [teammate,otherWorkspace])await assert.rejects(service.retryLatest(wrong,id,op.id,[],key),{status:404});
+  const blocked=async()=>{
+    assert.notEqual((await service.task(scope,id)).recovery.kind,'retry');
+    await assert.rejects(service.retryLatest(scope,id,op.id,[],key));
+  };
+  bill.status='needs_review';await blocked();bill.status='failed';
+  const original=db.messages.find(m=>m.id===job.inputMessageId)!;
+  original.content+='变更';await blocked();original.content=feasibilityPrompt;
+  const cp=job.steps![0];cp.operation!.execution='unknown';await blocked();cp.operation!.execution='failed';
+  assert.equal(calls.length,1+failedCalls);
+  const before=structuredClone(job);
+  await service.retryLatest(scope,id,op.id,[],key);
+  await service.retryLatest(scope,id,op.id,[],key);
+  const ready=await waitForRound(3);
+  assert.equal(ready.jobs[2].workflow?.steps[0].title,'回答可行性问题');
+  assert.equal(calls.length,2+failedCalls);assert.equal(calls[1+failedCalls].model,'beta');assert.equal(calls[1+failedCalls].tools,0);
+  assert.equal(calls[1+failedCalls].options?.maxOutputTokens,2400);assert.ok(calls[1+failedCalls].messages.includes(feasibilityPrompt));
+  assert.doesNotMatch(calls[1+failedCalls].messages,/等待模型回复超时|模型这次想得有点久/);
+  assert.deepEqual(job,before);
+  assert.equal(db.modelUsageRecords.filter(r=>r.requestId===op.requestId).length,failedCalls);
+});
+test('a newly asked feasibility question after a paused timeout cannot reactivate the previous goal',async t=>{
+  const {service,key,id,db,calls,waitForRound}=await workerFixture(t,'adaptive',1);
+  await service.direct(scope,id,{operationId:'project_timeout_original',text:'先写一本长篇小说'},key);
+  const job=db.chatOperations!.at(-1)!.workRun!;
+  await service.resume(scope,key);
+  for(let n=0;n<300&&job.state!=='failed';n++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(job.state,'failed');
+  await service.direct(scope,id,{operationId:'project_followup_second',text:feasibilityPrompt},key);
+  const task=await waitForRound(2);
+  assert.equal(task.jobs[1].workflow?.steps[0].title,'回答可行性问题');
+  assert.equal(calls.length,2);assert.equal(calls[1].tools,0);
+  assert.doesNotMatch(calls[1].messages,/先写一本长篇小说|只继续未完成部分/);
+  assert.equal(job.state,'failed');
 });

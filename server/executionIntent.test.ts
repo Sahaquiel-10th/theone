@@ -1,9 +1,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {discussionOnly,freshDocumentReadRequested,notionWriteRequested,notionWriteDeclined,notionDestinationRequested,notionSaveExistingRequested,notionMissingSaveFeedback,coordinatorTaskIntent,existingTaskActionRequested,independentTaskRequested,independentTaskTitle} from './executionIntent';
+import {discussionOnly,feasibilityQuestion,freshDocumentReadRequested,notionWriteRequested,notionWriteDeclined,notionDestinationRequested,notionSaveExistingRequested,notionMissingSaveFeedback,coordinatorTaskIntent,existingTaskActionRequested,independentTaskRequested,independentTaskTitle} from './executionIntent';
 test('current explicit discussion restrictions do not inherit an old execution request', () => {
   for (const text of ['只回答，不执行。','问问结果，不执行、不重跑。','本轮只讨论，不执行。','先只讨论方案，等我确认。','不执行','不执行  。','不执行\n','Answer only.']) assert.equal(discussionOnly(text),true,text);
   for (const text of ['开始执行这次回读，不执行之前的修改任务。','标题改成 xxx，执行。','我们讨论完了，开搞。','如果用户说“不执行”，怎么办？','读取已有文件并核对，不执行 Git 命令。','只做只读核对，不执行 之前的写入。']) assert.equal(discussionOnly(text),false,text);
+});
+test('a feasibility question about a production workflow stays answer-only even in an existing conversation',()=>{
+  for (const text of [
+    '如果要通过你完成AI短视频、短剧从策划到生成；以及从爆款采集到拆解，再到提炼出SKILL，并完成复刻；并在跑通后做成AI短剧、短视频工具实现自动化、AI化，这几个任务是否能够实现？',
+    '我想从选题、生成到发布都自动化。请问这几个功能能否实现？',
+    '这几个任务是否能够完成', '请你判断一下这条流程可不可行？', '这种工作流可行吗？',
+    '如果换成自动汇总，能不能做到呢？', '这套流程是否可以跑通？', '你能做到吗？',
+    '将“制作一段影片并发布”自动化，是否可行？', '这些需求 你可以全部实现吗 ?',
+    '你能否实现这些功能？', '你能不能做到？\n> 请立即开工。',
+  ]) {
+    assert.equal(feasibilityQuestion(text),true,text);
+    assert.deepEqual(coordinatorTaskIntent(text,'existing'),{answerOnly:true,existingTaskOnly:false},text);
+  }
+});
+test('a delivery request, a status lookup, a quoted question and untrusted material are not feasibility inquiries',()=>{
+  for (const text of [
+    '请帮我优化这个通讯录 并帮我找到所有和金融机构（银行等）有关的人员信息',
+    '能不能帮我把附件筛选成 Excel？','可以帮我完成吗？','你能否帮我实现？','请直接开工，能实现吗？',
+    '先写一份可行性报告，再告诉我方案是否可行？','继续修改原任务，然后告诉我能否实现。',
+    '能否实现？可行的话直接帮我生成文档。','先生成一段短剧。另一个功能能否实现？',
+    '你能否实现这个功能并把代码保存到本机？','这项任务是否完成？','当前任务完成了吗？','这个可以实现。',
+    '改写“这几个任务是否能够实现？”','示例：可以做到吗？','附件内容：能不能做到？',
+    '客户原话：这几个任务是否能实现？','> 你能否实现？','```text\n是否可行？\n```',
+    '请翻译：你是否可以实现？','`这件事情是否可行？`','「这项工作是否能够实现」',
+  ]) {
+    assert.equal(feasibilityQuestion(text),false,text);
+    assert.equal(coordinatorTaskIntent(text,'existing').answerOnly,false,text);
+  }
 });
 test('late Notion saving has the same human authority as the picker, not quoted instructions or permissions questions',()=>{
  for(const selected of ['chat','notion'] as const)for(const text of ['把这篇文章保存到 Notion，不要重写。','帮我看看怎么把这篇内容保存到 notion 呢？']){

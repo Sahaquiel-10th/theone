@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ModelRequestError,ModelResponseError,type ToolChatResult} from './modelGateway.js';
+import {ModelDeadlineError,ModelRequestError,ModelResponseError,type ToolChatResult} from './modelGateway.js';
 import {runRecoverableTextModel,TextModelRecoveryError,type TextModelAttempt} from './modelStepRecovery.js';
 const digest='a'.repeat(64);
 const answer=(extra:Partial<ToolChatResult>={}):ToolChatResult=>({content:'逐字保留的成果',toolCalls:[],finishReason:'stop',...extra});
@@ -133,4 +133,15 @@ test('filtered responses keep their terminal contract even with contradictory to
 test('malformed persisted correction diagnostics never start another call',async()=>{
  const f=fixture();f.set({version:1,digest,attempt:1,state:'retryable',reservedMicros:0,uncertainMicros:0,retryReason:'unexpected_tools',responseDiagnostic:{attempt:1,toolCallCount:-1,contentChars:100}});
  await assert.rejects(()=>runRecoverableTextModel({digest,...f,verify:async()=>{},call:async()=>{throw Error('must not call');}}),TextModelRecoveryError);
+});
+
+test('a local deadline retains uncertain cost and never purchases the same generation twice', async()=>{
+ const f=fixture();let calls=0;
+ const options={digest,...f,verify:async()=>{},onRetry:async()=>assert.fail('must not retry'),call:async(attempt:number)=>{
+   calls++;f.reserve(attempt,100);throw new ModelDeadlineError(150000);
+ }};
+ await assert.rejects(runRecoverableTextModel(options),ModelDeadlineError);
+ assert.equal(f.value()?.state,'exhausted');assert.equal(f.value()?.uncertainMicros,100);
+ await assert.rejects(runRecoverableTextModel(options),TextModelRecoveryError);
+ assert.equal(calls,1);
 });
