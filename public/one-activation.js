@@ -2,6 +2,7 @@
   "use strict";
   const byId = id => document.getElementById(id);
   const qr = byId("qr");
+  const wechat = byId("wechat");
   const finish = byId("finish");
   const retry = byId("retry");
   const storageKey = "one.activation.request";
@@ -40,12 +41,15 @@
     clearInterval(clock);
     try { sessionStorage.removeItem(storageKey); } catch { /* No session storage. */ }
     history.replaceState(null, "", location.pathname);
-    byId("digits").replaceChildren();
   }
 
   function display(state, heading, message, hint = "") {
     if (document.body.dataset.state === state) return;
     document.body.dataset.state = state;
+    const firstUse = state === "pending" && kind === "device";
+    document.body.toggleAttribute("data-guide", firstUse);
+    byId("entry").hidden = !firstUse;
+    if (firstUse && !wechat.hasAttribute("src")) wechat.src = "/one-activation-wechat.jpg";
     document.title = heading + " · ONE";
     byId("title").textContent = heading;
     byId("message").replaceChildren(...(Array.isArray(message) ? message : [message]));
@@ -56,6 +60,7 @@
     if (state !== "pending") {
       hasQR = false;
       qr.removeAttribute("src");
+      byId("digits").replaceChildren();
       clearInterval(clock);
     }
   }
@@ -96,13 +101,17 @@
     if (!hasQR) {
       if (typeof data.qrDataUrl !== "string" || data.qrDataUrl.length > 512000 ||
           !/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]+=*$/.test(data.qrDataUrl)) throw new Error();
-      const open = document.createElement("strong");
-      open.textContent = "呆猫小程序";
-      const scan = document.createElement("strong");
-      scan.textContent = "「扫一扫」";
-      display("pending", kind === "link" ? "为 ONE 绑定微信" : kind === "computer" ? "允许在这台电脑上使用 ONE？" : "你好，我是 ONE。",
-        ["打开", open, "，进入 ONE 激活页。", document.createElement("br"), "点", scan, "，对准这个二维码。"],
-        kind === "link" ? "请用自己的微信扫码。扫码后，还需在这台电脑上确认绑定。" : kind === "computer" ? "请用原来绑定的微信确认。只在信任的电脑上授权，以后插入这把 Key 就能登录。" : "请保持 ONE Key 连接，确认后将自动打开工作台。");
+      if (kind === "device") {
+        display("pending", "首次激活 ONE Key", "请保持 ONE Key 连接，激活后工作台会自动打开。");
+      } else {
+        const open = document.createElement("strong");
+        open.textContent = "呆猫小程序";
+        const scan = document.createElement("strong");
+        scan.textContent = "「扫一扫」";
+        display("pending", kind === "link" ? "为 ONE 绑定微信" : "允许在这台电脑上使用 ONE？",
+          ["打开", open, "，进入 ONE 激活页。", document.createElement("br"), "点", scan, "，对准这个二维码。"],
+          kind === "link" ? "请用自己的微信扫码。扫码后，还需在这台电脑上确认绑定。" : "请用原来绑定的微信确认。只在信任的电脑上授权，以后插入这把 Key 就能登录。");
+      }
       byId("digits").replaceChildren(...Array.from(proof.displayCode, char => {
         const digit = document.createElement("span");
         digit.textContent = char;
@@ -197,6 +206,11 @@
     }
   }
 
+  // The public mini-program entrance can fail independently of the live Key code.
+  wechat.addEventListener("error", () => {
+    byId("entry-frame").hidden = true;
+    byId("manual").open = true;
+  });
   qr.addEventListener("error", () => {
     if (hasQR && !ended) display("offline", "二维码加载失败", "请检查网络，稍后会自动重试。");
   });

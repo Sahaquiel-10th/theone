@@ -150,6 +150,110 @@ button:disabled { opacity: .65; cursor: wait; }
   #verify p { font-size: 13px; }
   footer { min-height: 0; padding: 20px 24px; }
 }
+/* A new Key needs two different scanners. Keep each instruction with its
+   own code, and keep the digits independent of either camera target. */
+body:not([data-guide]) .guide-only,
+body[data-guide] :is(header,footer,.single-code) { display: none; }
+body[data-guide] {
+  --code: clamp(204px, 27svh, 244px);
+  grid-template-rows: 1fr;
+}
+body[data-guide] main {
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  width: min(100% - 44px, 820px);
+  text-align: center;
+  justify-items: stretch;
+  column-gap: 0;
+  padding: clamp(20px,4svh,48px) 0;
+}
+[data-guide] .intro {
+  grid-column: 1 / -1;
+  justify-self: center;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 18px;
+  margin-bottom: clamp(24px, 4.7svh, 50px);
+}
+[data-guide] .eye { width: 64px; flex: none; }
+[data-guide] h1 { margin: 0; font-size: clamp(30px, 3vw, 38px); }
+[data-guide] p { font-size: 15px; line-height: 1.65; }
+[data-guide] #message { margin-top: 4px; }
+[data-guide] figure { grid-area: auto; align-self: stretch; margin: 0; width: auto; }
+[data-guide] #scan { border-left: 1px solid #151b221c; }
+[data-guide] h2 {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 7px;
+  font-size: 21px;
+  line-height: 1.4;
+  letter-spacing: -.025em;
+}
+.step {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  background: var(--sun);
+  border-radius: 50%;
+  font: 700 16px/1 Arial, sans-serif;
+}
+[data-guide] .frame {
+  width: var(--code);
+  max-width: 96%;
+  padding: 6px;
+  margin: clamp(12px,2.2svh,24px) auto 0;
+  border-radius: 22px;
+  overflow: hidden;
+}
+#wechat { height: auto; image-rendering: auto; }
+[data-guide] :is(figcaption,#manual) { margin-top: 14px; }
+[data-guide] :is(figcaption,summary) { font-size: 14px; line-height: 1.6; color: var(--muted); }
+[data-guide] summary {
+  width: fit-content;
+  margin: 0 auto;
+  cursor: pointer;
+  text-underline-offset: 4px;
+}
+[data-guide] summary:hover { color: var(--ink); text-decoration: underline; }
+[data-guide] summary:focus-visible { outline: 3px solid #ae7800; outline-offset: 3px; }
+[data-guide] details p { margin: 8px auto 0; max-width: 90%; font-size: 14px; }
+[data-guide] #verify {
+  grid-column: 1 / -1;
+  margin-top: clamp(24px,4svh,44px);
+  padding: clamp(18px,3svh,32px) 0;
+  justify-content: center;
+  gap: clamp(24px, 8vw, 96px);
+  border-top: 1px solid #151b221c;
+  text-align: left;
+}
+[data-guide] #verify h2 { justify-content: start; }
+[data-guide] #verify p { padding-left: 38px; font-size: 15px; }
+[data-guide] #digits { font-size: clamp(38px,4.5vw,54px); }
+#existing { grid-column: 1 / -1; }
+@media (max-height: 710px) and (min-width: 641px) {
+  body[data-guide] { --code: 192px; }
+  body[data-guide] main { padding: 16px 0; }
+  [data-guide] .intro { margin-bottom: 20px; }
+  [data-guide] #verify { margin-top: 18px; padding: 14px 0; }
+}
+@media (max-width: 640px) {
+  body[data-guide] { --code: 196px; }
+  body[data-guide] main { grid-template-columns: 1fr; width: min(100% - 32px, 420px); }
+  [data-guide] .intro { gap: 12px; margin-bottom: 24px; }
+  [data-guide] .eye { width: 46px; }
+  [data-guide] h1 { font-size: 25px; }
+  [data-guide] #message { font-size: 13px; }
+  [data-guide] h2 { font-size: 19px; }
+  [data-guide] #scan { margin-top: 22px; padding-top: 22px; border: 0; border-top: 1px solid #151b221c; }
+  [data-guide] #verify { flex-direction: column; gap: 10px; padding-bottom: 30px; }
+  [data-guide] #verify h2 { justify-content: center; }
+  [data-guide] #verify p { padding-left: 0; text-align: center; font-size: 14px; }
+}
 @media (prefers-reduced-motion: no-preference) {
   [data-state="opening"] main { animation: show .35s .4s backwards; }
   [data-state="pending"] [role="status"] { animation: show .45s .38s backwards; }

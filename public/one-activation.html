@@ -7,8 +7,8 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
   <title>ONE</title>
   <link rel="icon" href="/one-mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/one-activation.css">
-  <script defer src="/one-activation.js"></script>
+  <link rel="stylesheet" href="/one-activation.css?v=2">
+  <script defer src="/one-activation.js?v=2"></script>
 </head>
 <body data-state="opening">
   <header><b>ONE</b><span id="purpose"></span></header>
@@ -26,7 +26,22 @@
         <p id="message"></p>
       </div>
     </div>
+    <figure id="entry" hidden aria-labelledby="open-heading">
+      <h2 id="open-heading"><span class="step">1</span>用微信扫码</h2>
+      <p>用自己的微信打开「呆猫」激活页。</p>
+      <div class="frame" id="entry-frame">
+        <img id="wechat" width="1280" height="1280" alt="用微信扫一扫，打开呆猫小程序的 ONE Key 激活页">
+      </div>
+      <details id="manual">
+        <summary>扫不开？手动进入</summary>
+        <p>在微信中打开「呆猫」小程序，点「我的」→「我的服务」→「The One 即插即用的 AI 工作台」→「我的 ONE」→「激活 ONE Key」。</p>
+      </details>
+    </figure>
     <figure id="scan" hidden>
+      <div class="guide-only">
+        <h2><span class="step">2</span>用小程序再扫一次</h2>
+        <p>点呆猫里的「扫一扫」，扫下方临时码。</p>
+      </div>
       <div class="frame"><img id="qr" alt="请用呆猫小程序里的扫码激活功能扫描此二维码"></div>
       <figcaption>
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
@@ -36,9 +51,17 @@
       </figcaption>
     </figure>
     <div id="verify" hidden>
+      <div class="guide-only">
+        <h2><span class="step">3</span>核对手机和电脑的 4 位数字</h2>
+        <p>一致时，在手机上点<strong>「数字一致，确认激活」</strong>。<br>不一致请勿确认，重新扫第 2 步的临时码。</p>
+      </div>
       <div id="digits" aria-label="核对数字"></div>
-      <p>请核对手机上的数字<br>一致后再确认</p>
+      <p class="single-code">请核对手机上的数字<br>一致后再确认</p>
     </div>
+    <details class="guide-only" id="existing">
+      <summary>已有 ONE 账号，还没绑定微信？</summary>
+      <p>请先用原来的 ONE Key 登录，在「设置 → 外观与偏好 → 我的 ONE Key」绑定微信，再激活新 Key。</p>
+    </details>
     <div id="decision" hidden>
       <button id="finish" type="button">确认绑定微信</button>
       <p id="failure" role="alert"></p>
