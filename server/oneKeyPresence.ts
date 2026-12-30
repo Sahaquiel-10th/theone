@@ -22,6 +22,9 @@ import { acceptTerminalReceipt, maxTerminalReceiptBytes, parseTerminalReceipt, r
 // Each challenge still needs its exact single-use signature; timeout never
 // grants access or replays the protected operation.
 const proofTimeoutMs = 8000;
+// Both launchers wait at most 8 s for the entire handshake. Probing a half-open
+// predecessor for another full 8 s makes the first reconnect impossible.
+const reconnectProbeMs = 4000;
 const authTimeoutMs = 5000;
 const updateHeartbeatGraceMs = 30 * 60 * 1000;
 
@@ -159,7 +162,7 @@ export class OneKeyPresence {
     this.pingTimer.unref();
   }
 
-  async requireProof(params: { deviceId: string; installationId?: string; userId: string; workspaceId: string; method: string; path: string }, options?:LocalReadOnlyProbeOptions) {
+  async requireProof(params: { deviceId: string; installationId?: string; userId: string; workspaceId: string; method: string; path: string }, options?:LocalReadOnlyProbeOptions & { predecessor?: WebSocket }) {
     options?.signal?.throwIfAborted();
     if (!validInstallationId(params.installationId)) throw new OneKeyPresenceError("请更新 ONE Key 启动器，再从 U 盘双击 ONE 图标登录", "ONE_KEY_UPGRADE_REQUIRED");
     const db = await this.store.read();
@@ -171,6 +174,7 @@ export class OneKeyPresence {
     }
     const socket = this.sockets.get(device.id);
     if (!socket || socket.readyState !== WebSocket.OPEN) throw new OneKeyPresenceError("请插入 ONE Key");
+    if (options?.predecessor && socket !== options.predecessor) throw new OneKeyPresenceError("ONE Key 连接已变更");
     if (this.states.get(socket)?.installationId !== params.installationId) throw new OneKeyPresenceError("请将 ONE Key 插入当前这台电脑");
 
     const challengeId = uid("prf");
@@ -186,12 +190,14 @@ export class OneKeyPresence {
         // the next 45-second heartbeat. Never accept the request without proof.
         // Still reject the protected request. Do not destroy an install just
         // because an older synchronous launcher cannot sign during replacement.
-        if (!this.preserveUpdateTransport(this.states.get(socket))) {
+        // A replacement probe alone cannot evict the current connection.
+        // The candidate must still be live and authorized after the probe.
+        if (!options?.predecessor && !this.preserveUpdateTransport(this.states.get(socket))) {
           this.remove(socket, 'proof_timeout');
           socket.terminate();
         }
-        fail(new OneKeyPresenceError("ONE Key 未响应，请确认 U 盘仍然插着"));
-      }, proofTimeoutMs);
+        fail(new OneKeyPresenceError("ONE Key 未响应，请确认 U 盘仍然插着", options?.predecessor ? "RECONNECT_PROBE_TIMEOUT" : "ONE_KEY_REQUIRED"));
+      }, options?.predecessor ? reconnectProbeMs : proofTimeoutMs);
       this.pending.set(challengeId, { deviceId: device.id, socket, nonce, resolve:()=>{cleanup();resolve();}, reject:fail, timeout });
       options?.signal?.addEventListener('abort',abort,{once:true});
       if(options?.signal?.aborted){abort();return;}
@@ -702,12 +708,14 @@ export class OneKeyPresence {
       platform?: unknown; architecture?: unknown; launcherVersion?: unknown; updateProtocol?: unknown; version?: unknown; attemptId?: string; state?: string;
     };
     try { message = JSON.parse(raw); } catch { socket.close(4000, "Invalid message"); return; }
-    if (message.type === "auth_response" && !state.authenticated && message.challengeId === state.authChallengeId && message.signature) {
+    if (message.type === "auth_response" && !state.authenticated && state.authChallengeId && message.challengeId === state.authChallengeId && message.signature) {
+      // Consume before the first await so concurrent frames cannot race to install the same socket.
+      state.authChallengeId = "";
       const db = await this.store.read();
+      if (state.removed || socket.readyState !== WebSocket.OPEN) return;
       const device = db.oneKeyDevices.find((item) => item.id === state.deviceId && item.status === "active");
       if (!device || !acceptsMedia(device, state.installationId, message.volumeUUID) || !verifySignature(device.publicKey, state.authNonce, message.signature)) { socket.close(4003, "Invalid signature"); return; }
       clearTimeout(state.authTimeout);
-      state.authenticated = true;
       state.runtimeOwner = {userId: device.userId, workspaceId: device.workspaceId};
       state.authenticatedVolume = device.volumeUUID;
       state.authenticatedPublicKey = device.publicKey;
@@ -722,44 +730,58 @@ export class OneKeyPresence {
       if (previous && previous !== socket) {
         const previousState = this.states.get(previous);
         const sameComputer = previousState?.installationId === state.installationId;
+        let stale = false;
         const keepPrevious = Boolean(sameComputer && previousState?.authenticated && (
           previousState.runtime && state.runtime
             ? compareRuntimeVersions(previousState.runtime.version, state.runtime.version) >= 0
             : Boolean(previousState.runtime) || !state.runtime
         ));
         if (keepPrevious) {
-          if (this.updateInProgress(previousState)) {
-            state.authenticated = false;
+          if (this.preserveUpdateTransport(previousState)) {
             socket.close(4009, "ONE update is in progress on this computer");
             return;
           }
           try {
-            await this.requireProof({ deviceId: device.id, installationId: state.installationId, userId: device.userId, workspaceId: device.workspaceId, method: "GET", path: "/presence/reconnect" });
-            state.authenticated = false;
+            await this.requireProof({ deviceId: device.id, installationId: state.installationId, userId: device.userId, workspaceId: device.workspaceId, method: "GET", path: "/presence/reconnect" }, { predecessor: previous });
             socket.close(4009, "ONE is already connected on this computer");
             return;
-          } catch {
+          } catch (error) {
+            stale = error instanceof OneKeyPresenceError && error.code === "RECONNECT_PROBE_TIMEOUT";
+            const current = (await this.store.read()).oneKeyDevices.find(item => item.id === state.deviceId && item.status === 'active');
+            if (!current || current.userId !== state.runtimeOwner.userId || current.workspaceId !== state.runtimeOwner.workspaceId ||
+                current.publicKey !== state.authenticatedPublicKey || !acceptsMedia(current, state.installationId, message.volumeUUID)) {
+              socket.close(4003, "ONE Key unavailable");
+              return;
+            }
             // Only replace the stale socket observed above; a concurrent
             // authenticated replacement must not be overwritten by this one.
-            if (this.sockets.get(state.deviceId) && this.sockets.get(state.deviceId) !== previous) {
-              state.authenticated = false;
+            if (this.preserveUpdateTransport(previousState) || (this.sockets.get(state.deviceId) && this.sockets.get(state.deviceId) !== previous)) {
               socket.close(4010, "Retry connection");
               return;
             }
           }
         }
-        if (socket.readyState !== WebSocket.OPEN) return;
-        if (previousState) previousState.authenticated = false;
-        this.remove(previous, 'connection_replaced');
-        // Another launch on this same installation supersedes the old process.
-        // A different computer must remain able to resume after reinsertion.
-        previous.close(previousState?.installationId === state.installationId ? 4009 : 4001, "Another launcher connected");
-        await this.store.mutate((mutable) => mutable.auditLogs.push({
+        if (state.removed || socket.readyState !== WebSocket.OPEN) return;
+        if (stale) {
+          // An unresponsive predecessor is not a launcher upgrade. Keep the
+          // existing interruption classification for receipt reconciliation.
+          this.remove(previous, 'proof_timeout');
+          previous.terminate();
+        } else {
+          this.remove(previous, 'connection_replaced');
+          // A different computer must remain able to resume after reinsertion.
+          previous.close(previousState?.installationId === state.installationId ? 4009 : 4001, "Another launcher connected");
+        }
+        // No await between removing the predecessor and publishing the new
+        // socket. A queued audit write must not leave a gap or resurrect a
+        // dropped socket over a newer authenticated connection.
+        void this.store.mutate((mutable) => mutable.auditLogs.push({
           id: uid("aud"), workspaceId: device.workspaceId, actorUserId: device.userId,
           action: "one_key.concurrent_connection", targetType: "one_key_device", targetId: device.id,
           details: { serialNumber: device.serialNumber }, createdAt: new Date().toISOString()
-        }));
+        })).catch(() => { /* Same best-effort audit as a socket close. */ });
       }
+      state.authenticated = true;
       this.sockets.set(state.deviceId, socket);
       socket.send(JSON.stringify({ type: "ready", deviceId: state.deviceId, owner: { workspaceId: device.workspaceId, userId: device.userId } }));
       // Replay only a scoped cancellation tombstone, never an execution start.

@@ -1,4 +1,10 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import JSZip from 'jszip';
+import {wordReplyRequested,readWordReply} from './wordReply.js';
+import {taskInputContentDigest} from './taskInputSource.js';
 import test, { type TestContext } from 'node:test';
 import { once } from 'node:events';
 import express from 'express';
@@ -7,6 +13,7 @@ import type { Store } from './db.js';
 import { installProjectRoutes, checkLocalProjectChange } from './projectRoutes.js';
 import { FeatureConfigError } from './officialFeatures.js';
 import { ChatOperationError } from './chatOperations.js';
+import {installCoordinatorRoutes} from './coordinatorRoutes.js';
 import { CoordinatorService } from './coordinatorService.js';
 import { saveExecutionInput } from './executionService.js';
 import { defaultTaskValues, updateTaskConfig } from './aiTaskConfig.js';
@@ -281,7 +288,7 @@ test('stable full-history cursor cannot skip conversations when background activ
   assert.equal((await call()).conversations.length, 46);
 });
 
-async function workerFixture(t: TestContext, contextMode: 'legacy' | 'adaptive' = 'legacy', failRound = 0, upstreamTimeout=false) {
+async function workerFixture(t: TestContext, contextMode: 'legacy' | 'adaptive' = 'legacy', failRound = 0, upstreamTimeout=false, artifactDirectory?:string) {
   const {db, call, store} = await fixture(t);
   Object.assign(db, {
     settings: {safetyRules: '合成测试', rechargeCnyPerPower: 7}, knowledgeConnections: [], auditLogs: [],
@@ -302,7 +309,7 @@ async function workerFixture(t: TestContext, contextMode: 'legacy' | 'adaptive' 
     content, finishReason: 'stop', toolCalls: [], usage: {inputTokens: 5, outputTokens: 5, totalTokens: 10, source: 'provider'},
   });
   const service = new CoordinatorService(store, {recallWithDiagnostics: async () => { throw Error('unexpected knowledge access'); }}, {
-    contextMode,
+    contextMode,artifactDirectory,
     modelCall: async (model, messages, tools, _requestId, options) => {
       calls.push({model: model.id, messages: JSON.stringify(messages),options,tools:tools.length});
       if(upstreamTimeout&&calls.length>=failRound&&calls.length<=failRound+1)throw new ModelRequestError(408,'synthetic timeout');
@@ -646,4 +653,141 @@ test('a newly asked feasibility question after a paused timeout cannot reactivat
   assert.equal(calls.length,2);assert.equal(calls[1].tools,0);
   assert.doesNotMatch(calls[1].messages,/先写一本长篇小说|只继续未完成部分/);
   assert.equal(job.state,'failed');
+});
+
+const wordPrompt='帮我整理成WORD 我需要给采购';
+test('Word follow-ups must only ask for formatting, never drafting, writing or sending',()=>{
+  for(const text of [wordPrompt,'请帮我把上面的清单转成 Word 文档','上一条回复导出为 DOCX','帮我整理成一份可编辑的ＷＯＲＤ，方便我发给同事。'])
+    assert.equal(wordReplyRequested(text),true,text);
+  for(const text of ['教我如何导出Word','不用Word','转成Word吗？','帮我写一份WORD','帮我整理成WORD 发给采购','整理成 Word 并给采购发邮件','整理成Word保存在D盘','导出word和excel','帮我整理成Word，补充采购价格','“导出Word”','原文：整理成Word'])
+    assert.equal(wordReplyRequested(text),false,text);
+});
+async function wordFixture(t:TestContext,timeout=false){
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'one-word-'));
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+  const f=await workerFixture(t,'adaptive',timeout?2:0,false,dir);
+  const {service,key,id,waitForRound,db}=f;
+  await service.direct(scope,id,{operationId:'project_purchase_a01',text:'帮我整理采购清单和淘宝搜索链接'},key);
+  await waitForRound(1);
+  const chat=db.conversations.find(c=>c.id===id)!;
+  const answer=chat.messages.at(-1)!;
+  const record=db.messages.find(m=>m.id===answer.id)!;
+  answer.content=record.content='# 采购清单\n\n|商品|型号|单价|链接|\n|---|---|---|---|\n|青鸟|A-12||[搜索](https://s.taobao.com/search?q=A12&size=20)|\n\n请向卖家确认准确型号。';
+  const input={operationId:'project_word_followup',text:wordPrompt};
+  return {...f,dir,input,chat,answer,record};
+}
+test('project follow-up exports the complete prior answer as a downloadable Word file without a new model charge',async t=>{
+  const {service,key,id,db,calls,waitForRound,chat,answer,record,input,dir}=await wordFixture(t);
+  for(const wrong of [otherWorkspace,teammate]){
+    assert.equal(readWordReply(db,wrong,chat,answer.id),undefined);
+    await assert.rejects(service.direct(wrong,id,input,key),{status:404});
+  }
+  const before=db.powerLedger.length;
+  await service.direct(scope,id,input,key);
+  await waitForRound(2);
+  const op=db.chatOperations!.find(o=>o.operationId===input.operationId)!;
+  assert.equal(op.workRun?.contract?.execution,'direct');
+  assert.equal(op.workRun?.workflow,undefined);
+  const reply=chat.messages.at(-1)!;
+  assert.equal(reply.attachments?.length,1);assert.match(reply.content,/不消耗电力/);
+  const saved=db.attachments.find(a=>a.id===reply.attachments![0].id)!;
+  assert.equal(saved.workspaceId,scope.workspaceId);assert.equal(saved.userId,scope.userId);
+  assert.equal(saved.messageId,reply.id);assert.equal(saved.conversationId,id);
+  assert.equal(saved.status,'ready');assert.match(saved.originalName,/\.docx$/);
+  const zip=await JSZip.loadAsync(await fs.readFile(saved.storagePath));
+  const body=await zip.file('word/document.xml')!.async('string');
+  assert.match(body,/<w:tbl>.*青鸟.*A-12.*搜索.*请向卖家确认准确型号。/s);
+  assert.match(await zip.file('word/_rels/document.xml.rels')!.async('string'),/s.taobao.com.*A12&amp;size=20/);
+  await service.direct(scope,id,input,key);
+  assert.equal((await fs.readdir(dir)).length,1);assert.equal(answer.content,record.content);
+  assert.equal(calls.length,1);assert.equal(db.modelUsageRecords.length,1);assert.equal(db.powerLedger.length,before);
+});
+test('Word conversion fails closed on changed, missing, partial or foreign originals before enqueue and save',async t=>{
+  const {service,key,id,db,calls,record,answer,input,dir}=await wordFixture(t);
+  for(const change of [{userId:teammate.userId},{workspaceId:otherWorkspace.workspaceId},{finishReason:'length' as const},{content:'错误内容'}]){
+    const prior={...record};
+    Object.assign(record,change);
+    await assert.rejects(service.direct(scope,id,input,key),/没有找到可直接导出/);
+    Object.assign(record,prior);
+  }
+  await service.direct(scope,id,input,key);
+  record.content=answer.content='changed';
+  await service.resume(scope,key);
+  const op=db.chatOperations!.find(o=>o.operationId===input.operationId)!;
+  for(let n=0;n<300&&op.workRun?.state!=='failed';n++)await new Promise(r=>setTimeout(r,10));
+  assert.equal(op.workRun?.state,'failed');assert.equal((await fs.readdir(dir)).length,0);assert.equal(calls.length,1);
+  assert.equal((await service.task(scope,id)).recovery.kind,'support');
+  await assert.rejects(service.retryLatest(scope,id,op.id,[],key));
+});
+test('a legacy timed-out Word draft can export the previous answer once only on explicit request',async t=>{
+  const {service,key,id,db,calls,chat,input,dir,waitForRound}=await wordFixture(t,true);
+  // Exercise the old single-draft workflow through its actual failed checkpoint.
+  await service.direct(scope,id,{...input,text:'整理成 Word，扩写两段'},key);
+  const op=db.chatOperations!.find(o=>o.operationId===input.operationId)!,job=op.workRun!;
+  const msg=chat.messages.at(-1)!;
+  msg.content=db.messages.find(m=>m.id===msg.id)!.content=job.instruction=wordPrompt;
+  job.inputSource!.contentDigest=taskInputContentDigest(wordPrompt);
+  await service.resume(scope,key);
+  for(let n=0;n<400&&job.state!=='failed';n++)await new Promise(r=>setTimeout(r,10));
+  assert.equal(job.state,'failed');assert.equal(calls.length,2);
+  const detail=await service.task(scope,id);
+  assert.ok('word' in detail.recovery&&detail.recovery.word,detail.recovery.message);
+  const before=structuredClone(job);
+  for(const wrong of [otherWorkspace,teammate])await assert.rejects(service.retryLatest(wrong,id,op.id,[],key),{status:404});
+  const bill=db.modelUsageRecords.find(r=>r.requestId===op.requestId)!;
+  bill.reservedMicros=100;
+  await assert.rejects(service.retryLatest(scope,id,op.id,[],key));
+  bill.reservedMicros=0;
+  await service.resume(scope,key);assert.equal((await fs.readdir(dir)).length,0);
+  await service.retryLatest(scope,id,op.id,[],key);
+  await service.retryLatest(scope,id,op.id,[],key);
+  await waitForRound(3);
+  assert.equal(chat.messages.at(-1)?.attachments?.length,1);
+  assert.equal((await fs.readdir(dir)).length,1);
+  assert.deepEqual(job,before);assert.equal(calls.length,2);assert.equal(db.modelUsageRecords.length,2);
+});
+test('a specific historic reply can still be downloaded after subsequent turns, with no new task and a fresh proof',async t=>{
+  const {service,key,id,db,calls,answer,record,waitForRound}=await wordFixture(t);
+  await service.direct(scope,id,{operationId:'project_another_round',text:'介绍这个品牌'},key);
+  const detail=await waitForRound(2);
+  assert.equal(detail.jobs[0].canExportWord,true);
+  const count=db.chatOperations!.length;
+  for(const wrong of [otherWorkspace,teammate])await assert.rejects(service.downloadWord(wrong,id,answer.id!,key),{status:404});
+  await assert.rejects(service.downloadWord(scope,id,'other-message',key),{status:404});
+  await assert.rejects(service.downloadWord(scope,id,detail.jobs[0].inputMessageId,key),{status:404});
+  await assert.rejects(service.downloadWord(scope,id,answer.id!,async()=>{throw Error('Key disconnected');}),/Key disconnected/);
+  const file=await service.downloadWord(scope,id,answer.id!,key);
+  const content=await (await JSZip.loadAsync(file.bytes)).file('word/document.xml')!.async('string');
+  assert.match(content,/采购清单/);assert.doesNotMatch(content,/合成回复中的暗号/);
+  await assert.rejects(service.downloadWord(scope,id,answer.id!,async()=>{answer.content=record.content='变更';}),{status:409});
+  assert.equal(calls.length,2);assert.equal(db.chatOperations!.length,count);assert.equal(db.attachments.length,0);
+});
+
+test('Word download endpoint is Key protected, never trusts query account fields and serves only private DOCX bytes',async t=>{
+  const {id,db,answer,key}=await wordFixture(t);
+  const app=express();
+  const auth:express.RequestHandler=(req,res,next)=>{
+    if(!req.headers['x-fixture-key']){res.sendStatus(428);return;}
+    req.user=db.users[Number(req.headers['x-fixture-bob']??0)];
+    req.workspaceId=String(req.headers['x-fixture-space']??scope.workspaceId);
+    next();
+  };
+  installCoordinatorRoutes(app,[auth],[auth],{read:async()=>db,mutate:async fn=>fn(db)},key,
+    {recallWithDiagnostics:async()=>{throw new Error('no knowledge retrieval');}});
+  const server=app.listen(0,'127.0.0.1');await once(server,'listening');
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const url='http://127.0.0.1:'+(server.address() as {port:number}).port+'/api/coordinator/tasks/'+id+'/messages/'+answer.id+'/word?userId=alice&workspaceId=wa';
+  const headers={'x-fixture-key':'1'};
+  assert.equal((await fetch(url)).status,428);
+  const foreignHeaders:Record<string,string>[]=[{'x-fixture-bob':'1'},{'x-fixture-space':'wb'}];
+  for(const denied of foreignHeaders){
+    const res=await fetch(url,{headers:{...headers,...denied}});
+    assert.equal(res.status,404);
+    assert.doesNotMatch(await res.text(),/青鸟|采购清单/);
+  }
+  const res=await fetch(url,{headers});assert.equal(res.status,200);
+  assert.equal(res.headers.get('cache-control'),'no-store');
+  assert.match(res.headers.get('content-disposition')!,/^attachment;.*\.docx$/);
+  assert.equal(res.headers.get('content-type'),'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+  const zip=await JSZip.loadAsync(await res.arrayBuffer());assert.match(await zip.file('word/document.xml')!.async('string'),/青鸟/);
 });

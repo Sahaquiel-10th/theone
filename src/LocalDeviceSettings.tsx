@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { api as Api } from './oneApi';
+import {windowsFolderHint} from './folderPickerHint';
 import './local-device.css';
 import {SettingsDialog} from './SettingsControls';
 import type {LocalExecutorState} from './localDeviceStatus';
@@ -44,6 +45,7 @@ export function LocalDeviceSettings({ api }: { api: typeof Api }) {
   const status=localReadinessStatus(readiness.value,readiness.status==='idle'||readiness.status==='checking'||checking||preparing,readiness.error);
   const checkedAt=readiness.status==='confirmed'&&readiness.value?new Date(readiness.value.checkedAt).toLocaleString('zh-CN'):'';
   const builtin=executor?.installedSource==='builtin';
+  const hint=windowsFolderHint(readiness.value?.platform);
   return <div className="local-device-settings local-device-grid" aria-label="本机工作设置"><section className="account-panel">
     <header className="settings-card-heading"><h3>ONE 工作文件夹</h3></header>
     <p style={{ overflowWrap: 'anywhere' }}>{directory || (busy||readiness.status==='idle'||readiness.status==='checking' ? '正在查看工作文件夹…' : readiness.value?.folder.state==='unselected' ? '还没选，第一次需要在电脑上做事时再选也行' : '当前还没确认工作文件夹，先检查连接就好')}</p>
@@ -51,6 +53,7 @@ export function LocalDeviceSettings({ api }: { api: typeof Api }) {
     <div className="local-directory-actions"><button type="button" className="primary" disabled={busy || preparing || !readiness.value?.connected} onClick={() => void load(true)}>{busy ? choosing ? '请查看电脑上的选择窗口' : '正在检查…' : directory ? '更换工作文件夹' : '选择 ONE 工作文件夹'}</button>
     <button type="button" className="settings-help-button folder-permission-help" aria-label="了解工作文件夹的权限" aria-haspopup="dialog" title="了解工作文件夹的权限" onClick={()=>setHelp('folder')}>ⓘ</button>
     <button type="button" disabled={busy} onClick={() => void load()}>检查文件夹连接</button></div>
+    {hint&&<p className="hint">{hint}</p>}
     {checkedAt&&readiness.value?.folder.state==='ready'&&!busy&&!error?<small role="status">文件夹已检查 · {checkedAt}</small>:null}
     <p className="hint">未加入项目的对话默认在这里工作。项目文件夹在各自的项目里选择。</p>
     {error ? <p role="alert">{error}</p> : null}

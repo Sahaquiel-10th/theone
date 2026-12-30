@@ -405,3 +405,53 @@ test("factory WS verifies media and trusted installation even with a valid devic
     }
   }finally{server.close();}
 });
+
+test('reconnect can finish inside the Windows/Mac handshake deadline without stealing another workspace or reconnecting after revocation',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const settle=()=>new Promise<void>(resolve=>setImmediate(resolve));
+  const pair=crypto.generateKeyPairSync('ed25519');
+  for(const scenario of ['normal','revoked','workspace','dropped'] as const){
+    const owner={deviceId:'dev',userId:'me',workspaceId:'mine',installationId};
+    const device={id:owner.deviceId,...owner,status:'active',publicKey:pair.publicKey.export({type:'spki',format:'pem'}).toString()};
+    const db={oneKeyDevices:[device],auditLogs:[]};
+    let release!:()=>void;
+    const delayed=new Promise<void>(done=>{release=done;});
+    const presence=new OneKeyPresence({read:async()=>db,mutate:async(fn:any)=>{await delayed;return fn(db);}} as any);
+    const frames:any[]=[];
+    const peer=()=>({readyState:Number(WebSocket.OPEN),send:(raw:string)=>frames.push(JSON.parse(raw)),
+      close(){this.readyState=WebSocket.CLOSED;},terminate(){this.close();}});
+    const previous=peer(),next=peer(),internal=presence as any;
+    const common={deviceId:owner.deviceId,installationId,capabilities:new Set(),runtimeOwner:owner};
+    internal.sockets.set(owner.deviceId,previous);
+    internal.states.set(previous,{...common,authenticated:true});
+    const nonce=crypto.randomBytes(32).toString('base64url');
+    internal.states.set(next,{...common,authenticated:false,authChallengeId:'auth',authNonce:nonce});
+    const frame=JSON.stringify({type:'auth_response',challengeId:'auth',signature:sign(pair.privateKey,nonce)});
+    const replacing=internal.message(next,frame);
+    await internal.message(next,frame);
+    await settle();
+    assert.deepEqual(frames.map(f=>f.type),['request_challenge']);
+    t.mock.timers.tick(3999);await settle();
+    assert.equal(internal.sockets.get('dev'),previous);
+    if(scenario==='revoked')device.status='revoked';
+    if(scenario==='workspace')device.workspaceId='other';
+    if(scenario==='dropped')next.close();
+    t.mock.timers.tick(1);await settle();
+    const readyBeforeAudit=frames.some(f=>f.type==='ready');
+    release();
+    await replacing;
+    assert.equal(readyBeforeAudit,scenario==='normal');
+    assert.equal(internal.sockets.get('dev'),scenario==='normal'?next:previous);
+    assert.equal(previous.readyState,scenario==='normal'?WebSocket.CLOSED:WebSocket.OPEN);
+    if(scenario==='normal'){
+      const proof=presence.requireProof({...owner,path:'/api/me',method:'GET'});
+      await settle();
+      const challenge=frames.at(-1);
+      assert.equal(challenge.type,'request_challenge');
+      assert.notEqual(challenge.challengeId,frames[0].challengeId);
+      await internal.message(next,JSON.stringify({type:'proof_response',challengeId:challenge.challengeId,signature:sign(pair.privateKey,challenge.nonce)}));
+      await proof;
+    }
+    await presence.close();
+  }
+});

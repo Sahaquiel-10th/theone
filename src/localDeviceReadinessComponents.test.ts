@@ -27,3 +27,12 @@ test('offline or failed rechecks remove ready labels but retain the local destin
  response=new Error('connection unavailable');await resource.refresh(true);html=renderToStaticMarkup(createElement(LocalDeviceSettings,{api}));assert.doesNotMatch(html,/本机执行已就绪|文件夹已检查/);assert.match(html,/本机状态尚未确认/);
  assert.match(picker(api),/本地文件/);
 });
+
+test('folder picker guidance in settings follows the connected launcher platform',async()=>{
+  for(const platform of ['windows','macos']){
+    const api=(async()=>({...ready,platform})) as typeof Api;
+    await localDeviceReadinessResource(api).refresh();
+    const html=renderToStaticMarkup(createElement(LocalDeviceSettings,{api}));
+    assert.equal(html.includes('展开「此电脑」'),platform==='windows');
+  }
+});

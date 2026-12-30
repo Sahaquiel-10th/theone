@@ -6,6 +6,7 @@ import {LocalPreparation} from './LocalPreparation';
 import {SettingsDialog} from './SettingsControls';
 import {useLocalDeviceReadiness} from './useLocalDeviceReadiness';
 import {projectLocalApi} from './projectFolderApi';
+import {windowsFolderHint} from './folderPickerHint';
 import './project-folder.css';
 export {projectLocalApi};
 
@@ -16,7 +17,8 @@ export function ProjectFolderButton({api,projectId,name,open,setOpen}:{api:typeo
   // Some launchers can prompt on first run even without an existing grant.
   const device=readiness.status==='confirmed'?readiness.value:undefined;
   const path=device?.connected&&device.folder.state==='ready'?device.folder.targetName:undefined;
-  const label=path?'已授权 · '+(path.split(/[\\/]/).filter(Boolean).at(-1)||path):
+  const drive=path?.match(/^([a-z]):\\/i)?.[1]?.toUpperCase();
+  const label=path?'已授权 · '+(drive?drive+' 盘 · ':'')+(path.split(/[\\/]/).filter(Boolean).at(-1)||path):
     (device?.folder.state==='unselected'?'授权文件夹':'项目文件夹');
   return <>
     <button type="button" className="project-folder-button" aria-haspopup="dialog" aria-expanded={open}
@@ -35,6 +37,7 @@ export function ProjectFolder({api,projectId}:{api:typeof Api;projectId:string})
   const [state,setState]=useState<{api:typeof Api;busy?:'check'|'choose';path?:string;error?:string;notice?:string;upgradeRequired?:boolean}>({api:local,busy:'check'});
   const current:typeof state=state.api===local?state:{api:local,busy:'check'};
   const upgradeRequired=current.upgradeRequired;
+  const hint=windowsFolderHint();
   const latest=useRef(0);
   async function check(change=false){
     const request=++latest.current;
@@ -84,6 +87,7 @@ export function ProjectFolder({api,projectId}:{api:typeof Api;projectId:string})
         {current.busy==='check'?'正在检查这台电脑…':current.busy?'请在电脑上选择或新建文件夹。':
           current.error||current.path||'尚未授权。在这台电脑上选择或新建一个文件夹。'}
       </div>
+      {hint&&!upgradeRequired&&<small>{hint}</small>}
       {current.path&&<small>{current.notice||'已授权本项目读写。更换后，原任务需选回原文件夹才能继续。'}</small>}
     </div>
     {current.error&&<button type="button" onClick={()=>void check()}><RefreshCw size={14}/>重新检查</button>}

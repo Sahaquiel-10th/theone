@@ -13,6 +13,7 @@ import { ArrowLeft, ChevronLeft, ChevronRight, Search, Zap } from "lucide-react"
 import { ActionMenu } from './ActionMenu';
 import { privateImageUrl } from './coordinatorMessage';
 import {MessageSources,type MessageSourceDetails} from './MessageSources';
+import {WordReplyDownload} from './WordReplyDownload';
 import {MessageAttachments} from './MessageAttachments';
 import type {MessageAttachment} from './preview/dispatchPreviewState';
 import {FluidSplitWorkspace} from './fluid/FluidSplitWorkspace';
@@ -30,6 +31,7 @@ type Thing = {
   unread?: boolean;
 };
 export function ThingsPanel({
+  wordReplyIds,
   one,
   items,
   selectedId,
@@ -58,6 +60,7 @@ export function ThingsPanel({
   fluid = false,
   onCloseDetail,
 }: {
+  wordReplyIds?:string[];
   inline?:{extras?:ReactNode;tools?:ReactNode;blocked:boolean;localLabel:string;prepareLocal?:()=>void;empty?:ReactNode};
   one?: ReactNode;
   items: Thing[];
@@ -239,6 +242,7 @@ export function ThingsPanel({
                     {message.role === "assistant" ? <MessageSources message={message}/> : null}
                     {message.role==='assistant'&&message.id?<>
                       {proposal}
+                      {wordReplyIds?.includes(message.id)&&<WordReplyDownload taskId={selected.id} messageId={message.id}/>}
                       {methods.render(message.id)}
                     </>:null}
                   </article>

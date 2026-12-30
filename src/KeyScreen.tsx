@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { OneEye } from './OneEye';
 import { KEY_LOST_EVENT, SESSION_EVENT } from './oneApi';
 import { trackKey, type KeyShield } from './keyPresence';
@@ -6,7 +6,7 @@ import './key-screen.css';
 
 const messages = {
   checking: ['正在确认 ONE KEY', ''],
-  missing: ['请插入 ONE KEY 以继续使用', '插回原来的 ONE KEY 后自动恢复。如未恢复，请双击盘里的 ONE。'],
+  missing: ['正在重新连接 ONE Key', '请保持原来的 ONE Key 插在这台电脑上。连接恢复后会自动继续，无需重启。'],
   offline: ['正在重新连接 ONE', '暂时无法确认 ONE KEY，请保持插盘并检查网络。连接恢复后自动继续。'],
   updating: ['正在等待新版 ONE 连接', '请保持 ONE KEY 插在这台电脑上。安装完成后若未恢复，请重新双击盘里的 ONE。'],
   upgrade: ['请更新 ONE KEY 启动器', '请联系管理员更新启动器，再双击盘里的 ONE。']
@@ -41,6 +41,13 @@ export function KeyScreen({owner, request, handoff}: Pick<Inputs, 'owner' | 'req
 
 export function KeyCurtain({reason}: {reason: NonNullable<KeyShield>}) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [slow,setSlow]=useState(false);
+  useEffect(()=>{
+    setSlow(false);
+    if(reason!=='missing')return;
+    const timer=setTimeout(()=>setSlow(true),20_000);
+    return ()=>clearTimeout(timer);
+  },[reason]);
   useLayoutEffect(() => {
     const node = dialog.current!;
     node.showModal();
@@ -73,6 +80,7 @@ export function KeyCurtain({reason}: {reason: NonNullable<KeyShield>}) {
       <OneEye size="hero" mood={reason === 'missing' ? 'attentive' : 'thinking'} decorative />
       <h1 id="key-shield-title">{title}</h1>
       {hint && <p>{hint}</p>}
+      {reason==='missing'&&slow&&<p>请检查网络和 U 盘。如果启动器已退出，请双击盘里的 ONE。</p>}
     </div>
   </dialog>;
 }

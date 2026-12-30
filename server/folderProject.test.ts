@@ -236,3 +236,15 @@ test('folder names reject non-native or invalid paths, omit parent information a
   assert.equal(selectedFolderName('\\\\host\\share\\新建','windows'),'新建');
   assert.equal(selectedFolderName('/folder/'+'🐈'.repeat(49),'macos'),'🐈'.repeat(48));
 });
+
+test('Windows project selection needs the same folder and drive on readback, never a whole drive',async t=>{
+  const {state,call,db}=await fixture(t,'windows');
+  for(const selected of ['D:\\','E:\\','D:\\采购']){
+    state.answer=f=>({type:'local_ready',targetName:f.change?selected:'E:\\采购'});
+    assert.equal((await call()).status,409);
+  }
+  assert.equal(db.conversationFolders.length,0);
+  state.answer=()=>({type:'local_ready',targetName:'E:\\采购'});
+  assert.equal((await call()).project.name,'采购');
+  assert.equal(db.conversationFolders.length,1);
+});

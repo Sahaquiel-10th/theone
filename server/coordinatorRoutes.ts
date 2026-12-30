@@ -1,3 +1,4 @@
+import {WordSourceUnavailable} from './wordReply.js';
 import {CoordinatorInputError,CoordinatorInputTooLongError,assertCoordinatorInput,COORDINATOR_MAX_INPUT_CHARS} from '../src/coordinatorInput.js';
 import express, { type Express, type RequestHandler } from "express";
 import type { Store } from "./db.js";
@@ -67,6 +68,12 @@ export function installCoordinatorRoutes(
       res.json(await service.state(scope(req), page(req.query.page),()=>verifyKey(req))),
     ),
   );
+  router.get('/tasks/:id/messages/:messageId/word',asyncRoute(async(req,res)=>{
+    const file=await service.downloadWord(scope(req),String(req.params.id),String(req.params.messageId),()=>verifyKey(req));
+    res.setHeader('X-Content-Type-Options','nosniff');
+    res.setHeader('Content-Disposition',"attachment; filename*=UTF-8''"+encodeURIComponent(file.name).replaceAll("'","%27"));
+    res.type(file.mime).send(file.bytes);
+  }));
   router.get(
     "/tasks/:id",
     asyncRoute(async (req, res) =>
@@ -348,7 +355,7 @@ export function installCoordinatorRoutes(
       }catch{accepted=undefined;failure={...failure,outcome:'unknown'};}
     }
     const changed=e instanceof ProjectModelChanged&&accepted===false;
-    const body={error:adminValidation||changed?e.message:coordinatorRecoveryCopy(failure),failure,
+    const body={error:adminValidation||changed||e instanceof WordSourceUnavailable?e.message:coordinatorRecoveryCopy(failure),failure,
       ...(changed?{code:'PROJECT_MODEL_CHANGED'}:{}),
       ...(accepted===false?{accepted:false,...(req.path==='/messages'?{historySaved}:{})}:{}),
       ...(e instanceof CoordinatorInputTooLongError?{code:e.code,inputChars:e.inputChars,maxInputChars:e.maxInputChars}:{}),requestId:res.locals.requestId};

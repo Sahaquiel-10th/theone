@@ -3,7 +3,7 @@ import test from 'node:test';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {ApiError} from './oneApi';
-import {confirmLogout,keyLoginFailure,sameWorkspaceSession,startKeyLogin} from './keySession';
+import {confirmLogout,keyLoginFailure,retryKeyLogin,sameWorkspaceSession,startKeyLogin} from './keySession';
 import {KeyLogin} from './KeyLogin';
 import {WorkspaceStartup} from './WorkspaceStartup';
 
@@ -47,6 +47,8 @@ test('Key login separates missing identity, disconnected Key, deployment update 
   assert.equal(keyLoginFailure(new ApiError('未登录',undefined,401),false),'start');
   assert.equal(keyLoginFailure(new ApiError('未登录',undefined,401),false,'signed-out'),'signed-out');
   assert.equal(keyLoginFailure(new ApiError('private',undefined,428,'ONE_KEY_REQUIRED'),false),'disconnected');
+  assert.equal(keyLoginFailure(new ApiError('private',undefined,428,'ONE_KEY_REQUIRED'),true),'unknown');
+  assert.notEqual(keyLoginFailure(new ApiError('private',undefined,428,'ONE_KEY_LOGIN_REQUIRED'),false),'disconnected');
   assert.equal(keyLoginFailure(new ApiError('private',undefined,428,'ONE_KEY_UPGRADE_REQUIRED'),false),'upgrade');
   assert.equal(keyLoginFailure(new ApiError('private',undefined,401,'ACCOUNT_UNAVAILABLE'),true),'unavailable');
   assert.equal(keyLoginFailure(new TypeError('private'),false),'offline');
@@ -54,6 +56,32 @@ test('Key login separates missing identity, disconnected Key, deployment update 
   const page=renderToStaticMarkup(createElement(KeyLogin,{state:'start',update:'',onCheck(){},onAdmin(){}}));
   for(const expected of ['ONE for Mac','ONE for Windows','已插入 Key','登录链接已过期或已使用','还没有 ONE Key','领取绑定到自己账号'])assert.ok(page.includes(expected));
   assert.doesNotMatch(page,/type="password"/);
+});
+
+test('refreshing during a Key disconnect rechecks serially, backs off, stops and offers an explicit check',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  let visible=false,calls=0,exhausted=false;
+  const stop=retryKeyLogin(async()=>{calls++;},()=>visible,()=>{exhausted=true;});
+  t.mock.timers.tick(1200);
+  assert.equal(calls,0);
+  visible=true;
+  for (const wait of [1200,2400,4000,8000,12000,15000]){
+    const before:number=calls;
+    t.mock.timers.tick(wait-1);
+    assert.equal(calls,before);
+    t.mock.timers.tick(1);
+    assert.equal(calls,before+1);
+    await Promise.resolve();
+  }
+  assert.equal(exhausted,true);t.mock.timers.tick(120000);assert.equal(calls,6);
+  stop();
+  const markup=(retriesExhausted:boolean)=>renderToStaticMarkup(createElement(KeyLogin,{state:'disconnected',retriesExhausted,update:'',onCheck(){},onAdmin(){}}));
+  assert.match(markup(false),/自动打开，无需重启/);
+  assert.match(markup(true),/如果启动器已退出/);
+  let finish!:()=>void;
+  const cancel=retryKeyLogin(()=>new Promise<void>(resolve=>{calls++;finish=resolve;}),()=>true,()=>assert.fail('disposed'));
+  t.mock.timers.tick(1200);t.mock.timers.tick(60000);assert.equal(calls,7);
+  cancel();finish();await Promise.resolve();t.mock.timers.tick(60000);assert.equal(calls,7);
 });
 
 test('an administrator missing Key proof gets a physical reopening route and an explicit sign-out',()=>{

@@ -4,6 +4,8 @@ import {ExecutionUsage,codexProgress,codexRunning,type ExecutionUsageSummary} fr
 import {LocalPreparation} from './LocalPreparation';
 import './execution-watch.css';
 import {DraftFiles, DraftFilesButton} from './DraftFiles';
+import {useAttachmentDrop} from './attachmentDrop';
+import './attachment-drop.css';
 import {confirmAction} from './ConfirmAction';
 import {coordinatorInputFeedback,coordinatorInputHint} from './coordinatorInput';
 import {OneEye,type OneEyeMood} from './OneEye';
@@ -228,7 +230,7 @@ import { buildTaskActivityRows, getSettledTaskTransitions, selectConversationExe
 import { OneCompanionEye as OneHeroEye } from "./OneCompanionEye";
 import { api, apiForUser, ApiError, expectUser, announceSessionChange, SESSION_EVENT, SESSION_STORAGE_KEY } from "./oneApi";
 import {KeyLogin,LogoutAction} from './KeyLogin';
-import {confirmLogout,keyLoginFailure,sameWorkspaceSession,startKeyLogin,type KeyLoginState} from './keySession';
+import {confirmLogout,keyLoginFailure,retryKeyLogin,sameWorkspaceSession,startKeyLogin,type KeyLoginState} from './keySession';
 import { chatSubmission, forgetChatSubmission, pendingChatSubmissions } from "./chatSubmission";
 import {coordinatorDrafts} from './coordinatorDrafts';
 import { ProfileNameEditor, BetaFeedbackControls, type AccountProfile, type ProfilePatch } from "./Onboarding";
@@ -423,9 +425,9 @@ type UserUsageSummary = {
   today: UsageTotals; sevenDays: UsageTotals; total: UsageTotals; conversationCount: number;
   knowledgeRecallCount: number; executionCount: number; activeKeyCount: number; activeDays7d?: number; lastUsedAt?: string;
 };
-type UsageActivity = { id: string; action: string; targetType: string; requestId?: string; createdAt: string };
+type UsageActivity = { id: string; action: string; targetType: string; requestId?: string; createdAt: string; disconnectReason?: string };
 type UserUsageDetail = { diagnostics?:ReturnType<typeof import('../server/billingDiagnostics').billingDiagnostics>; user: { id: string; username: string; enabled: boolean }; usage: UsageRecord[]; activity: UsageActivity[]; pagination: { offset: number; limit: number; total: number; hasMore: boolean }; activityTotal: number; period: string };
-type AuditItem = { id: string; actorName?: string; action: string; targetType: string; requestId?: string; createdAt: string };
+type AuditItem = UsageActivity & { actorName?: string };
 type ContextTraceSummary = { id: string; workspaceId: string; userId: string; username: string; conversationId: string; conversationTitle: string; modelName: string; requestId?: string; query: string; responsePreview: string; executionStepCount?: number; createdAt: string };
 type ContextTraceDetail = ContextTraceSummary & { assistantMessageId: string; modelId: string; sections: { key: string; title: string; content: string }[]; executionSteps?: { step: number; tool: string; status: string; query?: string; resultPreview: string; durationMs: number }[] };
 
@@ -1521,9 +1523,9 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
     const latest=taskRetryScope(detail?.jobs||[],conversation?.messages.filter(m=>m.role==='user').at(-1)?.content);
     const title=conversation?.title||task?.title||'当前任务';
     const retrying=coordinator.retryingTasks.includes(id);
-    const actionLabel=recovery?.question?'重新回答这个问题':recovery?.spreadsheet?'用原表重新处理':recovery?.welcomeStep?'继续制作使用说明':recovery?.kind==='review_image'?'重新生成图片':recovery?.kind==='resume'?'开始处理最新要求':lastJob?.progress?.completed.length?'继续未完成的部分':'重新处理最新要求';
+    const actionLabel=recovery?.word?'用上一条回复导出 Word':recovery?.question?'重新回答这个问题':recovery?.spreadsheet?'用原表重新处理':recovery?.welcomeStep?'继续制作使用说明':recovery?.kind==='review_image'?'重新生成图片':recovery?.kind==='resume'?'开始处理最新要求':lastJob?.progress?.completed.length?'继续未完成的部分':'重新处理最新要求';
     return <section className="task-recovery" role="status">
-      <strong>{lastJob?.dependencyBlocked?'等待关联任务完成':recovery?.question?'回答超时':checked?'等待你确认继续':recovery?.kind==='connection'?'连接恢复后可以继续':recovery?.kind==='input'?'需要你补充资料':recovery?.kind==='support'?'这一步遇到内部问题':'任务尚未完成'}</strong>
+      <strong>{lastJob?.dependencyBlocked?'等待关联任务完成':recovery?.word?'Word 还没有生成':recovery?.question?'回答超时':checked?'等待你确认继续':recovery?.kind==='connection'?'连接恢复后可以继续':recovery?.kind==='input'?'需要你补充资料':recovery?.kind==='support'?'这一步遇到内部问题':'任务尚未完成'}</strong>
       {needsLocalSetup?<p>原要求和附件已保留，电脑还没开始操作。确认准备好后，再继续这件事。</p>:checked?connectionNextStep(checked):recovery?<TaskRecoveryGuidance recovery={recovery} workflow={lastJob?.workflow}/>:<p>{lastJob?.userReport||error||'正在检查任务状态…'}</p>}
       {recovery?.kind==='connection'?<><button type="button" onClick={()=>openTaskConnections(id)}>{checked?'查看其他连接':'检查资料连接'}</button><button type="button" disabled={connectionResuming.includes(id)} onClick={()=>void continueFromRecovery(id)}>{connectionResuming.includes(id)?'正在检查连接…':'继续这件事'}</button></>:recovery?.kind==='input'?<button type="button" onClick={()=>focusTaskSupplement(id)}>补充所需资料</button>:null}
       {recovery&&(lastJob?.userReport||error)?<details><summary>查看本次处理记录</summary>{lastJob?.userReport?<p>{lastJob.userReport}</p>:null}{error&&error!==lastJob?.userReport?<p>{error}</p>:null}</details>:null}
@@ -2202,6 +2204,20 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
   retryScopeRef.current=retryScope;
   useEffect(()=>{setBlockedUpload(undefined);setRemovedFromDraft(false);setDraftFilesOpen(false);},[retryScope]);
   const canResumeUpload=blockedUpload?.available!==undefined&&blockedUpload.files.reduce((n,file)=>n+file.size,0)<=blockedUpload.available;
+  const dropTarget = projectVisible ? projectChatId : '';
+  const pictureChat = dropTarget && models.some(model => model.id === projects.selected?.modelId && model.kind === 'image');
+  const dropDisabled = !capabilities.attachments.enabled || (!dropTarget && (!canAttach || composeMode !== 'chat')) ? '当前对话暂不支持附件。'
+    : uploadingAttachments ? '文件正在上传，请稍后再拖入。'
+    : dropTarget && (projectModelBusy || !coordinator.details[dropTarget]) ? '正在准备对话，请稍后再拖入。'
+    : pictureChat ? '这个图片会话只能补充文字。请新建对话添加附件。'
+    : !dropTarget && blockedUpload ? '请先继续或取消待上传文件。' : '';
+  const drop = useAttachmentDrop(
+    JSON.stringify([restoreContext.userId,restoreContext.workspaceId,dropTarget || null,dropTarget ? undefined : retryScope]),
+    dropDisabled, capabilities.attachments.extensions, files => void uploadAttachments(files,dropTarget),
+    message => dropTarget ? setProjectProblem(dropTarget,message) : setError(message)
+  );
+  const dropHint = drop.hint && <div className="attachment-drop-hint" role="status"><Paperclip size={18}/>{drop.hint}</div>;
+  const chatVisible = view==='chat' && !workLayer && !industryPage.open;
   function resumeUpload(){
     if(!blockedUpload||!canResumeUpload||uploadingAttachments)return;
     setDraftFilesOpen(false);
@@ -3120,11 +3136,12 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
       projects.refresh();
     };
     const panel=<ThingsPanel
+        wordReplyIds={detail?.jobs.flatMap(job=>job.canExportWord&&job.resultMessageId?[job.resultMessageId]:[])}
         inline={inline?{blocked:projectModelBusy||uploadingAttachments||projectAttachments.some(a=>a.status!=='ready'),
           prepareLocal:!waitingCheck&&!device.canRequestExecution?openLocalSettings:undefined,
           localLabel:waitingCheck?'核对本机记录':!device.canRequestExecution?'准备本机执行':canResume?'继续执行':'本机执行',
           empty:<div className="project-start"><div className="one-awake-eye"><i/></div><h2>想从哪里开始？</h2></div>,
-          extras:<>{projectPicker.panel}
+          extras:<>{dropTarget && dropHint}{projectPicker.panel}
           {!!projectAttachments.length&&<AttachmentList attachments={projectAttachments} removable onRemove={file=>setProjectFiles(old=>({...old,[thingId]:old[thingId].filter(f=>f.id!==file.id)}))}/>}
           {!!projectChoices.length&&<div className="project-skill-chips">{projectChoices.map(f=><button key={f.id} type="button" onClick={()=>toggleProjectSkill(f)}>{f.name} ×</button>)}</div>}
           {projectProblems[thingId]&&<p role="alert">{projectProblems[thingId]} <button type="button" onClick={()=>{setProjectProblem(thingId,'');void coordinator.load(thingId,true).catch(e=>setProjectProblem(thingId,e.message));}}>重新读取</button></p>}
@@ -3138,7 +3155,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
             onConfirmed={projects.confirmChatModel} onBusyChange={onProjectModelBusy}
             busy={projectPending||isExecutionRunning(thingExecutionTask)||preparingConversationId===thingId&&preparingExecution||!!loadingByConversation[thingId]}
             specialized={!!projectChoices.length||thingDestination==='notion'}/>}
-          {capabilities.attachments.enabled&&<label><Paperclip size={15}/>{uploadingAttachments?'上传中':'附件'}<input type="file" hidden multiple disabled={uploadingAttachments} onChange={e=>{void uploadAttachments(Array.from(e.target.files||[]),thingId);e.target.value='';}}/></label>}</>
+          {capabilities.attachments.enabled&&!pictureChat&&<label title="选择文件，或拖入当前对话"><Paperclip size={15}/>{uploadingAttachments?'上传中':'附件'}<input type="file" hidden multiple disabled={uploadingAttachments} onChange={e=>{void uploadAttachments(Array.from(e.target.files||[]),thingId);e.target.value='';}}/></label>}</>
         }:undefined}
         renderLocalProposal={messageId=>{
           const task=executionTasks.find(t=>t.conversationId===thingId&&t.proposal?.messageId===messageId);
@@ -3396,11 +3413,11 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
       )}
       </section>
 
-      {fluidEnabled&&projects.enabled&&<section hidden={!projectVisible||industryPage.open} className="project-pages">
+      {fluidEnabled&&projects.enabled&&<section hidden={!projectVisible||industryPage.open} className="project-pages" {...(chatVisible && dropTarget ? drop.handlers : {})}>
         <ProjectPages space={projects} home={goHome} thread={projectVisible&&projects.selected?renderThings(true):null}/>
       </section>}
       {fluidEnabled&&projects.enabled&&<ProjectControls space={projects}/>}
-      <aside style={projectVisible?{display:'none'}:undefined} data-project-home={projectHome} className={`studio-assistant ${activityExpanded ? "activity-is-open" : ""}`} data-background-page={industryPage.open} aria-hidden={industryPage.open||projectVisible||undefined} inert={industryPage.open||projectVisible} aria-label="ONE 指挥台" onPointerDownCapture={()=>{if(fluidEnabled)focusFluid('main');}} onFocusCapture={()=>{if(fluidEnabled)focusFluid('main');}}>
+      <aside {...(chatVisible && !projectVisible && !(curiousVisible && curiousActive) ? drop.handlers : {})} style={projectVisible?{display:'none'}:undefined} data-project-home={projectHome} className={`studio-assistant ${activityExpanded ? "activity-is-open" : ""}`} data-background-page={industryPage.open} aria-hidden={industryPage.open||projectVisible||undefined} inert={industryPage.open||projectVisible} aria-label="ONE 指挥台" onPointerDownCapture={()=>{if(fluidEnabled)focusFluid('main');}} onFocusCapture={()=>{if(fluidEnabled)focusFluid('main');}}>
         {!fluidEnabled?renderAttentionInbox():null}
         {curiousVisible||view==='chat'&&workLayer!=='guide'&&!guideEffectPreview&&(!fluidEnabled||!fluidHasDialogue)&&profileLoaded&&!storyHidden&&storyOpen?renderStory():null}
         {!fluidEnabled?renderGuideDelivery():null}
@@ -3445,6 +3462,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
           onSpace={available=>setBlockedUpload(old=>old&&({...old,available}))}
           retryUpload={canResumeUpload?resumeUpload:undefined}/>}
         <form className="composer studio-composer" hidden={curiousVisible&&curiousActive} data-feature-armed={preview.enabled&&featureForNext.length>0} onSubmit={send} onFocusCapture={()=>setComposerFocused(true)} onBlurCapture={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node|null))setComposerFocused(false);}} onKeyDown={event=>{if(event.key==='Escape'&&event.target!==featurePicker.input.current&&!featurePicker.isOpen&&!isComposing){setComposerSuggestionDismiss(value=>value+1);featurePicker.input.current?.focus({preventScroll:true});}}}>
+          {!projectVisible && dropHint}
           {fluidEnabled&&projects.enabled&&fluidDesktop&&background.label&&<button type="button" className="one-assistant-progress"
             aria-expanded={fluidPanels.activityOpen} onClick={()=>toggleFluidPanel('activity')}>
             <span className="task-indicator running" aria-hidden="true"/><span aria-live="polite">{background.label}{usingCodex?' · ONE 正在用 Codex':''}</span>
@@ -3519,7 +3537,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
           </div>
           <div className="studio-compose-tools">
             <div className="studio-compose-tools-left">{preview.enabled && composeMode==="chat"?<button type="button" className="composer-add-feature" aria-label="添加下一条使用的 Skills" aria-expanded={featurePicker.isOpen} onClick={featurePicker.open}><Plus size={16}/><span>Skills</span></button>:null}
-            {canAttach && capabilities.attachments.enabled && composeMode === "chat" ? <label className="studio-attach" title="添加文件或图片"><Paperclip size={15} /><span>{uploadingAttachments ? "上传中" : "附件"}</span><input aria-label="添加附件" type="file" multiple accept={attachmentAccept} disabled={uploadingAttachments} onChange={event => { void uploadAttachments(event.target.files); event.target.value = ""; }} /></label> : <span />}
+            {canAttach && capabilities.attachments.enabled && composeMode === "chat" ? <label className="studio-attach" title="选择文件或图片，或拖入当前对话"><Paperclip size={15} /><span>{uploadingAttachments ? "上传中" : "附件"}</span><input aria-label="添加附件" type="file" multiple accept={attachmentAccept} disabled={uploadingAttachments} onChange={event => { void uploadAttachments(event.target.files); event.target.value = ""; }} /></label> : <span />}
             {!demo.enabled&&composeMode==='chat'&&<DraftFilesButton open={()=>setDraftFilesOpen(true)}/>}</div>
             {!demo.enabled&&composeMode==='chat'&&coordinator.enabled&&!draftModelOverride&&currentModel?.kind!=='image'&&!(composeNew&&draftAgentId)&&
               <QuickModelPicker value={modelState} onSelect={modelPreference.select} onCheck={modelPreference.check}/>}
@@ -4129,8 +4147,16 @@ function AdminBilling({ actorId, users, operations, reload }: { actorId: string;
   </div>;
 }
 
-function usageActionLabel(action: string) {
+function usageActionLabel({action,disconnectReason}: UsageActivity) {
+  if(action==='one_key.connection.disconnected'){
+    const causes=new Map([
+      ['proof_timeout','签名响应超时'],['heartbeat_timeout','心跳超时'],['connection_replaced','被新连接替换'],
+      ['abnormal_close','连接异常中断'],['socket_close','连接关闭'],['socket_error','通信错误']
+    ]);
+    return 'ONE Key 断线 · '+(causes.get(disconnectReason??'')??'原因未记录');
+  }
   const labels: Record<string, string> = {
+    "one_key.concurrent_connection": "ONE Key 连接交接",
     "auth.key.login": "通过 ONE Key 登录", "execution.completed": "完成本机执行", "execution.failed": "本机执行失败", "execution.cancelled": "停止本机执行", "auth.login.succeeded": "登录 ONE", "auth.one_key.login": "通过 ONE Key 登录", "one_key.login.succeeded": "通过 ONE Key 登录",
     "user.model.selected": "切换模型", "chat.completed": "完成问答", "chat.failed": "问答失败", "knowledge.recall.failed": "知识召回失败",
     "knowledge.recall.succeeded": "知识召回完成", "recharge.requested": "申请充值", "execution.codex.created": "创建本机执行任务",
@@ -4245,7 +4271,7 @@ function AdminUsage({ summaries, reload, reviewOnly }: { summaries: UserUsageSum
             </details>
             <details className="usage-detail-section">
               <summary>使用活动日志（共 {currentDetail.activityTotal} 条{currentDetail.activityTotal > currentDetail.activity.length ? `，最近 ${currentDetail.activity.length} 条可见` : ""}）</summary>
-              {currentDetail.activity.length ? <div className="mini-ledger">{currentDetail.activity.slice(activityLimit - 20, activityLimit).map((activity) => <div key={activity.id}><span><strong>{usageActionLabel(activity.action)}</strong><small>{activity.requestId || "无请求编号"}</small></span><b>{dateTime(activity.createdAt)}</b></div>)}</div> : <div className="empty-state compact">该时间范围内没有使用活动</div>}
+              {currentDetail.activity.length ? <div className="mini-ledger">{currentDetail.activity.slice(activityLimit - 20, activityLimit).map((activity) => <div key={activity.id}><span><strong>{usageActionLabel(activity)}</strong><small>{activity.requestId || "无请求编号"}</small></span><b>{dateTime(activity.createdAt)}</b></div>)}</div> : <div className="empty-state compact">该时间范围内没有使用活动</div>}
               <Pagination page={activityLimit / 20} size={20} total={currentDetail.activity.length} onChange={page => setActivityLimit(page * 20)} />
             </details>
           </>}
@@ -4306,7 +4332,7 @@ function AdminContexts({ traces }: { traces: ContextTraceSummary[] }) {
 function AdminLogs({ logs }: { logs: AuditItem[] }) {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
-  const rows = logs.filter(item => [item.actorName, item.action, item.targetType, usageActionLabel(item.action), item.requestId]
+  const rows = logs.filter(item => [item.actorName, item.action, item.targetType, usageActionLabel(item), item.requestId]
     .some(field => field?.toLowerCase().includes(search.trim().toLowerCase())));
   return <section className="admin-logs">
     <div className="ops-list-toolbar"><label>搜索操作日志
@@ -4315,7 +4341,7 @@ function AdminLogs({ logs }: { logs: AuditItem[] }) {
     <div className="ops-table">
       <div className="ops-table-head"><span>操作人</span><span>事件</span><span>对象</span><span>时间 / 请求</span></div>
       {rows.slice((page - 1) * 10, page * 10).map(item => {
-        const label = usageActionLabel(item.action);
+        const label = usageActionLabel(item);
         return <div className="ops-table-row" key={item.id}>
           <span>{item.actorName || "—"}</span>
           <span>{label === "其他活动" ? item.action : <>{label}<small>{item.action}</small></>}</span>
@@ -4627,6 +4653,7 @@ function App() {
   const finishWake=useCallback(()=>setKeyLaunch(false),[]);
   const [bootMessage, setBootMessage] = useState("加载中…");
   const [loginState, setLoginState] = useState<KeyLoginState>('start');
+  const [retriesExhausted,setRetriesExhausted]=useState(false);
   const [recoveryLogin, setRecoveryLogin] = useState(false);
   const [updateRecovery, setUpdateRecovery] = useState("");
   const handoff=useRef<RuntimeHandoff>({}).current;
@@ -4641,7 +4668,7 @@ function App() {
   const preserveEntry=useRef(false);
   preserveEntry.current=recoveryLogin||['expired','unavailable','unknown','signed-out'].includes(loginState);
   const quietCheck=useRef(false);
-  async function boot(quiet = false) {
+  async function boot(quiet = false, reconnect = false) {
     if(quiet&&quietCheck.current)return;
     if(exchanging.current){exchanging.current.verifyOnReturn();return;}
     const generation = ++bootGeneration.current;
@@ -4649,7 +4676,7 @@ function App() {
     setCheckingSession(false);
     expectUser(""); if (!quiet) setBooting(true); setUser(null);
     const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ""));
-    const loginCode = fragment.get("one-key");
+    const loginCode = reconnect ? null : fragment.get("one-key");
     setKeyLaunch(false);
     if (loginCode) window.history.replaceState({}, "", `${window.location.pathname}${window.location.search}`);
     const launch=launcherEntry(!!loginCode&&!quiet&&!recovering.current,window.location.pathname,
@@ -4667,12 +4694,14 @@ function App() {
       },checkLogin);
       const result=await (exchanging.current?.result??checkLogin());
       if (generation !== bootGeneration.current) return;
+      if(reconnect&&!result.access?.keySessionId){setLoginState('unknown');return;}
       setKeyLaunch(launch);
       expectUser(result.user.id,result.access?.workspaceId??result.user.defaultWorkspaceId); setUser({...result.user,access:result.access}); setRecoveryLogin(false); setUpdateRecovery("");setLoginState('start');
     } catch (error) {
       if (generation !== bootGeneration.current) return;
       const transient=!(error instanceof ApiError)||!error.status||error.status>=500||error.status===429;
-      if(!loginCode&&recovering.current&&transient)return;
+      if(!loginCode&&(recovering.current||reconnect)&&transient)return;
+      if(reconnect&&error instanceof ApiError&&error.status===428&&error.code==='ONE_KEY_REQUIRED')return;
       setLoginState(previous=>keyLoginFailure(error,Boolean(loginCode),previous));
       if(!(error instanceof ApiError&&error.status===428)){setUpdateRecovery('');return;}
       try {
@@ -4743,10 +4772,17 @@ function App() {
     return () => window.clearInterval(timer);
   }, [user, updateRecovery, recoveryLogin]);
 
+  useEffect(()=>{
+    if(booting||user||updateRecovery||recoveryLogin||loginState!=='disconnected')return;
+    setRetriesExhausted(false);
+    return retryKeyLogin(()=>boot(true,true),()=>document.visibilityState==='visible'&&navigator.onLine,()=>setRetriesExhausted(true));
+  },[booting,user,updateRecovery,recoveryLogin,loginState]);
+
   if (booting) return <div className="boot">{bootMessage}</div>;
   if (!user) return recoveryLogin
     ? <Login onDone={next => { bootGeneration.current++;expectUser(next.id,next.defaultWorkspaceId);setUser(next);setRecoveryLogin(false);setUpdateRecovery('');setLoginState('start');announceSessionChange(); }} onBack={()=>setRecoveryLogin(false)}/>
-    : <KeyLogin state={loginState} update={updateRecovery} onCheck={()=>void boot()} onAdmin={()=>setRecoveryLogin(true)}/>;
+    : <KeyLogin state={loginState} update={updateRecovery} retriesExhausted={retriesExhausted} onCheck={()=>void boot()}
+        onAdmin={()=>{bootGeneration.current++;quietCheck.current=false;setRecoveryLogin(true);}}/>;
   return (
     <PrivateApiContext.Provider value={privateApi}>
     {user.access?.keySessionId && <KeyScreen key={user.access.keySessionId} owner={user} request={privateApi} handoff={handoff}/>}

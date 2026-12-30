@@ -69,6 +69,8 @@ type Snapshot = {
   recentReportedReceiptIds?: string[];
 };
 type Job = {
+  resultMessageId?:string;
+  canExportWord?:boolean;
   skillNames?:string[];
   updatedAt?:string;
   failure?:import('./coordinatorRecovery').CoordinatorFailure;

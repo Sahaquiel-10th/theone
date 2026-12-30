@@ -1,4 +1,5 @@
 import {feasibilityQuestion} from './executionIntent.js';
+import {resolveTaskMaterialLineage} from './taskMaterialLineage.js';
 import {resolveTaskInputSource} from './taskInputSource.js';
 import {taskContinuation} from './taskContinuation.js';
 import {workflowModelDiagnostic} from './workflowModelDiagnostics.js';
@@ -20,12 +21,17 @@ const owned=(item:Scope,scope:Scope)=>item.workspaceId===scope.workspaceId&&item
 // Only an explicit click on the latest failed question can create a fresh
 // billed reply. Old single-draft chats must prove the same facts as new ones.
 export function canReanswer(db:Database,scope:Scope,chat:Conversation,op:ChatOperation):boolean {
+  return resolvedTextTimeout(db,scope,chat,op,'question');
+}
+
+export function resolvedTextTimeout(db:Database,scope:Scope,chat:Conversation,op:ChatOperation,kind:'question'|'word'):boolean {
   const run=op.workRun,workflow=run?.workflow;
   if(!run?.inputSource||!owned(chat,scope)||!owned(op,scope)||!chat.projectChat||chat.agentId||chat.notionDocument||
       op.conversationId!==chat.id||op.status!=='completed'||op.executionCancelled||
       run.state!=='failed'||run.resultOutcome!=='failed'||workflow?.phase!=='failed'||workflow.spec?.steps?.length!==1||
-      run.executorId!=='general'||run.inputContentMode!=='material'||run.materialSources?.length||run.materialSource||
-      run.directSpreadsheet||run.directVisual||run.executionMode||run.localExecution||run.kind==='image'||run.fixedWorkflow||
+      run.executorId!=='general'||run.inputContentMode!=='material'||
+      (kind==='question'?run.materialSources?.length||run.materialSource:run.feasibilityReply||run.originConversationId||run.retryOfOperationId)||
+      run.directWord||run.directSpreadsheet||run.directVisual||run.executionMode||run.localExecution||run.kind==='image'||run.fixedWorkflow||
       run.onboardingPractice||run.notionTarget||run.notionReceipt||run.dependsOnOperationIds?.length||run.knowledgeContext?.length||
       run.contract?.execution!=='model'||run.contract.requiredTools?.length!==0||run.contract.requiredFeatureIds?.length!==0||
       run.contract.knowledgeSourceIds?.length||run.skills?.length!==0||run.steps?.length!==1||
@@ -46,8 +52,9 @@ export function canReanswer(db:Database,scope:Scope,chat:Conversation,op:ChatOpe
   if(!usage.length||usage.length!==attempts[0].attempt||usage.some(r=>r.conversationId!==chat.id||r.activity!=='task_worker'||
     r.status!=='failed'||r.chargedMicros!==0||r.reservedMicros!==0||r.modelId!==run.modelId))return false;
   try {
+    if(kind==='word')resolveTaskMaterialLineage(db,scope,chat.id,run);
     const original=resolveTaskInputSource(db,scope,run.inputSource,{taskId:chat.id,inputMessageId:run.inputMessageId});
-    return !original.reference.attachmentIds.length&&original.content===run.instruction.trim()&&feasibilityQuestion(original.content)
+    return !original.reference.attachmentIds.length&&original.content===run.instruction.trim()&&(kind==='word'||feasibilityQuestion(original.content))
       &&(!original.reference.origin||run.feasibilityReply===true&&original.reference.origin.conversationId===chat.id);
   } catch {return false;}
 }

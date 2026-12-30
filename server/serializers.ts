@@ -63,5 +63,11 @@ export function publicUsageRecord(record: ModelUsageRecord) {
 /** Operational telemetry is deliberately content-free, including third-party error details. */
 export function safeAdminAuditLog(log: AuditLog) {
   const { id, workspaceId, actorUserId, action, targetType, targetId, requestId, createdAt } = log;
-  return { id, workspaceId, actorUserId, action, targetType, targetId, requestId, createdAt };
+  const reason = action === 'one_key.connection.disconnected' && targetType === 'one_key_device' ? log.details?.reason : undefined;
+  // Never expose the installation ID, raw close details or arbitrary diagnostic text.
+  const disconnectReason = reason === 'socket_close' && log.details?.closeCode === 1006 ? 'abnormal_close'
+    : reason === 'socket_close' || reason === 'socket_error' || reason === 'proof_timeout' ||
+      reason === 'heartbeat_timeout' || reason === 'connection_replaced' ? reason : undefined;
+  return { id, workspaceId, actorUserId, action, targetType, targetId, requestId, createdAt,
+    ...(disconnectReason && {disconnectReason}) };
 }

@@ -26,10 +26,33 @@ export function keyLoginFailure(error:unknown,redeeming:boolean,previous?:KeyLog
     if(error.code==='ACCOUNT_UNAVAILABLE'||error.status===403||redeeming&&error.message.includes('绑定已失效'))return 'unavailable';
     // Older servers return REQUEST_FAILED and append a request number.
     if(redeeming&&(error.code==='LOGIN_CODE_EXPIRED'||error.status===400&&error.message.includes('登录码已过期或已使用')))return 'expired';
-    if(error.status===428)return 'disconnected';
+    // Only a failed read using an existing Key cookie may start recovery.
+    // A rejected one-use link must never adopt another cookie on a timer.
+    if(error.status===428)return !redeeming&&error.code==='ONE_KEY_REQUIRED'?'disconnected':'unknown';
     if(error.status===401)return previous==='expired'||previous==='signed-out'?previous:'start';
   }
   return redeeming?'unknown':'offline';
+}
+
+// A refresh during an interrupted connection has no mounted KeyScreen.
+// Recheck only /me, serially, and leave the manual check available afterwards.
+export function retryKeyLogin(check:()=>Promise<void>,visible:()=>boolean,exhausted:()=>void) {
+  const waits=[1200,2400,4000,8000,12000,15000];
+  let attempt=0, cancelled=false, timer:ReturnType<typeof setTimeout>;
+  function schedule(){
+    if(cancelled)return;
+    if(attempt===waits.length){exhausted();return;}
+    timer=setTimeout(async()=>{
+      if(cancelled)return;
+      if(visible()){
+        attempt++;
+        await check();
+      }
+      schedule();
+    },waits[attempt]);
+  }
+  schedule();
+  return ()=>{cancelled=true;clearTimeout(timer);};
 }
 
 /** A resolved fetch alone (e.g. an HTML fallback or empty JSON) is not a logout receipt. */

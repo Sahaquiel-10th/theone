@@ -8,6 +8,7 @@ import {createFolderProject,UnconfirmedProjectCreation} from './projectFolderApi
 import {saveProjectChatChange,type ChatChange} from './projectChatChange';
 import {useProjectSessions} from './useProjectSessions';
 import {buildDirectory,type Directory,type Project,type ProjectChat,type ProjectEntry} from './projectDirectory';
+import {windowsFolderHint} from './folderPickerHint';
 import './project-workspace.css';
 
 type Page={kind:'assistant'|'all'|'history'|'sessions'}|{kind:'project';id:string}|{kind:'chat';id:string;fromSessions?:boolean};
@@ -312,6 +313,7 @@ export function ProjectPages({space:s,thread,home}:{space:Space;thread:ReactNode
 function ProjectForm({space:s,rename}:{space:Space;rename?:Project}){
   const [name,setName]=useState(rename?.name??'');
   const [native,setNative]=useState(false);
+  const hint=windowsFolderHint();
   const valid=!!name.trim();
   const choose=(folder:boolean)=>{
     if(s.busy||(!folder&&!valid))return;
@@ -328,6 +330,7 @@ function ProjectForm({space:s,rename}:{space:Space;rename?:Project}){
       </button>
       <p role="status">{s.busy&&native?'请在电脑弹出的窗口中选择或新建文件夹。点「取消」即可返回，不会创建项目。':
         '选择或新建一个文件夹，允许 ONE 按要求读写其中的文件。这个项目里的所有对话共用它。'}</p>
+      {hint&&<p>{hint}</p>}
       <div className="create-chat-only">
         <span>{valid?'以后可以在对话顶部授权':'只想聊天？填写项目名称即可。'}</span>
         <button type="button" disabled={s.busy||!valid} onClick={()=>choose(false)}>{s.busy&&!native?'创建中…':'仅创建聊天项目'}</button>

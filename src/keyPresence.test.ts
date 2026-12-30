@@ -57,6 +57,29 @@ test('a changed Key, role, account or workspace must cross the session boundary'
   }
 });
 
+test('transient disconnect recovers automatically with one signed identity read at a time, never a command',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const f=fixture(t);
+  f.requests[0].resolve({state:'disconnected'});
+  await setImmediate();
+  for(const wait of [900,1500,3000,6000,8000]){
+    const n=f.requests.length;
+    t.mock.timers.tick(wait-1);
+    assert.equal(f.requests.length,n);
+    t.mock.timers.tick(1);
+    assert.equal(f.requests.length,n+1);
+    assert.equal(f.requests[n].path,'/api/me');
+    assert.equal(f.states.at(-1),'missing');
+    if(wait===8000)f.requests[n].resolve({user,access});
+    else f.requests[n].reject(new ApiError('lost',undefined,428,'ONE_KEY_REQUIRED'));
+    await setImmediate();
+  }
+  assert.equal(f.states.at(-1),null);
+  t.mock.timers.tick(1);
+  assert.equal(f.requests.at(-1)?.path,'/api/me/key-presence');
+  assert.equal(f.changed(),0);
+});
+
 test('network / update / hidden tab failures do not unlock on late responses or report a successful action',async t=>{
   const f=fixture(t);
   f.online(false);

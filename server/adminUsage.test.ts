@@ -65,6 +65,23 @@ test("new un-used accounts and freshly issued Keys are not reported as active us
   assert.equal(summary.activeKeyCount, 1);
 });
 
+test('Key disconnect diagnostics show only reviewed causes for the selected user and workspace', () => {
+  const db = database();
+  const event = { id:'key-a',workspaceId:'wa',actorUserId:'a',action:'one_key.connection.disconnected',
+    targetType:'one_key_device',createdAt:'2026-01-03T00:00:00Z',
+    details:{reason:'socket_close',closeCode:1006,installationId:'private-computer'} };
+  db.auditLogs.push(event,{...event,id:'different-key',actorUserId:'b'},{...event,id:'foreign',workspaceId:'wb'});
+  const logs = () => adminUserUsageDetail(db,'a')!.activity;
+  assert.deepEqual(logs().map(item=>[item.id,item.disconnectReason]),[['key-a','abnormal_close']]);
+  for (const reason of ['socket_error','heartbeat_timeout','proof_timeout','connection_replaced','private-text']) {
+    event.details.reason=reason;
+    assert.equal(logs()[0].disconnectReason,reason==='private-text'?undefined:reason);
+    assert.doesNotMatch(JSON.stringify(logs()),/private|installationId|details|closeCode/);
+  }
+  event.action='chat.failed';event.details.reason='proof_timeout';
+  assert.equal(logs()[0].disconnectReason,undefined);
+});
+
 test("daily usage uses the China reporting day independent of server timezone", () => {
   const db = database();
   db.modelUsageRecords = [

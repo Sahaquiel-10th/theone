@@ -164,3 +164,11 @@ main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-d
   main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-task-split .things-thread:has(.things-task-notice,.notion-writing-settings) {min-height:420px;}
   main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer .things-browser.things-density.is-fluid .things-compose>textarea[data-multiline] {height:calc(2lh + 20px);}
 }
+
+.things-thread-messages .reply-word { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:6px }
+.things-thread-messages .reply-word button {
+  display:inline-flex; align-items:center; gap:5px; padding:5px 8px; min-height:32px;
+  color:inherit; font:inherit; font-size:13px; background:transparent; border:1px solid var(--studio-line,#cfd4cf); border-radius:8px;
+}
+.things-thread-messages .reply-word button:hover { background:color-mix(in srgb,currentColor 7%,transparent) }
+.things-thread-messages .reply-word small { color:inherit; font-size:13px }

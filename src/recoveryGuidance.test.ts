@@ -49,3 +49,10 @@ test('a question timeout offers an explicit new answer and explains the new usag
  assert.match(markup,/重新回答这个问题/);assert.match(markup,/按正常用量计费/);assert.match(markup,/work_12345/);
  assert.doesNotMatch(markup,/正在自动恢复|需要 ONE 支持人员|内部问题/);
 });
+
+test('a confirmed Word timeout offers direct conversion of the previous reply, with no power charge',()=>{
+ const recovery={kind:'retry' as const,word:true as const,message:'文字生成超时，Word 尚未导出。',requestId:'work_12345'};
+ const markup=renderToStaticMarkup(createElement(TaskRecoveryGuidance,{recovery}));
+ assert.match(markup,/用上一条回复导出 Word/);assert.match(markup,/不消耗电力/);
+ assert.doesNotMatch(markup,/重新回答|正在自动恢复|内部问题/);
+});

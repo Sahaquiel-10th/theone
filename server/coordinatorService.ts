@@ -3,6 +3,8 @@ import {nameNewProjectChat} from './projectChatTitle.js';
 import {selectedChatModel,projectReplyModel} from './chatModelPreference.js';
 import {guideChoice,qualityStage,qualityStatus,verifyGuideChoice} from './modelQuality.js';
 import {checkGoalPlan,goalGuidance} from './goalDispatch.js';
+import {WordSourceUnavailable,wordCandidate,wordReplyRequested,previousWordSource,readWordReply} from './wordReply.js';
+import {createReplyWord} from './wordReplyDocument.js';
 import {artifactIntent} from './artifactIntent.js';
 import { canReadKnowledge } from "./enterprisePolicy.js";
 import {hasMaterialCandidate,needsBoundMaterialDecision} from './boundMaterialDecision.js';
@@ -293,12 +295,17 @@ function taskRecoveryView(db:Database,s:WorkScope,task:Conversation,jobs:ChatOpe
  if(fault&&['failed','needs_input','partial'].includes(run.resultOutcome??'')&&run.state==='failed')return {kind:fault.kind==='missing_input'?'input':'support',message:toolRecoveryMessage(fault),sourceJobId:latest.id,requestId:latest.requestId};
  if('workflow' in connectionRecoveryPlan(db,s,task,latest))return {kind:'connection',sourceJobId:latest.id,message:'这一步因连接或授权中断而停下。恢复后直接说“继续”，我会重新检查连接，并沿用已经完成的内容，不用再点开始。'};
  if(parseCoordinatorFailure(latest.failure)?.code==='source_context_unavailable')return {kind:'support',sourceJobId:latest.id,requestId:latest.requestId,message:coordinatorRecoveryCopy({code:'source_context_unavailable',stage:'planning',outcome:'failed'})};
+ if(run.directWord&&run.state==='failed'&&run.userReport)
+   return {kind:'support',sourceJobId:latest.id,requestId:latest.requestId,message:run.userReport};
  if(run.directSpreadsheet&&run.state==='failed'&&run.failureCode==='sheet_input_required'&&run.userReport)
    return {kind:'input',sourceJobId:latest.id,requestId:latest.requestId,message:run.userReport};
  if(recoverableSpreadsheet(db,s,latest)&&generic().kind==='retry')
    return {kind:'retry',spreadsheet:true,sourceJobId:latest.id,requestId:latest.requestId,message:run.directSpreadsheet?'结果表还没保存好，原附件已保留。可以用原表重新处理。':'原表已上传。上次在生成文字回复时超时，未交给本机，也没有生成结果表。可以直接逐行读取原表，核对后交付 Excel，无需重传。'};
  const modelDiagnostic=workflowModelDiagnostic(run,{...s,operationId:latest.id});
  if(modelDiagnostic){
+  if(modelDiagnostic.failure.code==='model_timeout'&&generic().kind==='retry'&&previousWordSource(db,s,task,latest))
+   return {kind:'retry',word:true,sourceJobId:latest.id,requestId:latest.requestId,
+     message:'上次在生成文字时超时，未扣电力，也没有生成 Word。上一条完整回复还在。'};
   if(modelDiagnostic.failure.code==='model_timeout'&&generic().kind==='retry'&&canReanswer(db,s,task,latest))
    return {kind:'retry',question:true,sourceJobId:latest.id,requestId:latest.requestId,
      message:'等待模型回复超时，未收到答案。这次没有扣电力，原问题已保留。'};
@@ -770,6 +777,24 @@ export class CoordinatorService {
     const page = coordinatorHistoryPage(conversation, before);
     return { topicId: conversation?.topicId ?? '', conversationId: conversation?.id, ...page, links: pageTaskLinks(db, s, conversation?.id, page.messages) };
   }
+  /** Downloading a specific previous reply never creates a task, consumes
+   * power, changes history, or substitutes the latest message. */
+  async downloadWord(s:WorkScope,id:string,messageId:string,verifyKey:()=>Promise<void>){
+    const read=async()=>{
+      const db=await this.store.read(),chat=taskOf(db,s,id);
+      const value=readWordReply(db,s,chat,messageId);
+      if(!value)throw new CoordinatorError('这条回复不可用或未完成。',404);
+      return value;
+    };
+    const original=await read();
+    const file=await createReplyWord(original.content);
+    await verifyKey();
+    const current=await read();
+    if(current.source.digest!==original.source.digest||current.source.operationId!==original.source.operationId)
+      throw new CoordinatorError('原回复已变化，请重新打开后导出。',409);
+    return file;
+  }
+
   async task(s: WorkScope, id: string) {
     const db = await this.store.read(),
       c = taskOf(db, s, id);
@@ -819,6 +844,7 @@ export class CoordinatorService {
           notionReceipt: publicNotionReceipt(o.workRun!.notionReceipt,Boolean(notionLinkRecoveryOffer(db,s,o)),o.id),
           inputMessageId: o.workRun!.inputMessageId,
           resultMessageId: o.workRun!.resultMessageId,
+          ...(wordCandidate(c,o)?{canExportWord:true as const}:{}),
         })),
     };
   }
@@ -2404,7 +2430,9 @@ export class CoordinatorService {
     // An explicit recovery allowance is a NEW authorization for only this
     // attempt. Never rewrite the immutable original batch or its siblings.
     const sheetRetry=recoverableSpreadsheet(db,s,source);
-    const originalQuestion=taskRecoveryView(db,s,c,jobs,this.active).question;
+    const {question:originalQuestion,word:originalWord}=taskRecoveryView(db,s,c,jobs,this.active);
+    if(job.directWord||!originalWord&&wordReplyRequested(original.content)&&workflowModelDiagnostic(job,{...s,operationId:source.id})?.failure.code==='model_timeout')
+      throw new CoordinatorError('原回复或处理记录还未核对，暂时不能导出 Word。请刷新后查看原会话。',409);
     if(!originalQuestion&&job.workflow?.spec.steps.length===1&&
        (job.feasibilityReply||c.projectChat&&!job.originConversationId&&!job.inputSource?.attachmentIds?.length&&feasibilityQuestion(original.content))&&
        (job.failureCode==='model_timeout'||/^model_http_(408|504)$/.test(job.failureCode??'')||
@@ -2414,7 +2442,7 @@ export class CoordinatorService {
       workflowModelDiagnostic(job,{...s,operationId:source.id})?.failure.code==='model_timeout';
     if((job.directSpreadsheet||wasSheetTimeout)&&(!sheetRetry||!taskRecoveryView(db,s,c,jobs,this.active).spreadsheet))
       throw new CoordinatorError('原表或处理范围已变化，请重新核对附件。',409);
-    await this.enqueue(s,{originalQuestion,originalSheet:Boolean(sheetRetry),operationId,text:original.content,instruction:sheetRetry?original.content:job.instruction,title:c.title,taskId,executorId:c.executorProfileId||'general',explicitSkillIds:job.explicitSkillIds,features:job.skills.map(f=>f.id),requiredFeatureIds:job.contract?.requiredFeatureIds,sources:job.sources.map(s=>s.id),budget:recoveryBudget,webSearch:job.webSearch,confirmedExternal:true,featureApprovals,originConversationId:taskId,originMessageId:original.id,attachmentIds:original.attachments?.map(a=>a.id),outputDestination:job.notionTarget?'notion':'chat',parentOperationId:requestedBudget===undefined?(job.parentOperationId||source.operationId):operationId,dependsOnOperationIds:job.dependsOnOperationIds,expectedOutput:job.expectedOutput,requiredTools:job.contract?.requiredTools,directVisual:job.directVisual,includeCurrentMaterial:job.inputContentMode==='material',materialScope:job.materialScope,workflow:!sheetRetry&&job.workflow?.spec.steps.every(step=>step.kind==='model')?job.workflow.spec:undefined,onboardingPractice:job.onboardingPractice,retrySourceJobId:source.id,retrySourceVersion:{state:job.state,updatedAt:source.updatedAt,taskUpdatedAt:c.updatedAt}},verifyKey);
+    await this.enqueue(s,{originalQuestion,originalWord,originalSheet:Boolean(sheetRetry),operationId,text:original.content,instruction:sheetRetry?original.content:job.instruction,title:c.title,taskId,executorId:c.executorProfileId||'general',explicitSkillIds:job.explicitSkillIds,features:job.skills.map(f=>f.id),requiredFeatureIds:job.contract?.requiredFeatureIds,sources:job.sources.map(s=>s.id),budget:recoveryBudget,webSearch:job.webSearch,confirmedExternal:true,featureApprovals,originConversationId:taskId,originMessageId:original.id,attachmentIds:original.attachments?.map(a=>a.id),outputDestination:job.notionTarget?'notion':'chat',parentOperationId:requestedBudget===undefined?(job.parentOperationId||source.operationId):operationId,dependsOnOperationIds:job.dependsOnOperationIds,expectedOutput:job.expectedOutput,requiredTools:job.contract?.requiredTools,directVisual:job.directVisual,includeCurrentMaterial:job.inputContentMode==='material',materialScope:job.materialScope,workflow:!originalWord&&!sheetRetry&&job.workflow?.spec.steps.every(step=>step.kind==='model')?job.workflow.spec:undefined,onboardingPractice:job.onboardingPractice,retrySourceJobId:source.id,retrySourceVersion:{state:job.state,updatedAt:source.updatedAt,taskUpdatedAt:c.updatedAt}},verifyKey);
     return {taskId,status:'queued'};
   }
   /** An explicit practice click creates normal billed work and a main-chat receipt.
@@ -2579,6 +2607,7 @@ export class CoordinatorService {
       requiredFeatureIds?:string[];
       originalSheet?:boolean;
       originalQuestion?:true;
+      originalWord?:true;
       directVisual?:WorkRun['directVisual'];
       onboardingPractice?:WorkRun['onboardingPractice'];
       workflow?:WorkflowSpec;
@@ -2813,6 +2842,18 @@ export class CoordinatorService {
     if(input.workflow&&(input.localExecution||input.directVisual||input.expectedOutput==='image'||agent))throw new CoordinatorError('这类任务保留原有固定执行流程，不能混入另一份步骤计划。',400);
     const workflowTools=[...allowedTools].filter(name=>name!=='knowledge_search'||sources.length>0).filter(name=>name!=='web_search'||input.webSearch&&publicSearchPermitted(effectiveInstruction)&&(!policy.required||workflowNeedsPublicSearch(effectiveInstruction,input.workflow))&&Boolean(this.deps.webSearch));
     if(boundRead)workflowTools.push('read_notion_document');
+    // Formatting a completed answer is a deterministic, same-chat file
+    // operation. No material lookup, paid model generation or delegated action.
+    const wordRequest=existing?.projectChat&&executorId==='general'&&!agent&&!notionTarget&&!boundRead&&!article&&
+      !input.onboardingPractice&&!input.localExecution&&!input.directVisual&&!input.workflow&&!templatePlan&&
+      !input.dependsOnOperationIds?.length&&!policy.required&&!requiredTools.length&&!requiredFeatureIds.length&&
+      !skills.length&&!input.attachmentIds?.length&&input.expectedOutput!=='image'&&
+      (input.originalWord||!input.originConversationId&&!input.parentOperationId&&!restore)&&
+      input.instruction.trim()===input.text&&wordReplyRequested(input.text);
+    const directWord=wordRequest?previousWordSource(db,s,existing,input.originalWord?previousOperation:undefined):undefined;
+    if(input.originalWord&&!directWord)throw new CoordinatorError('上一条完整回复已变化，尚未导出 Word。',409);
+    if(wordRequest&&!directWord&&!db.chatOperations?.some(o=>own(o,s)&&o.operationId===input.operationId))
+      throw new WordSourceUnavailable();
     const directSpreadsheet=(input.originalSheet||!input.originConversationId&&!restore&&input.instruction===input.text)
       &&!agent&&!notionTarget&&!boundRead&&!article&&!input.onboardingPractice&&!input.localExecution&&!input.directVisual
       &&!input.workflow&&!templatePlan&&!input.dependsOnOperationIds?.length&&!policy.required&&!requiredTools.length
@@ -2822,7 +2863,7 @@ export class CoordinatorService {
     if(input.originalSheet&&!directSpreadsheet)throw new CoordinatorError('原表或处理范围已变化，请重新核对附件和要求。',409);
     let workflowSpec:WorkflowSpec|undefined;
     try{
-      if(directSpreadsheet)workflowSpec=undefined;
+      if(directSpreadsheet||directWord)workflowSpec=undefined;
       else if(templatePlan)workflowSpec=structuredClone(templatePlan.spec);
       else if(article||input.workflow||restoreKnowledgeWorkflow||this.deps.contextMode==='adaptive'&&!input.onboardingPractice&&!input.localExecution&&!input.directVisual&&!agent&&input.expectedOutput!=='image'&&!restore)
         workflowSpec=resolveTaskWorkflow({existingArtifact:article?{id:'existing_article'}:undefined,explicit:input.workflow??restoreKnowledgeWorkflow,requiredKnowledge:policy.required,readOnlyNotion:boundRead,notion:Boolean(notionTarget),features:skills.map(skill=>({id:skill.id,name:skill.values.name})),requiredFeatureIds,instruction:effectiveInstruction,knowledgeQuery:reuseKnowledge?previous?.workflow?.spec.steps.find(step=>step.kind==='tool'&&step.tool==='knowledge_search'&&previous.workflow!.steps.find(saved=>saved.id===step.id)?.state==='completed')?.instruction:undefined,tools:workflowTools,executorIds:this.profiles(db,s,true).map(p=>p.id),requiredTools});
@@ -2866,6 +2907,13 @@ export class CoordinatorService {
     if(workflowSpec)for(const name of requiredTools.filter(name=>!['knowledge_search','web_search','read_notion_document','save_notion_draft'].includes(name))){
       if(!workflowSpec.steps.some(step=>step.kind==='feature'&&step.required!==false&&skills.find(skill=>skill.id===step.featureId)?.values.tools?.some(tool=>tool.id===name)))throw new CoordinatorError('计划中的功能不能完成必需的文件交付，请先补齐对应步骤。');
     }
+    const verifyWord = (d:Database)=>{
+      if(!directWord)return;
+      const source=input.originalWord?d.chatOperations?.find(o=>own(o,s)&&o.id===input.retrySourceJobId):undefined;
+      const current=previousWordSource(d,s,taskOf(d,s,input.taskId!),source);
+      if(!current||current.messageId!==directWord.messageId||current.digest!==directWord.digest||current.operationId!==directWord.operationId)
+        throw new CoordinatorError('原回复已变化，未导出 Word。请核对原会话。',409);
+    };
     const verifyRetry = (d: Database) => {
       if (!input.retrySourceJobId) return;
       const task=taskOf(d, s, input.taskId!);
@@ -2911,6 +2959,7 @@ export class CoordinatorService {
         featureMember(d, s);
         verifyReplyModel(d);
         if(article&&!existingNotionArticle(d,s,article.source.conversationId,article.source))throw new CoordinatorError('原文章暂时无法完整读取，尚未保存。',409);
+        verifyWord(d);
         verifyRetry(d);
         verifyTemplate(d);
         verifyPractice(d);
@@ -2934,6 +2983,7 @@ export class CoordinatorService {
       return await this.store.mutate((d) => {
         featureMember(d, s);
         verifyReplyModel(d);
+        verifyWord(d);
         verifyRetry(d);
         verifyTemplate(d);
         verifyPractice(d);
@@ -3069,12 +3119,13 @@ export class CoordinatorService {
           workflowModels:workflowSpec?workflowModels:undefined,
           runtimeContext:restore?.runtimeContext??(supplementDate?supplementTime:supplement?previous?.runtimeContext:undefined)??db.chatOperations?.find(o=>own(o,s)&&o.operationId===input.parentOperationId)?.runtimeContext??runtimeContext(db,s,op.createdAt),
           feasibilityReply:feasibilityReply?true:undefined,
-          steps:directSpreadsheet||input.originalQuestion?[]:[...(notionTarget&&notionRestore?notionRetryCheckpointPlan(notionRestore,{newWrite:newNotionRevision,scopeId:op.id}).steps:restore?.steps?structuredClone(restore.steps.filter(step=>step.tool!=='read_notion_document')):[]).filter(step=>step.namespace!==attachmentPreparationNamespace),...preparationSteps,...reusedReads,...repairControls],
+          steps:directSpreadsheet||directWord||input.originalQuestion?[]:[...(notionTarget&&notionRestore?notionRetryCheckpointPlan(notionRestore,{newWrite:newNotionRevision,scopeId:op.id}).steps:restore?.steps?structuredClone(restore.steps.filter(step=>step.tool!=='read_notion_document')):[]).filter(step=>step.namespace!==attachmentPreparationNamespace),...preparationSteps,...reusedReads,...repairControls],
           notionReceipt:notionPlan?.notionReceipt,
           notionArticleSource:article?.source,
           retryOfOperationId:input.retrySourceJobId?db.chatOperations?.find(o=>own(o,s)&&o.id===input.retrySourceJobId)?.operationId:practiceParent?.operationId,
-          contract:{version:1,requiredFeatureIds:input.directVisual?[]:requiredFeatureIds,requiredTools,knowledgeSourceIds:knowledgeDeclined?undefined:restore?.contract?.knowledgeSourceIds??(policy.required?policy.sourceIds:undefined),execution:input.directVisual||directSpreadsheet?'direct':'model'},
+          contract:{version:1,requiredFeatureIds:input.directVisual?[]:requiredFeatureIds,requiredTools,knowledgeSourceIds:knowledgeDeclined?undefined:restore?.contract?.knowledgeSourceIds??(policy.required?policy.sourceIds:undefined),execution:input.directVisual||directSpreadsheet||directWord?'direct':'model'},
           directSpreadsheet,
+          directWord,
           directVisual:input.directVisual,
           onboardingPractice:input.onboardingPractice,
           notionTarget,
@@ -3313,6 +3364,41 @@ export class CoordinatorService {
       };
       for(const step of completedSteps(steps))reusedArtifacts(step.output);
       if(generatedArtifactIds.length){const saved=await this.store.read();for(const fileId of generatedArtifactIds){const file=saved.attachments.find(f=>own(f,s)&&f.id===fileId&&f.conversationId===cid&&f.status==='ready');if(!file)throw new CoordinatorError('之前的成果文件暂时找不到，先核对原结果；这次不会重复制作。');try{await fs.access(file.storagePath);}catch{throw new CoordinatorError('之前的成果文件暂时打不开，先核对原结果；这次不会重复制作。');}}await verify();}
+      if(job.directWord){
+        const source=job.directWord;
+        const checkedContent=(d:Database)=>{
+          featureMember(d,s);
+          assertWork(d,s,id,job,cid);
+          const current=d.chatOperations?.find(o=>own(o,s)&&o.id===id&&o.conversationId===cid)?.workRun;
+          const binding=current?.directWord;
+          const answer=readWordReply(d,s,taskOf(d,s,cid),source.messageId);
+          if(!answer||answer.source.digest!==source.digest||answer.source.operationId!==source.operationId||
+             !binding||binding.messageId!==source.messageId||binding.operationId!==source.operationId||binding.digest!==source.digest||
+             current.contract?.execution!=='direct'||current.steps?.length||current.resultMessageId||!wordReplyRequested(current.instruction))
+            throw new CoordinatorError('原回复已变化，未导出 Word。',409);
+          return answer.content;
+        };
+        const content=checkedContent(await this.store.read());
+        const result=await createReplyWord(content);
+        failureStage='saving';
+        const directory=this.deps.artifactDirectory;
+        if(!directory)throw new CoordinatorError('Word 文件保存位置暂时不可用。');
+        await verify();
+        await saveFeatureArtifact(this.store,{...s,conversationId:cid},directory,result.name,result.bytes,
+          result.mime,'document',checkedContent,undefined,(d,file)=>{
+            const o=d.chatOperations!.find(o=>o.id===id&&own(o,s))!,target=taskOf(d,s,cid),mid=uid('msg');
+            file.officeArtifact='file';file.messageId=mid;
+            saveMessage(d,s,target,{id:mid,role:'assistant',requestId:o.requestId,
+              content:'已将上一条完整回复导出为可编辑的 Word 文档。没有重新生成内容，本次导出不消耗电力。',
+              attachments:[publicAttachmentSummary(file)],createdAt:at()});
+            completeChatOperation(d,{...s,operationId:o.operationId},{conversationId:cid,assistantMessageId:mid});
+            const run=o.workRun!;
+            run.steps!.push({namespace:'word',scopeId:id,key:importTaskStepKey('word','docx',file.id),
+              tool:'docx',effect:'artifact',state:'completed',label:'核对并保存 Word',output:{file:{id:file.id}},updatedAt:at()});
+            run.state='completed';run.resultOutcome='completed';run.resultMessageId=mid;run.unread=true;
+          },{readBack:true});
+        this.active.delete(id);await this.resume(s,verifyKey);return;
+      }
       if(job.directSpreadsheet){
         const plan=job.directSpreadsheet;
         const initial=await this.store.read();
@@ -4102,6 +4188,12 @@ export class CoordinatorService {
         o.workRun.error = error instanceof ChatImageGatewayError ? (error.httpStatus===429 ? '图片服务现在有点忙，这轮还没拿到图片。稍后点“重新生成图片”就行，原要求还在。' : error.code==='authorization'||error.code==='configuration'||error.code==='model_unavailable' ? '图片服务暂时没接通，需要我们检查配置。你不用重新授权电脑文件夹；修好后可以直接重新生成。' : error.code==='timeout'||error.code==='connection' ? '这次没等到图片服务的完整回应，是否已生成还需要核对。先查看结果；确认要再做一张时，点“重新生成图片”。' : '图片服务没有交回可用的图片。这轮没有完成；原要求还在，可以查看记录，或确认后重新生成。') : o.workRun.kind==='image'&&error instanceof CoordinatorError ? error.message : failureFeedback(o.failure,o.requestId);
         if(error instanceof ChatImageGatewayError)o.workRun.failureCode=`image_${['authorization','configuration','model_unavailable','quota','tool_or_parameter','timeout','connection','invalid_response','incomplete','image_count','invalid_image','oversized_response','duplicate_completion','upstream_unknown'].includes(error.code)?error.code:'unknown'}${error.httpStatus?`_${error.httpStatus}`:''}`;
         else {const effectError=trustedWorkflowFailureCause(error);o.workRun.failureCode=effectError instanceof OneKeyPresenceError?'task_key_required':(effectError instanceof CoordinatorError||effectError instanceof FeatureConfigError)&&effectError.status===402?'task_budget_required':(effectError instanceof CoordinatorError||effectError instanceof FeatureConfigError)&&[403,428].includes(effectError.status)?'task_authorization_required':orchestrationFailureCode(error)??'task_execution_failed';}
+        if(o.workRun.directWord&&o.workRun.failureCode==='task_execution_failed'){
+          o.workRun.resultOutcome='failed';
+          o.workRun.userReport=o.workRun.error=failureStage==='saving'
+            ?'Word 文档未能保存，原回复仍在。请联系 ONE 检查文件存储。'
+            :'原回复已变化或无法完整转换为 Word。请核对原文或分段导出，未生成文件。';
+        }
         if(o.workRun.directSpreadsheet&&o.workRun.failureCode==='task_execution_failed'){
           const inputFailure=error instanceof SpreadsheetProcessingError&&failureStage!=='saving';
           o.workRun.failureCode=inputFailure?'sheet_input_required':'sheet_output_failed';

@@ -1,6 +1,7 @@
 import type {api as Api} from './oneApi';
 import type {LocalExecutorState} from './localDeviceStatus';
 import {localDeviceReadinessResource, refreshLocalDeviceReadiness, type LocalReadinessSnapshot} from './localDeviceReadinessStore';
+import {windowsFolderHint} from './folderPickerHint';
 
 type LocalSetup = 'folder' | 'install' | 'refresh';
 type LocalPreparationView = {
@@ -42,8 +43,9 @@ export function localPreparationView(snapshot: LocalReadinessSnapshot, options: 
     return refresh(device.platform==='windows'?'还没确认 Windows 内置文件工具。请重新打开 U 盘里的 ONE。':'还没确认本机工具。请检查 ONE Key 连接。',true);
   }
   if(folder.state==='unselected'){
-    if(options.allowNativePicker)return {action:'ready',message:'开始时，请在电脑弹出的窗口里选择项目文件夹。'};
-    return {action:'folder',message:'选择一个允许 ONE 读写的文件夹。',label:'选择项目文件夹'};
+    const hint=windowsFolderHint(device.platform);
+    if(options.allowNativePicker)return {action:'ready',message:hint?'开始后，在弹窗中'+hint:'开始时，请在电脑弹出的窗口里选择项目文件夹。'};
+    return {action:'folder',message:hint||'选择一个允许 ONE 读写的文件夹。',label:'选择项目文件夹'};
   }
   if(!device.ready)return refresh('还没核对到项目文件夹。请检查原位置。',true);
   return {action:'ready',message:'这台电脑已就绪。'};

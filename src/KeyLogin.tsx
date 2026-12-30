@@ -6,7 +6,7 @@ import type {KeyLoginState} from './keySession';
 const keySteps:Record<KeyLoginState,[string,string,string]>={
   start:['从 ONE Key 打开','把 ONE Key 插入电脑，打开 U 盘，双击与你的系统对应的 ONE 图标。','已打开，检查登录'],
   expired:['登录链接已过期或已使用','请打开 ONE Key 所在的 U 盘，重新双击 ONE，在新打开的页面继续。刷新旧链接无法重新登录。','已重新打开，检查登录'],
-  disconnected:['还没连上 ONE Key','请保持 Key 插在这台电脑上，打开 U 盘并双击 ONE。出现系统提示时，允许 ONE 读取这枚 Key。','已重新打开，检查连接'],
+  disconnected:['正在重新连接 ONE Key','请保持原来的 Key 插在这台电脑上。连接恢复后会自动打开，无需重启。','立即检查连接'],
   unavailable:['需要核对账号或 Key','请联系给你开通 ONE 的管理员，核对账号状态和这枚 Key 的绑定。恢复后再从 U 盘双击 ONE。','已恢复，检查登录'],
   upgrade:['需要更新 ONE 启动器','请联系管理员更新 U 盘中的 ONE 启动器。更新完成后，再从 U 盘双击 ONE。','已更新，检查登录'],
   offline:['暂时连不上 ONE','请检查网络后再试。如果网络正常但仍无法连接，请联系管理员。','重新连接'],
@@ -14,8 +14,10 @@ const keySteps:Record<KeyLoginState,[string,string,string]>={
   'signed-out':['已退出账号','如需再次登录，请打开 ONE Key 所在的 U 盘，双击 ONE。','已重新打开，检查登录'],
 };
 
-export function KeyLogin({state,update,onCheck,onAdmin}:{state:KeyLoginState;update:string;onCheck:()=>void;onAdmin:()=>void}){
-  const [title,instruction,action]=keySteps[state];
+export function KeyLogin({state,update,onCheck,onAdmin,retriesExhausted}:{state:KeyLoginState;update:string;onCheck:()=>void;onAdmin:()=>void;retriesExhausted?:boolean}){
+  const [title,instruction,action]=state==='disconnected'&&retriesExhausted
+    ? ['还没连上 ONE Key','请检查网络和 U 盘，再点“检查连接”。如果启动器已退出，请双击盘里的 ONE。','检查连接']
+    : keySteps[state];
   return <main className="one-key-welcome key-entry">
     <OneEye size="hero"/>
     <h1>{update?'重新打开 ONE，完成更新':title}</h1>

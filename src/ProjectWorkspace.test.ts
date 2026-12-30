@@ -3,6 +3,8 @@ import {registerHooks} from 'node:module';
 import test from 'node:test';
 import {createElement,type ComponentProps} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
+import {localDeviceReadinessResource} from './localDeviceReadinessStore';
+import {projectLocalApi} from './projectFolderApi';
 import {buildDirectory,type ProjectChat} from './projectDirectory';
 import {ApiError,type api as Api} from './oneApi';
 import {saveProjectChatChange} from './projectChatChange';
@@ -80,4 +82,26 @@ test('a rejected project action is never retried or reported as successful',asyn
   const api=(async()=>{calls++;throw new ApiError('任务还没结束',undefined,409);}) as typeof Api;
   await assert.rejects(saveProjectChatChange(api,chat,{archived:true}),/任务还没结束/);
   assert.equal(calls,1);
+});
+
+test('Windows folder picker hints cover project creation and changes, with the confirmed drive in the header',async t=>{
+  let userAgent='Mozilla/5.0 (Windows NT 10.0; Win64; x64)';
+  t.mock.getter(globalThis,'navigator',()=>({userAgent} as Navigator));
+  const guidance=/展开「此电脑」.*D 盘.*E 盘.*文件夹.*请勿选择整个磁盘/;
+  assert.match(render({kind:'create'}),guidance);
+  assert.doesNotMatch(render({kind:'rename',id:'p'}),guidance);
+  const calls:string[]=[];
+  const api=(async(path:string)=>{
+    calls.push(path);
+    return {checkedAt:new Date().toISOString(),validForMs:10_000,ready:true,connected:true,platform:'windows',
+      folder:{state:'ready',targetName:'E:\\办公\\采购'},executor:{state:'ready',installedVersion:'0.4.35'},reason:'ready'};
+  }) as typeof Api;
+  await localDeviceReadinessResource(projectLocalApi(api,'p')).refresh();
+  const space={api,index,epoch:0,page:{kind:'chat',id:chat.id},selected:chat,project:index.projects.get('p'),folderOpen:true} as Space;
+  const html=renderToStaticMarkup(createElement(ProjectPages,{space,thread:null,home:()=>{}}));
+  assert.match(html,guidance);
+  assert.match(html,/已授权 · E 盘 · 采购/);
+  assert.deepEqual(calls,['/api/me/local-device/readiness?projectId=p']);
+  userAgent='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)';
+  assert.doesNotMatch(render({kind:'create'}),guidance);
 });

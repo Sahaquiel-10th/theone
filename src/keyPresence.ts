@@ -20,6 +20,7 @@ export function trackKey(input: Inputs) {
   let inFlight: AbortController | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
+  let misses = 0;
   const show = (next: KeyShield) => { shield = next; input.display(next); };
   function cancel() {
     clearTimeout(retry);
@@ -34,6 +35,7 @@ export function trackKey(input: Inputs) {
   }
   function resume() {
     if (disposed) return;
+    misses = 0;
     cancel();
     if (!input.online()) { show('offline'); return; }
     if (input.hidden()) { show(shield || 'checking'); return; }
@@ -54,8 +56,9 @@ export function trackKey(input: Inputs) {
       if (verifying) {
         const next = await input.request<{ user: Owner; access?: unknown }>('/api/me', options);
         if (controller !== inFlight) return;
-        if (!next?.user?.id) throw new Error('Missing identity');
+        if (controller.signal.aborted || !next?.user?.id) throw new Error('Missing identity');
         if (!sameWorkspaceSession(input.owner, next.user, next.access)) return changeSession();
+        misses = 0;
         show(null);
       } else {
         const result = await input.request<{state: string}>('/api/me/key-presence', options);
@@ -70,7 +73,7 @@ export function trackKey(input: Inputs) {
       if (error instanceof ApiError && error.status === 428) {
         show(error.code === 'ONE_KEY_UPGRADE_REQUIRED' ? 'upgrade' : input.updating() ? 'updating' : 'missing');
       } else show('offline');
-      delay = shield === 'offline' ? 3000 : 1500;
+      delay = Math.min(8000,(shield === 'offline' ? 3000 : 1500)*2**Math.min(misses++,3));
     } finally {
       clearTimeout(timeout);
       if (controller === inFlight) {
