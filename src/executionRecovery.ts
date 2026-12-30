@@ -1,3 +1,5 @@
+import {continuationIssueFor,executionContinuationHints,type ExecutionContinuationIssue} from '../server/executionContinuation';
+export {executionRoundAnchor,type ExecutionContinuationIssue} from '../server/executionContinuation';
 import {executionAnswerMissing,missingExecutionAnswerMessage} from '../server/executionResultState';
 import {executionNeedsReview} from './executionReview';
 
@@ -10,14 +12,23 @@ export type RecoverableExecution = {
   resultDeliveryPending?: boolean;
   requiresExecutionCheck?: boolean;
   reportRound?: number;
+  provider?: string;
+  providerThreadId?: string;
+  continuationIssue?: ExecutionContinuationIssue | null;
+  roundInputMessageId?: string;
+  roundReceiptMessageId?: string;
 };
 
 export const executionResumeInstruction = '请先核对本轮目标和已经产生的文件，只继续原任务未完成的部分，不要重复已有修改。沿用这件事原来的工作文件夹，不读取无关文件；若原文件已存在，先核对实际内容，不擅自覆盖、删除或另建重复项目。';
 
 /** Presentation is not permission: the server rechecks device, owner and round. */
 export function executionCanContinue(task?: RecoverableExecution | null) {
-  return Boolean(task?.targetName?.trim() && ['completed','failed','cancelled'].includes(task.status)
-    && !task.resultDeliveryPending && !task.requiresExecutionCheck);
+  return !!task && continuationIssueFor(task)===null;
+}
+
+export function executionContinuationHint(task?: RecoverableExecution | null) {
+  const issue=task&&continuationIssueFor(task);
+  return issue?executionContinuationHints[issue]:undefined;
 }
 
 function readableReason(reason?: string) {
@@ -41,9 +52,10 @@ export function executionRecovery(task?: RecoverableExecution | null) {
     canContinue: false,
   };
   if (task.status === 'completed' && !executionNeedsReview(task)) return undefined;
-  if(!task.targetName?.trim())return {
+  const hint=executionContinuationHint(task);
+  if(hint)return {
     title:task.status==='cancelled'?'这轮本机操作已停止':'还需要核对本轮操作',
-    message:[readableReason(task.lastError),'没找到原工作文件夹。请先查看本轮操作，核对已有文件后再选择文件夹交办。'].filter(Boolean).join(' '),
+    message:[readableReason(task.lastError),hint].filter(Boolean).join(' '),
     canContinue:false,
   };
   if(task.status==='completed'&&executionAnswerMissing(task.finalResponse))return {
@@ -87,7 +99,7 @@ type HandoffExecution = RecoverableExecution & {
 export function executionForHandoff<T extends HandoffExecution>(tasks: T[], conversationId: string, inputMessageId?: string) {
   if (!inputMessageId) return null;
   const active = new Set(['queued','selecting_target','running']);
-  return tasks.filter(task=>task.conversationId===conversationId&&task.sourceMessageId===inputMessageId)
+  return tasks.filter(task=>task.conversationId===conversationId&&(task.sourceMessageId===inputMessageId||task.roundInputMessageId===inputMessageId))
     .sort((a,b)=>Number(active.has(b.status))-Number(active.has(a.status))
       || b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id))[0] ?? null;
 }

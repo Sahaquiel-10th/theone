@@ -10,6 +10,7 @@ import { availableChatModel, projectReplyModel, selectedChatModel } from './chat
 import { uid } from './security.js';
 import { projectTeaser as teaser } from './projectChatTitle.js';
 import { executionDeliveryPending } from './executionService.js';
+import { conversationRunRoots } from './conversationTurns.js';
 import { assertConversationIdle, setConversationArchive } from './taskActivity.js';
 
 function owns(scope: FeatureScope, item: FeatureScope) {
@@ -128,6 +129,36 @@ function boundToLocalWork(task:Database['executionTasks'][number]){
   return !!(task.providerThreadId || task.projectId || task.targetName || task.status === 'completed');
 }
 
+// Fold only new, wholly delegated branches. A missing source, a separate
+// user message, moving to a folder or archiving keeps the conversation visible.
+function foldedBranches(db:Database,scope:FeatureScope,page:Conversation[]){
+  const candidates=new Map(page.filter(c=>c.delegatedFrom&&!c.folderId&&!c.archived&&!c.coordinatorMain&&!c.sourceTopic).map(c=>[c.id,c]));
+  const folded=new Set<string>();
+  if(!candidates.size)return folded;
+  const origins=new Map<string,Map<string|undefined,string>>();
+  for(const c of db.conversations)if(owns(scope,c)&&c.coordinatorMain&&!c.archived){
+    origins.set(c.id,new Map(c.messages.filter(m=>m.role==='user'&&!m.kind&&m.id).map(m=>[m.id,m.topicId??''])));
+  }
+  const roots=conversationRunRoots(db,scope,new Set(candidates.keys()));
+  const mapped=new Map<string,Set<string>>();
+  for(const op of db.chatOperations??[]){
+    const chat=op.conversationId?candidates.get(op.conversationId):undefined;
+    const run=op.workRun,source=chat?.delegatedFrom,origin=roots.get(op.id)?.workRun;
+    if(!chat||!source||!run||!owns(scope,op)||!run.inputMessageId||!origin?.originMessageId||
+      origin.originConversationId!==source.conversationId||source.topicId!==(chat.topicId??'')||
+      origins.get(source.conversationId)?.get(origin.originMessageId)!==source.topicId)continue;
+    const ids=mapped.get(chat.id)??new Set<string>();
+    ids.add(run.inputMessageId);
+    mapped.set(chat.id,ids);
+    if(origin.originMessageId===source.messageId)folded.add(chat.id);
+  }
+  for(const id of folded){
+    const inputs=candidates.get(id)!.messages.filter(m=>m.role==='user');
+    if(!inputs.length||inputs.some(m=>!m.id||!mapped.get(id)?.has(m.id)))folded.delete(id);
+  }
+  return folded;
+}
+
 function listProjects(db: Database, scope: FeatureScope, includeMessages: boolean, cursor: unknown) {
   featureMember(db, scope);
   const projects = db.conversationFolders.filter(f => owns(scope, f)).map(publicProject);
@@ -147,8 +178,10 @@ function listProjects(db: Database, scope: FeatureScope, includeMessages: boolea
   else owned.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const page = includeMessages ? owned.slice(0, 40) : owned;
   const modelLock=modelLocks(db,scope);
+  const folded=foldedBranches(db,scope,page);
   const conversations = page.flatMap(chat => sessionRows(chat, includeMessages).map(row => ({
     ...row,
+    ...(folded.has(chat.id)?{inAssistant:true}:{}),
     ...(chat.projectChat?{projectModelLock:modelLock(chat)}:{}),
     folderId: row.folderId && folderIds.has(row.folderId) ? row.folderId : undefined,
     codex: codexIds.has(chat.id),
@@ -209,7 +242,7 @@ function editChat(db: Database, scope: FeatureScope, chat: Conversation, input: 
     chat.projectSubmissionTitle ??= chat.projectAutoTitle ? '新对话' : chat.title;
     chat.title = name;
   } else if (archived !== undefined) {
-    if (archived !== true) throw new FeatureConfigError('请从任务记录中恢复对话。');
+    if (archived !== true) throw new FeatureConfigError('请从「已归档」中恢复对话。');
     setConversationArchive(db, chat, true);
   } else {
     if (expected !== undefined) assertConversationIdle(db, chat, '移动');

@@ -35,7 +35,7 @@ test('a structured pre-acceptance direct rejection keeps its precise cause witho
 });
 test('unknown transport on direct continuation retains its ID for read-only reconciliation',async()=>{
  const f=fixture(new TypeError('Failed to fetch'));await assert.rejects(f.call('task','continue',[],'local'),error=>error instanceof ApiError&&error.code==='COORDINATOR_DIRECT_UNCONFIRMED');
- assert.equal(f.writes,1);assert.equal(f.context.directReceipts.current.size,1);assert.match(f.error,/先查看任务进展/);
+ assert.equal(f.writes,1);assert.equal(f.context.directReceipts.current.size,1);assert.match(f.error,/先看这条消息下的进度/);
 });
 
 test('an oversized direct supplement never requests approval, stores an operation or clears the original text',async()=>{

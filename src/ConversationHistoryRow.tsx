@@ -51,7 +51,7 @@ export function ConversationHistoryRow({ title, date, active, archived, loading,
     } catch (e) {
       // The worker can start between the last state poll and the PATCH.
       setError(e instanceof ApiError && e.code === 'CHAT_CONVERSATION_BUSY'
-        ? '任务还没结束，未归档。查看进度 →'
+        ? '仍在处理中，未归档。查看进度 →'
         : '暂时无法确认' + action + '结果，请刷新后再核对。');
     } finally {
       setSaving(false);
@@ -84,17 +84,17 @@ export function TaskLinkDialog({ review, onClose, onRetry, onHistory, onRestore 
 }) {
   const [restore, setRestore] = useState<'idle' | 'saving' | 'done' | 'unknown'>('idle');
   const methods=useResultMethods(review.status==='archived'?{id:review.id,messages:review.conversation.messages}:undefined);
-  if (review.status === 'opening') return <SettingsDialog title="正在打开任务…" onClose={onClose}>
+  if (review.status === 'opening') return <SettingsDialog title="正在打开对话…" onClose={onClose}>
     <p role="status">正在读取原记录。关闭后会留在当前页面。</p>
   </SettingsDialog>;
   if (review.status !== 'archived') {
     const unavailable = review.status === 'unavailable';
-    return <SettingsDialog title={unavailable ? '找不到这条任务' : '暂时没能读取任务'} onClose={onClose}>
+    return <SettingsDialog title={unavailable ? '找不到这段对话' : '暂时没能读取对话'} onClose={onClose}>
       <p role="status">{unavailable
-        ? '当前账号或工作空间下没有可查看的记录。请核对登录账号，或从任务记录查找。'
-        : '请检查网络后重新查看。原任务不会重新执行。'}</p>
+        ? '当前账号或工作空间下没有可查看的记录。请核对登录账号，或查找其他对话。'
+        : '请检查网络后重新查看。之前的操作不会重新执行。'}</p>
       {!unavailable && <button type="button" className="primary" onClick={onRetry}>重新查看</button>}{' '}
-      <button type="button" className="secondary" onClick={onHistory}>查看任务记录</button>
+      <button type="button" className="secondary" onClick={onHistory}>查找对话</button>
     </SettingsDialog>;
   }
   const messages = review.conversation.messages.filter(m => m.role === 'user' || m.role === 'assistant');
@@ -104,10 +104,10 @@ export function TaskLinkDialog({ review, onClose, onRetry, onHistory, onRestore 
     catch { setRestore('unknown'); }
   }
   return <SettingsDialog eyebrow={restore === 'done' ? '已取消归档' : '已归档 · 只读查看'} title={review.conversation.title} onClose={onClose}>
-    <p role="status">{restore === 'done' ? '已放回任务记录。可以打开原任务继续。' : restore === 'unknown'
-      ? '还不能确认是否取消归档，请重新查看原任务核对。' : '可以在这里查看原消息和附件。如需继续，请先取消归档。'}</p>
+    <p role="status">{restore === 'done' ? '已取消归档，可以打开原对话继续。' : restore === 'unknown'
+      ? '还不能确认是否取消归档，请重新打开原对话核对。' : '可以在这里查看原消息和附件。如需继续，请先取消归档。'}</p>
     {restore === 'done' || restore === 'unknown'
-      ? <button type="button" className="primary" onClick={onRetry}>{restore === 'done' ? '打开原任务' : '重新查看'}</button>
+      ? <button type="button" className="primary" onClick={onRetry}>{restore === 'done' ? '打开原对话' : '重新查看'}</button>
       : <button type="button" className="secondary" disabled={restore === 'saving'} onClick={restoreTask}>{restore === 'saving' ? '正在取消归档…' : '取消归档'}</button>}
     {!messages.length && <p>这条记录还没有可查看的消息。</p>}
     {messages.map((message, index) => {

@@ -39,10 +39,10 @@ const failureCopy:Record<CoordinatorFailureCode,string>={
   model_incomplete:'这段还没写完，先把已经写出的部分给你。想接着写，直接说“从结尾接着写”，不用从头来。',
   model_filtered:'模型这次没有放行回复，过滤的内容不会展示。可以换个说法，或缩小问题范围再试。',
   tool_incomplete:'模型给功能的指令只写了一半，这一条没有执行。请重新说明要做哪一步；已经完成的内容先保留，不要整件重做。',
-  step_limit:'这轮停在任务安排这一步，已经达到本轮步骤上限。请把接下来要做的一步单独交给我；有任务卡时，先打开看看已有进展。',
+  step_limit:'这轮已达到步骤上限。请展开本轮进度核对已有结果，再告诉我接下来要做哪一步。',
   tool_limit:'这轮停在调用功能这一步：模型一次给了过多或重复的指令，新的指令没有执行。请把下一步单独交给我，不用重做已有成果。',
   tool_invalid:'这一步的功能参数没接好，尚未执行。原要求已保留；你不用猜参数或重新选择功能。请查看本次问题记录，由 ONE 检查内部配置后再继续。',
-  artifact_missing:'这一步没有生成可打开的文件，原要求还在。请在这件任务里告诉我“只补缺的文件”，我会先核对已有成果。',
+  artifact_missing:'这一步没有生成可打开的文件，原要求还在。请在原对话里告诉我“只补缺的文件”，我会先核对已有成果。',
   artifact_input_invalid:'这份文件的生成格式没有通过检查，尚未进入保存。已有成果仍保留；这一步已停止，请先查看已有内容，不用猜列名、公式或反复重发要求。',
   tool_parameters_failed:'这一步的参数在内部修正后仍没接好，当前已停止，不会反复生成。原要求和已有成果保留；可以先查看已有内容，问题记录供支持人员处理。',
   input_template_required:'这一步需要你提供本次要填写的模板。请上传这次使用的 XLSX 文件，或明确选择已经授权的那一份；已有成果保留，补齐后再从这一步继续。',
@@ -58,14 +58,14 @@ const failureCopy:Record<CoordinatorFailureCode,string>={
   source_unavailable:'这一步没读到需要的资料。请到“设置 → 知识连接”检查对应来源；也可以把这次要用的材料直接发给我。',
   source_context_unavailable:'先前查到的资料这次没能接到写作步骤，这一步已停下。已有资料、要求和成果会保留，请联系 ONE 检查资料交接，你暂时不用补材料。',
   notion_authorization:'Notion 的连接或授权需要确认。请到“设置 → 知识连接”检查 Notion；已经写入的内容不会自动重写。',
-  notion_unconfirmed:'Notion 的保存结果还没确认。先打开原页面核对，也可以在任务里点“核对保存结果”；不会重新写入。',
+  notion_unconfirmed:'Notion 的保存结果还没确认。先打开原页面核对，也可以在原对话里点“核对保存结果”；不会重新写入。',
   local_unavailable:'这一步还没接上你的电脑。请到“设置 → 本机执行”检查连接和工作文件夹，准备好后再处理这一步。',
   local_device_offline:'这会儿没连上当前电脑，本机操作还没开始。工作文件夹不用重选。请保持 ONE Key 插着，等待自动恢复。如果启动器已退出，请双击盘里的 ONE。',
   local_folder_missing:'还没选过工作文件夹。本机第一次开工时会弹出选择窗口，请选一个具体文件夹就好；之后会沿用它。',
   local_folder_denied:'电脑还连着，但这次没获准访问原工作文件夹。请允许 ONE 访问该文件夹，再检查状态；不用重装执行工具。',
   local_folder_unavailable:'原工作文件夹这次没能打开。请恢复原文件夹或在本机设置中明确更换位置；不用重新配置模型。',
   local_executor_unready:'工作文件夹的选择会保留，执行工具还没准备好。请到“设置 → 本机执行”准备工具，完成后再处理这一步。',
-  local_busy:'电脑这边还有操作没结束或没确认，先不同时改文件。请在任务里核对上一轮的进展或停止结果；不用重选工作文件夹。',
+  local_busy:'电脑这边还有操作没结束或没确认，先不同时改文件。请在原对话核对上一轮的进展或停止结果，不用重选工作文件夹。',
   local_attachments_unsupported:'本机执行目前还不能直接接收这次新上传的附件，尚未开始操作电脑。文字和附件会保留；可以先选“对话中”生成可下载文件，或把资料放进已授权文件夹后再交给我。',
   local_tool_unavailable:'本机操作入口这轮没有开放，还没开始改文件。请启用本机执行功能或使用“本机执行”按钮；不用重新选择工作文件夹。',
   local_readiness_unknown:'这次没核对到电脑的完整状态，还不能开始操作。请到“设置 → 本机执行”重新检查状态；先别重选已经保存的工作文件夹。',
@@ -76,9 +76,9 @@ const failureCopy:Record<CoordinatorFailureCode,string>={
   local_proposal_query:'还不知道要用哪份资料，尚未查询或改文件。请补充项目名、资料标题或关键字，再继续这项提案。',
   local_proposal_scope:'制作一份本机提案时，一次只用一个知识来源。请指定一个已连接的平台，或直接把需要的内容附到本条消息。还没改文件。',
   local_proposal_connection:'指定的知识来源未连接，或授权范围发生变化。请在设置里核对原连接，再继续这项提案。也可以明确改用本条附件。尚未操作文件。',
-  local_proposal_unavailable:'这次没能完整查到指定的资料，未开始制作。请稍后回到原任务继续，或明确改用本条附件。',
-  local_proposal_nomatch:'这次没找到可直接引用的相关资料，尚未开始制作。请在原任务补充项目名或资料标题，再继续。',
-  local_proposal_original:'这次需要查看原件，附件摘要不够。请把原件放进选定的项目文件夹，在原任务说明文件名再继续。原要求仍保留。',
+  local_proposal_unavailable:'这次没能完整查到指定的资料，未开始制作。请稍后回到原对话继续，或明确改用本条附件。',
+  local_proposal_nomatch:'这次没找到可直接引用的相关资料，尚未开始制作。请在原对话补充项目名或资料标题，再继续。',
+  local_proposal_original:'这次需要查看原件，附件摘要不够。请把原件放进选定的项目文件夹，在原对话说明文件名再继续。原要求仍保留。',
   local_proposal_executor:'这份本机提案需要 Codex。请在支持 Codex 的电脑上准备好工具，或改为在对话中生成可下载的网页。还没改文件。',
   local_proposal_gateway:'本机提案需要 ONE 的统一执行通道。当前还没连好，未使用个人账号。可改为在对话中生成网页，或请管理员检查本机执行设置。',
   local_workflow_unsupported:'这次计划里，云端步骤和本机操作还不能自动接着跑，计划尚未开始。可以合并成一件本机任务，或明确分阶段处理；不用重新配置连接和工作文件夹。',
@@ -87,15 +87,15 @@ const failureCopy:Record<CoordinatorFailureCode,string>={
   material_limit:'喵，已选原始材料最多 8 份、合计 256,000 个字符。这次还没开始新的处理，原文都会保留。请减少材料，或明确告诉我“只用本轮材料”，再继续；我不会自行丢掉旧材料。',
   submission_invalid:'这条要求没能正确提交。请刷新页面，确认文字、附件和所选功能，再发送一次。',
   conversation_busy:'前一条要求还在处理中。先等它返回，或点“停止回复”结束等待，再发送新的要求。',
-  topic_changed:'主对话已换话题，还没确认这条消息的处理结果。请刷新查看原消息和「任务记录」，先不要重复发送。',
-  task_not_found:'这件任务暂时找不到了。请到任务列表确认它是否还在；需要新做一件事时，直接说明新的要求就好。',
+  topic_changed:'主对话已换话题，还没确认这条消息的处理结果。请刷新后回到原消息下方查看进展，先不要重复发送。',
+  task_not_found:'暂时找不到这段对话。请先在「会话管理器」查找，或在「已归档」里查看。',
   queue_full:'手头待处理的任务有点多，暂时接不下新的一件。请先完成或停止一些任务，再把这条要求交给我。',
   dispatch_not_started:'我这轮没把任务交出去，还没有新的任务开始。不是让你重新配置电脑；可以重新发送要做的这一步，若仍卡住请联系管理员核对。',
   storage_unavailable:'这一步卡在保存结果上了，先别重复生成或写入。请刷新查看已有结果；若还没有，请联系管理员核对这次记录。',
   transport_unknown:'连接刚才晃了一下，还没核对到这次的处理结果。请检查网络，恢复后回到这里查看；先别重复提交，免得做两遍。',
   invalid_receipt:'进度消息这次没传完整，还不能据此判断任务失败。请刷新查看结果；已有任务先别重发，如果一直如此，请联系管理员检查连接。',
   receipt_not_found:'暂时没查到这条要求的接收记录。可以点“放回输入框”，确认后再发送；会沿用这次的提交编号核对，避免重复安排。',
-  stopped:'嗯，回复停下来了。如果已经交出了任务，可以到任务区查看进展，或单独停止它。',
+  stopped:'回复已停止。其他正在进行的工作会继续，可以在原消息下方查看进展或单独停止。',
   internal_error:'这一步遇到了内部问题，暂时没拿到结果。请先刷新查看已有进展；如果仍然没有，请联系管理员，并带上这次的请求编号。',
 };
 
@@ -123,13 +123,13 @@ export function coordinatorRecoveryCopy(reason:string|CoordinatorFailure,interru
   if(interrupted)return failureCopy.stopped;
   const failure=typeof reason==='string'?legacyFailure(reason):parseCoordinatorFailure(reason)??legacyFailure('');
   const copy=failureCopy[failure.code];
-  if(failure.code==='topic_changed'&&failure.outcome==='not_started')return '主对话已换话题，这条消息没有发出。要在当前话题发送，请点原消息下方的「放回输入框」，核对内容后再发送。要继续原任务，请从「任务记录」打开它。';
+  if(failure.code==='topic_changed'&&failure.outcome==='not_started')return '主对话已换话题，这条消息没有发出。要在当前话题发送，请点原消息下方的「放回输入框」，核对内容后再发送。要接着聊，请从「会话管理器」打开原对话。';
   if(failure.code==='tool_invalid'&&failure.stage==='planning'&&failure.outcome==='not_started')return '喵，执行步骤没安排对，这次还没开工。原要求已经保留；稍后重试这条消息，若仍卡住，请联系管理员核对。';
   if(['model_unavailable','model_timeout','model_rate_limited','model_auth','model_request_rejected','model_empty','model_invalid_response'].includes(failure.code)&&failure.outcome!=='not_started'){
     const cause=copy.split('。')[0]+'。';
     return cause+(failure.outcome==='partial'
-      ?'已有内容先保留。请在这件任务里只补未完成的那一步，不要把整件事重发一遍；如果仍然失败，请联系管理员检查模型连接。'
-      :'先打开原任务或刷新查看已有结果，不要把整件事重发一遍。若始终查不到，请联系管理员，并带上这次的请求编号。');
+      ?'已有内容先保留。请在原对话里只补未完成的那一步，不要把整件事重发一遍；如果仍然失败，请联系管理员检查模型连接。'
+      :'先打开原对话或刷新查看已有结果，不要把整件事重发一遍。若始终查不到，请联系管理员，并带上这次的请求编号。');
   }
   if(failure.code==='model_incomplete'&&failure.outcome!=='partial')return '模型的回复没写完整。若下方已有正文，可以说“从结尾接着写”；如果没有正文，请联系管理员核对这次的结果，先别重发整件事。';
   return failure.code==='internal_error'?`喵，停在“${stageCopy[failure.stage]}”这一步了。${copy}`:copy;

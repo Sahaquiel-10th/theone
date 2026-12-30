@@ -4,6 +4,7 @@ import { COORDINATOR_MAX_INPUT_CHARS } from './coordinatorInput';
 // Never treat a local file's ID as an authorized ONE conversation ID.
 export type SessionMessage = { id?: string; role: string; content: string };
 export type OneSession = {
+  inAssistant?:boolean;
   id: string;
   title: string;
   projectId?: string;
@@ -27,6 +28,7 @@ export const canOpenCodex = (s: Session) =>
 export function searchSessions(sessions: Session[], source: SourceFilter, project: string, query: string) {
   const term = query.trim().toLowerCase();
   return sessions.flatMap(session => {
+    if (session.inAssistant && !term && source !== 'managed') return [];
     if (project && session.projectId !== project) return [];
     if (source === 'managed' ? !(session.source === 'one' && session.codex)
       : source !== 'all' && source !== session.source) return [];

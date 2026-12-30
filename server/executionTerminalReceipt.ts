@@ -1,3 +1,4 @@
+import {validExecutionFolder,validExecutionThread} from './executionContinuation.js';
 import { createHash } from 'node:crypto';
 import type { Database, ExecutionTask, Message } from './types.js';
 import { appendExecutionEvent, executionTerminal, saveExecutionReceipt } from './executionService.js';
@@ -163,8 +164,8 @@ export function acceptTerminalReceipt(database: Database, owner: TerminalOwner, 
     if (interrupted) task.executorFailure = undefined;
     if (task.status === 'failed' && !safetyHold) task.lastError = currentCodexGatewayFailure(task) ?? task.lastError;
     if (task.status === 'completed') task.executorFailure = undefined;
-    if (receipt.targetName) task.targetName = receipt.targetName;
-    if (receipt.providerThreadId) task.providerThreadId = receipt.providerThreadId;
+    if (!task.targetName&&validExecutionFolder(receipt.targetName)) task.targetName = receipt.targetName;
+    if (!task.providerThreadId&&validExecutionThread(receipt.providerThreadId)) task.providerThreadId = receipt.providerThreadId;
     task.updatedAt = task.completedAt = timestamp;
     task.terminalReceipt = { id: receipt.receiptId, hash: receipt.receiptHash, attemptId: receipt.attemptId,
       round: receipt.round, outcome: receipt.outcome, receivedAt: timestamp, disposition: 'accepted' };

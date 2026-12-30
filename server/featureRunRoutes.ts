@@ -63,7 +63,7 @@ export function installFeatureRunRoutes(app: Express, keyAuth: readonly RequestH
   }));
   router.use((error: unknown,_req: express.Request,res: express.Response,_next: express.NextFunction) => {
     if (error instanceof FeatureConfigError || error instanceof ChatOperationError) { res.status(error.status).json({ error: error.message }); return; }
-    res.status(500).json({ error: "功能暂不可用，请稍后查看任务记录；不要重复提交" });
+    res.status(500).json({ error: "功能暂不可用，请稍后查看 Skills 运行记录，先不要重复提交" });
   });
   app.use("/api/features",router);
 }

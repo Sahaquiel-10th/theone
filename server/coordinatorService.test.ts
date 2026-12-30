@@ -446,12 +446,28 @@ test('one request runs two tasks concurrently and briefs their durable results w
  f.setRoute(messages=>messages.at(-1)?.role==='tool'?answer('两项已安排'):{...answer(''),toolCalls:[{id:'batch',type:'function',function:{name:'delegate_tasks',arguments:JSON.stringify({tasks:['逻辑分析','写作草稿'].map(title=>({taskId:null,title,instruction:`只做${title}`,executorId:'general',outputKind:'text',featureIds:[],dependsOn:[]}))})}}]});
  let started=0,release!:()=>void;const gate=new Promise<void>(r=>release=r);f.setWorker(async()=>{started++;await gate;return answer(JSON.stringify({outcome:'completed',content:'可核对的独立成果',summary:'成果已返回'}));});
  const reply=await f.service.dispatch(a,input('operation_batch_two_001','分析和独立草稿同时做'),key);
+ const page=await f.service.history(a);
+ assert.equal(page.turns.length,2);
+ assert.deepEqual(new Set(page.turns.map(t=>t.taskId)),new Set(reply.taskIds));
+ assert.deepEqual(new Set(page.turns.map(t=>t.originMessageId)),new Set([page.messages[0].id]));
+ assert.deepEqual(new Set(page.turns.map(t=>t.handoffMessageId)),new Set([reply.message.id]));
+ assert.ok(page.turns.every(t=>t.canStop&&['queued','running'].includes(t.state)&&!t.resultMessage));
+ const replay=await f.service.dispatch(a,input('operation_batch_two_001','分析和独立草稿同时做'),key);
+ assert.equal(replay.message.id,reply.message.id);assert.deepEqual((await f.service.history(a)).turns.map(t=>t.jobId),page.turns.map(t=>t.jobId));
+ for(const turn of page.turns){
+  const task=await f.service.task(a,turn.taskId);
+  assert.deepEqual(task.conversation.delegatedFrom,{conversationId:page.conversationId,messageId:turn.originMessageId,topicId:''});
+  assert.equal(task.jobs[0].canStop,true);assert.equal(task.jobs[0].id,turn.jobId);
+ }
  assert.equal(reply.taskIds.length,2);await f.service.resume(a,key);await waitFor(async()=>started===2);release();
  await waitFor(async()=>(await f.store.read()).chatOperations!.filter(o=>o.workRun?.state==='completed').length===2);
  const completed=await f.service.state(a);assert.match(completed.conversation!.messages.map(m=>m.content).join('\n'),/逻辑分析.*已完成/);assert.match(completed.conversation!.messages.map(m=>m.content).join('\n'),/写作草稿.*已完成/);
  f.setRoute(messages=>{assert.ok(!messages.some(m=>m.content?.startsWith('刚返回、尚未向用户汇报')));return answer('两项任务完成了。');});
  await f.service.dispatch(a,input('operation_batch_follow_01','现在做了吗？'),key);
  const state=await f.service.state(a);assert.equal(state.notices.length,2);assert.ok(state.notices.every(n=>n.reported&&!n.read));
+ assert.equal(state.turns.length,2);
+ assert.ok(state.turns.every(t=>!t.canStop&&t.resultMessage?.content.includes('可核对的独立成果')&&t.resultMessage.id===t.resultMessageId&&t.reportMessageId?.startsWith('report_')));
+ assert.equal(new Set(state.turns.map(t=>t.resultMessageId)).size,2);
  await f.service.report(a,state.notices.map(n=>n.id),key);assert.equal((await f.service.state(a)).conversation!.messages.length,state.conversation!.messages.length);
  await f.service.acknowledge(a,state.notices.map(n=>n.id));assert.equal((await f.service.state(a)).notices.length,0);
 });
@@ -548,15 +564,22 @@ test('explicit retry sends the saved narrow handoff rather than the multi-goal o
  await f.service.resume(a,key);await waitFor(async()=>(await f.service.task(a,reply.taskId!)).jobs[0].state==='failed');
  const source=(await f.service.task(a,reply.taskId!)).jobs[0];
  assert.equal(source.instruction,instruction);
+ const [initial]=(await f.service.history(a)).turns;assert.equal(initial.jobId,source.id);
  f.setWorker(async messages=>{
   assert.equal(messages.at(-1)!.content,`本轮交接：${instruction}`);
   assert.doesNotMatch(JSON.stringify(messages),/批次原话|蓝色机器人|订单金额/);
   return answer(JSON.stringify({outcome:'completed',content:'一杯热茶，替忙碌的一天收个温柔的尾。',summary:'本轮短文已返回'}));
  });
- await f.service.retryLatest(a,reply.taskId!,source.id,undefined,key);await f.service.resume(a,key);
+ await f.service.retryLatest(a,reply.taskId!,source.id,undefined,key);
+ const retries=(await f.service.history(a)).turns;
+ assert.equal(retries.length,1);assert.notEqual(retries[0].jobId,initial.jobId);assert.equal(retries[0].originMessageId,initial.originMessageId);
+ assert.ok(retries[0].canStop&&!retries[0].resultMessageId);assert.notEqual(retries[0].inputMessageId,initial.inputMessageId);
+ await f.service.resume(a,key);
  await waitFor(async()=>(await f.service.task(a,reply.taskId!)).jobs.at(-1)!.state==='completed');
  const detail=await f.service.task(a,reply.taskId!);assert.equal(detail.jobs.length,2);
  assert.equal(detail.conversation.messages.filter(m=>m.role==='user'&&m.content===original).length,2);
+ const final=(await f.service.history(a)).turns;assert.equal(final.length,1);
+ assert.equal(final[0].resultMessageId,detail.jobs[1].resultMessageId);assert.match(final[0].resultMessage!.content,/一杯热茶/);
  assert.equal((await f.store.read()).chatOperations!.filter(o=>o.conversationId===reply.taskId&&o.workRun).every(o=>o.workRun!.instruction===instruction),true);
 });
 
@@ -734,7 +757,7 @@ const answer = (content: string): ToolChatResult => ({
     source: "provider",
   },
 });
-for(const mode of ['recover','exhaust','stop','revoke','key_lost'] as const)test(`durable safe-read scheduler ${mode} without a foreground retry or repeated paid work`,{timeout:20000},async()=>{
+for(const mode of ['recover','exhaust','stop','stop_job','revoke','key_lost'] as const)test(`durable safe-read scheduler ${mode} without a foreground retry or repeated paid work`,{timeout:20000},async()=>{
  const f=fixture();let reads=0,drafts=0,connected=true;
  const liveKey=async()=>{if(!connected)throw new OneKeyPresenceError('synthetic disconnected');};
  await f.store.mutate(d=>{d.knowledgeConnections.push({id:'durable-source',workspaceId:'wa',provider:'getnote',status:'connected',clientId:'fixture'} as any);});
@@ -762,6 +785,22 @@ for(const mode of ['recover','exhaust','stop','revoke','key_lost'] as const)test
  assert.equal((await operation()).status,'pending');assert.equal((await operation()).workRun!.state,'queued');assert.equal((await operation()).workRun!.unread,false);assert.equal(reads,1);assert.equal(drafts,0);
  assert.equal((await f.store.read()).conversations.find(c=>c.id===accepted.taskId)!.workPaused,false);
  if(mode==='stop')await service.cancelTask(a,accepted.taskId!,liveKey);
+ if(mode==='stop_job'){
+  const [turn]=(await service.history(a)).turns;
+  await service.direct(a,turn.taskId,{operationId:'operation_durable_supplement',text:'补充一条，保留引用'},liveKey);
+  assert.equal((await service.resume(a,liveKey)).started,0,'a sleeping read keeps its place before a later supplement');
+  const second=(await service.task(a,turn.taskId)).jobs[1];
+  await service.cancelJob(a,turn.taskId,second.id,{inputMessageId:second.inputMessageId},liveKey);
+  await service.cancelJob(a,turn.taskId,turn.jobId,turn,liveKey);
+  assert.equal((await operation()).executionCancelled,true);assert.equal((await operation()).workRun!.state,'cancelled');
+  const stopped=(await service.history(a)).turns[0];
+  assert.equal(stopped.state,'cancelled');assert.ok(!stopped.canStop);
+  assert.equal(stopped.workflow?.next,'这一轮已停止，不会自动重试。');
+  assert.ok(stopped.workflow?.steps.every(step=>!step.recovery&&!['running','waiting','queued'].includes(step.state)));
+  assert.deepEqual((await service.task(a,turn.taskId)).jobs[0].workflow,stopped.workflow);
+  assert.ok((await operation()).workRun!.steps!.some(step=>step.operation?.recovery?.state==='scheduled'),'original checkpoint retained');
+  assert.equal((await service.resume(a,liveKey)).started,0);
+ }
  if(mode==='revoke')await f.store.mutate(d=>{d.knowledgeConnections.find(c=>c.id==='durable-source')!.status='revoked';});
  if(mode==='key_lost')connected=false;
  if(mode==='recover'||mode==='exhaust'){
@@ -774,7 +813,7 @@ for(const mode of ['recover','exhaust','stop','revoke','key_lost'] as const)test
   if(mode==='key_lost'){connected=true;await service.resume(a,liveKey);await until(async()=>(await operation()).workRun!.state==='completed');assert.equal(reads,2);assert.equal(drafts,1);}
  }
  await assert.rejects(()=>service.task(b,accepted.taskId!));
- assert.equal((await f.store.read()).chatOperations!.filter(op=>op.workRun&&op.conversationId===accepted.taskId).length,1,'recovery never creates a second task attempt');
+ assert.equal((await f.store.read()).chatOperations!.filter(op=>op.workRun&&op.conversationId===accepted.taskId).length,mode==='stop_job'?2:1,'recovery never creates a second task attempt');
 });
 
 function fixture() {
@@ -4167,7 +4206,7 @@ for(const variant of ['guide','comic','gift'])test(`server-only onboarding ${var
     let saved=await f.store.read();const child=saved.chatOperations!.find(o=>o.operationId===`${operationId}_image`)!;
     assert.equal(child.conversationId,taskId);assert.equal(child.workRun!.state,'queued');assert.equal(calls,0);
     assert.equal(saved.conversations.find(c=>c.coordinatorMain)!.messages.length,1);assert.equal(saved.conversations.find(c=>c.coordinatorMain)!.messages[0].role,'assistant');
-    assert.match(saved.conversations.find(c=>c.coordinatorMain)!.messages[0].content,comic?/查看任务/:/查看小指南/);
+    assert.match(saved.conversations.find(c=>c.coordinatorMain)!.messages[0].content,comic?/查看进展/:/查看小指南/);
     assert.equal(saved.conversations.find(c=>c.id===taskId)!.messages[0].content,'根据你刚才的设置，整理你的 ONE 使用说明。');
     assert.equal(saved.chatOperations!.find(o=>o.conversationId===taskId&&o.workRun)!.workRun!.instruction,welcome.instruction,'only server execution retains the real prompt');
     assert.doesNotMatch(JSON.stringify(await service.task(a,taskId)),/生成并交付一张|固定故事|JSON 仅为|米白背景/);
@@ -6211,4 +6250,137 @@ test('feasibility in main chat cannot trigger a job, local execution or media ge
   assert.match(JSON.stringify(f.calls[0].messages),/只回答可行性问题/);
   assert.equal(f.calls[0].tools.some(tool=>['delegate_task','delegate_tasks','execute_local_task','generate_image'].includes(tool.function.name)),false);
   assert.equal((await f.store.read()).chatOperations!.filter(o=>o.workRun).length,0);
+});
+
+test('turn projection joins the exact input across pagination, rejecting foreign messages, files and topics',async()=>{
+ const f=fixture();
+ const accepted=await f.service.dispatch(a,input('operation_paginated_turn_001','UI 交付设计'),key);
+ await f.service.resume(a,key);
+ await waitFor(async()=>(await f.service.task(a,accepted.taskId!)).jobs[0].state==='completed');
+ const snapshot=await f.service.state(a),turn=snapshot.turns[0];assert.ok(turn?.resultMessage);
+ await f.store.mutate(d=>{
+  const main=d.conversations.find(c=>c.id===snapshot.conversation!.id)!;
+  const task=d.conversations.find(c=>c.id===turn.taskId)!;
+  const op=d.chatOperations!.find(o=>o.id===turn.jobId)!;
+  for(const [n,extra] of [{workspaceId:'elsewhere'},{userId:'someone_else'}].entries()){
+    d.chatOperations!.push({...structuredClone(op),...extra,id:'foreign-op-'+n});
+    d.attachments.push({...a,...extra,id:'foreign-file-'+n,conversationId:task.id,originalName:'not-shared'} as any);
+  }
+  const result=task.messages.find(m=>m.id===turn.resultMessageId)!;
+  result.imageUrl='https://example.invalid/not-public';result.attachments=[{id:'foreign-file-0'},{id:'foreign-file-1'}] as any;
+  result.inputImageDataUrls=['must-not-forward'];
+  result.attachmentWarning='原附件只截取了片段';
+  result.sources=['https://example.org/article','javascript:alert(1)','https://example.org/private?token=secret']
+    .map(url=>({title:'合成来源',snippet:'合成摘要',url}));
+  main.messages.find(m=>m.id===accepted.message.id)!.content='已安排。\n\n这里还有第二个问题的答案。';
+  main.topicId='next';
+  for(let n=0;n<40;n++)main.messages.push({id:'later-'+n,role:'user',topicId:'next',createdAt:'now',content:'新话题'});
+ });
+ const current=await f.service.history(a);assert.equal(current.turns.length,0);
+ const older=await f.service.history(a,current.history.before);assert.equal(older.turns.length,1);
+ assert.equal((await f.service.state(a,1,undefined,turn.originMessageId)).turns[0]?.jobId,turn.jobId);
+ assert.deepEqual((await f.service.state(b,1,undefined,turn.originMessageId)).turns,[]);
+ assert.deepEqual((await f.service.state(a,1,undefined,'X'.repeat(3000))).turns,[]);
+ assert.equal(older.turns[0].jobId,turn.jobId);assert.equal(older.turns[0].handoffMessageId,undefined);
+ assert.equal(older.turns[0].resultMessage?.content,turn.resultMessage.content);
+ assert.equal(older.turns[0].resultMessage?.requestId,turn.resultMessage.requestId);
+ assert.equal(older.turns[0].resultMessage?.attachmentWarning,'原附件只截取了片段');
+ assert.deepEqual(older.turns[0].resultMessage?.sources,[{title:'合成来源',snippet:'合成摘要',url:'https://example.org/article'}]);
+ assert.doesNotMatch(JSON.stringify(older.turns),/foreign-file|must-not-forward|not-public|fixture-only/);
+ assert.deepEqual((await f.service.history(b)).turns,[]);
+ await f.store.mutate(d=>{d.conversations.find(c=>c.id===turn.taskId)!.topicId='next';});
+ assert.deepEqual((await f.service.history(a,current.history.before)).turns,[]);
+});
+
+test('job stop requires the exact owned input and topic, retains sibling submissions and is idempotent',async()=>{
+ const f=fixture(),accepted=await f.service.dispatch(a,input('operation_stop_single_001','UI 第一条'),key);
+ const id=accepted.taskId!,turn=(await f.service.history(a)).turns[0];
+ await f.service.direct(a,id,{operationId:'operation_stop_single_002',text:'保留这一条修改要求'},key);
+ const expected={inputMessageId:turn.inputMessageId,originMessageId:turn.originMessageId,topicId:turn.topicId};
+ const sibling=(await f.service.task(a,id)).jobs[1];assert.ok(sibling.canStop);
+ await assert.rejects(()=>f.service.cancelJob(b,id,turn.jobId,expected,key),/不存在/);
+ await assert.rejects(()=>f.service.cancelJob(a,id,turn.jobId,expected,async()=>{throw Error('disconnected');}),/disconnected/);
+ await assert.rejects(()=>f.service.cancelJob(a,id,sibling.id,expected,key),/消息已经变化/);
+ await assert.rejects(()=>f.service.cancelJob(a,id,turn.jobId,{...expected,topicId:'other'},key),/原对话/);
+ await assert.rejects(()=>f.service.cancelJob(a,id,turn.jobId,{...expected,originMessageId:'other'},key),/原对话/);
+ await assert.rejects(()=>f.service.cancelJob(a,id,turn.jobId,{},key),/刷新/);
+ assert.equal((await f.service.task(a,id)).jobs[0].canStop,true);
+ const receipt=await f.service.cancelJob(a,id,turn.jobId,expected,key);
+ assert.deepEqual(receipt,{ok:true,taskId:id,jobId:turn.jobId,state:'cancelled'});
+ assert.deepEqual(await f.service.cancelJob(a,id,turn.jobId,expected,key),receipt);
+ const detail=await f.service.task(a,id);assert.ok(!detail.conversation.workPaused);
+ assert.deepEqual(detail.jobs.map(j=>[j.canStop,j.state]),[[false,'cancelled'],[true,'queued']]);
+ await f.service.resume(a,key);
+ await waitFor(async()=>(await f.service.task(a,id)).jobs[1].state==='completed');
+ assert.equal(f.calls.filter(call=>call.modelId==='worker').length,1);
+ await assert.rejects(()=>f.service.cancelJob(a,id,sibling.id,{inputMessageId:sibling.inputMessageId},key),/进度已变化/);
+});
+
+test('job stop fences late model output without cancelling a different job',async()=>{
+ const f=await activeModelProjectionFixture();
+ const [turn]=(await f.service.history(a)).turns;
+ assert.ok(turn.canStop);assert.equal(turn.state,'running');
+ await f.service.cancelJob(a,turn.taskId,turn.jobId,{inputMessageId:turn.inputMessageId},key);
+ f.release(answer('late output'));await new Promise(resolve=>setTimeout(resolve,50));
+ const detail=await f.service.task(a,turn.taskId);
+ assert.equal(detail.jobs[0].state,'cancelled');assert.equal(detail.jobs[0].canStop,false);
+ assert.ok(!detail.conversation.messages.some(m=>m.role==='assistant'));
+});
+
+test('a short revision follows the exact adjacent delivery, survives replay and leaves ordinary chat unbound',async()=>{
+ const f=fixture();
+ const first=await f.service.dispatch(a,input('operation_adjacent_text_01','露营，写一句开场词'),key);
+ await f.service.resume(a,key);
+ await waitFor(async()=>(await f.service.task(a,first.taskId!)).jobs[0].state==='completed');
+ const request=input('operation_adjacent_text_02','再短一点');
+ const second=await f.service.dispatch(a,request,key);assert.equal(second.taskId,first.taskId);
+ const repeated=await f.service.dispatch(a,request,key);assert.equal(repeated.message.id,second.message.id);
+ const delivery=(await f.service.history(a)).turns;
+ assert.equal(delivery.length,2);assert.notEqual(delivery[0].originMessageId,delivery[1].originMessageId);
+ const hello=await f.service.dispatch(a,input('operation_adjacent_text_03','你好'),key);
+ assert.equal(hello.taskId,undefined);assert.equal(hello.message.content,'我在。');
+ assert.equal((await f.service.task(a,first.taskId!)).jobs.length,2);
+});
+test('a plain continuation asks which result after parallel work without a routing call or new charge',async()=>{
+ const f=fixture();
+ f.setRoute(messages=>messages.at(-1)?.role==='tool'?answer('两项已安排'):{...answer(''),toolCalls:[{id:'batch',type:'function',function:{name:'delegate_tasks',arguments:JSON.stringify({tasks:['逻辑分析','写作草稿'].map(title=>({taskId:null,title,instruction:'只做'+title,executorId:'general',outputKind:'text',featureIds:[],dependsOn:[]}))})}}]});
+ const accepted=await f.service.dispatch(a,input('operation_two_followup_01','分析和独立草稿同时做'),key);
+ await f.service.resume(a,key);
+ await waitFor(async()=>(await f.store.read()).chatOperations!.filter(op=>op.workRun?.state==='completed').length===2);
+ const calls=f.calls.length,usage=(await f.store.read()).modelUsageRecords.length;
+ const next=await f.service.dispatch(a,input('operation_two_followup_02','继续'),key);
+ assert.equal(accepted.taskIds.length,2);assert.equal(next.taskIds.length,0);assert.match(next.message.content,/哪一项/);
+ assert.equal(f.calls.length,calls);
+ assert.equal((await f.store.read()).modelUsageRecords.length,usage);
+});
+test('a repeated continue during processing does not create another worker or route',async()=>{
+ const f=await activeModelProjectionFixture(),calls=f.calls.length;
+ try{
+  const next=await f.service.dispatch(a,input('operation_pending_followup','继续'),key);
+  assert.match(next.message.content,/不用重复发送/);assert.equal(f.calls.length,calls);
+  assert.equal((await f.service.task(a,f.taskId)).jobs.length,1);
+ }finally{f.release(answer('done'));}
+});
+
+test('a native return stays under its own assistant message and never borrows a later local reply',async()=>{
+ const f=await localLifecycleFixture();
+ const result=await f.service.dispatch(a,{...input('operation_native_turn_text','请生成一个HTML网页，保存到本机工作文件夹'),outputDestination:'local'},key,undefined,async()=>({id:'native-test',status:'queued'}),undefined,readyLocalProbe,lifecycleDevice);
+ const {saveExecutionReceipt}=await import('./executionService.js');
+ const stamp=new Date().toISOString();
+ await f.store.mutate(db=>{
+   const sourceMessageId=db.chatOperations!.find(o=>o.workRun)!.workRun!.inputMessageId;
+   const task={...a,id:'native-test',conversationId:result.taskIds[0],sourceMessageId,provider:'codex' as const,status:'completed' as const,
+     reportRound:0,finalResponse:'已制作并回读春季市集网页。',instruction:'private-routing',deviceId:'private-key',targetName:'/QA',createdAt:stamp,updatedAt:stamp,completedAt:stamp};
+   (db.executionTasks??=[]).push(task,{...task,...b,id:'foreign',finalResponse:'foreign-content'});
+   saveExecutionReceipt(db,task);
+ });
+ const view=(await f.service.state(a)).turns[0];
+ assert.equal(view.state,'completed');
+ assert.equal(view.resultMessage?.content,'已制作并回读春季市集网页。');
+ assert.deepEqual(view.toolNames,['Codex']);
+ assert.doesNotMatch(JSON.stringify(view),/foreign-content|private-routing|private-key|本轮工具回传/);
+ await f.store.mutate(db=>{db.executionTasks[0].reportRound=1;db.executionTasks[0].finalResponse='下一条新要求';});
+ const reloaded=await f.service.history(a);
+ assert.doesNotMatch(JSON.stringify(reloaded.turns),/下一条新要求/);
+ assert.equal((await f.service.history(b)).turns.length,0);
 });

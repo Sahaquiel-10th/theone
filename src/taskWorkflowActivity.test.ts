@@ -24,7 +24,7 @@ test('activity shows real progress through the current stage, retains older rows
  assert.equal((html.match(/<li\b/g)||[]).length,4,'CSS limits the viewport to three rows, not the history');
  assert.match(html,/正在核对结果/);assert.doesNotMatch(html,/尚未开始的后续内容|等待前一步|下一步|重试|继续|确认/);
  assert.equal((html.match(/<button\b/g)||[]).length,1,'only a proved available result gets an action');
- assert.match(html,/查看任务成果：文章已写好/);
+ assert.match(html,/查看已有成果：文章已写好/);
 });
 
 test('background retry remains a quiet progress row; exhausted or needs-input do not pretend to recover',()=>{
@@ -42,7 +42,7 @@ test('background retry remains a quiet progress row; exhausted or needs-input do
 
 test('queued, empty and old workflows never invent completed work, and private extra fields stay out of the DOM',()=>{
  const queued={...workflow,steps:workflow.steps.map(step=>({...step,state:'queued' as const,resultAvailable:true}))};
- const html=render(queued);assert.equal((html.match(/<li\b/g)||[]).length,1);assert.doesNotMatch(html,/查看任务成果|已完成|正在处理|tabindex/);
+ const html=render(queued);assert.equal((html.match(/<li\b/g)||[]).length,1);assert.doesNotMatch(html,/查看已有成果|已完成|正在处理|tabindex/);
  assert.equal(taskWorkflowActivityView(),undefined);
  assert.equal(renderToStaticMarkup(createElement(TaskWorkflowActivity,{taskId:'old',onOpen:()=>{}})),'');
  const contaminated={...workflow,operationId:'private-op',steps:workflow.steps.map(step=>({...step,tool:'private-tool',input:'private-input',args:{secret:'private-secret'}}))};

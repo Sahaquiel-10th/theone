@@ -320,8 +320,8 @@ export function OneFluidSurface(props: OneFluidSurfaceProps) {
       <path ref={eyeMaterial} fill="var(--fluid-material)"/>
     </svg>
     <div ref={eyeArt} className="one-fluid-eye-art" aria-hidden="true" style={{width:FLUID_EYE_SIZE,height:FLUID_EYE_SIZE}}><FluidCompanionLogo/></div>
-    <button ref={activityHit} type="button" title="任务动态" className="one-fluid-trigger" data-fluid-trigger="activity" aria-expanded={props.activityOpen} aria-label={props.activityOpen?'收起任务进度':'展开任务进度'} style={hitStyle} onClick={props.onActivityToggle} />
+    <button ref={activityHit} type="button" title="提醒" className="one-fluid-trigger" data-fluid-trigger="activity" aria-expanded={props.activityOpen} aria-label={props.activityOpen?'收起提醒':'展开提醒'} style={hitStyle} onClick={props.onActivityToggle} />
     <button ref={localHit} type="button" title="本机执行" className="one-fluid-trigger" data-fluid-trigger="local" aria-expanded={props.localOpen} aria-label={props.localOpen?'收起本机执行':'展开本机执行'} style={hitStyle} onClick={props.onLocalToggle} />
-    <button ref={sourceHit} type="button" title="任务与导航" className="one-fluid-trigger" data-fluid-trigger="main" aria-expanded={props.sidebarOpen} aria-label={props.sidebarOpen?'收起侧边栏':'展开侧边栏'} style={{...hitStyle,width:56}} onClick={props.onSidebarToggle} />
+    <button ref={sourceHit} type="button" title="对话与导航" className="one-fluid-trigger" data-fluid-trigger="main" aria-expanded={props.sidebarOpen} aria-label={props.sidebarOpen?'收起侧边栏':'展开侧边栏'} style={{...hitStyle,width:56}} onClick={props.onSidebarToggle} />
   </div>;
 }

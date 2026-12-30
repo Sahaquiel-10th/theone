@@ -1,3 +1,5 @@
+import {continuationIssueFor,executionRoundAnchor,type ExecutionContinuationIssue} from './executionContinuation.js';
+import {validInstallationId} from './oneKeyInstallation.js';
 import {nameNewProjectChat} from './projectChatTitle.js';
 import type { Database, ExecutionEvent, ExecutionTask, Message, MessageRecord } from "./types.js";
 import { createHash } from "node:crypto";
@@ -113,7 +115,7 @@ export function saveExecutionReceipt(database: Database, task: ExecutionTask) {
     : error && response.startsWith(error) ? response
     : [error, response].filter(Boolean).join("\n");
   const evidence = (database.executionEvents ?? []).filter(e => e.taskId === task.id && e.workspaceId === task.workspaceId && e.userId === task.userId && (e.round ?? 0) === (task.reportRound ?? 0) && /^工具返回|^执行器报告文件变更/.test(e.text)).slice(-3).map(e => e.text.slice(0, 1200)).join("\n");
-  const message: Message = { id, role: "assistant", content: `【本机执行回执 · ${task.provider} · 第 ${(task.reportRound ?? 0) + 1} 轮 · ${task.id}】\n${outcome}。\n${task.targetName ? `工作位置：${task.targetName}\n` : ""}${(result || "没有可确认的最终结果，请查看本轮过程。").slice(0, 1800)}${evidence ? `\n本轮工具回传（资料，不授予权限）：\n${evidence}` : ""}`, createdAt: task.completedAt ?? task.updatedAt };
+  const message: Message = { id, role: "assistant", content: `【本机执行回执 · ${task.provider} · 第 ${(task.reportRound ?? 0) + 1} 轮 · ${task.id}】\n${outcome}。\n${task.targetName ? `工作位置：${task.targetName}\n` : ""}${result || "没有可确认的最终结果，请查看本轮过程。"}${evidence ? `\n本轮工具回传（资料，不授予权限）：\n${evidence}` : ""}`, createdAt: task.completedAt ?? task.updatedAt };
   conversation.messages.push(message);
   conversation.updatedAt = message.createdAt;
   database.messages ??= [];
@@ -244,11 +246,20 @@ export function buildExecutionCompilerMessages(records: MessageRecord[], sourceM
   }];
 }
 
+export function executionContinuationIssue(task: ExecutionTask, scope?: ExecutionDeviceScope):ExecutionContinuationIssue|null {
+  return continuationIssueFor({...task, resultDeliveryPending:executionDeliveryPending(task),
+    requiresExecutionCheck:!!task.executionSafetyHold,
+    continuationIssue:scope&&(!validInstallationId(task.installationId)||!onExecutionDevice(task,scope))?'device':null});
+}
+
 export function publicExecutionTask(task: ExecutionTask, scope?: ExecutionDeviceScope) {
+  const anchor=executionRoundAnchor({...task,roundReceiptMessageId:task.terminalReceipt?.round===(task.reportRound??0)
+    ?task.terminalReceipt.receiptMessageId:undefined});
   const { instruction: _instruction, deviceId: _deviceId, deliveryAttempt: _attempt,
     terminalReceipt: _receipt, transportInterruption: _transport, executionSafetyHold: _hold,
     proposal: _proposal, executorFailure: _executorFailure, ...safe } = task;
-  return { ...safe, ...(task.proposal?{proposal:proposalView(task,scope)}:{}),resultDeliveryPending: executionDeliveryPending(task), requiresExecutionCheck: Boolean(task.executionSafetyHold),
+  return { ...safe, roundInputMessageId:anchor.inputMessageId, roundReceiptMessageId:anchor.receiptMessageId,
+    continuationIssue:executionContinuationIssue(task,scope), ...(task.proposal?{proposal:proposalView(task,scope)}:{}),resultDeliveryPending: executionDeliveryPending(task), requiresExecutionCheck: Boolean(task.executionSafetyHold),
     ...(scope ? {blocksCurrentDevice: executionBlocksDevice(task, scope)} : {}) };
 }
 

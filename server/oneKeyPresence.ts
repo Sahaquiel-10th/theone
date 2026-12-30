@@ -1,3 +1,4 @@
+import {validExecutionFolder,validExecutionThread} from './executionContinuation.js';
 import { acceptsMedia } from "./oneKeyMedia.js";
 import {executionProjectKey,originalProjectTask,projectFolderKey,projectStorageKey,projectFolderCapability,ProjectFolderError,selectedFolderName} from './projectFolder.js';
 import {assertLocalDeviceReadinessScope} from './localDeviceReadiness.js';
@@ -65,9 +66,16 @@ export type RuntimeUpdateProgress = {
 export type LocalToolName = "list_files" | "read_file" | "search_text" | "write_file" | "replace_in_file" | "run_command";
 export type ExecutionTaskBinding={workspaceId:string;userId:string;deviceId:string;installationId:string;taskId:string;targetName:string;providerThreadId?:string;projectKey?:string};
 export function executionTaskBinding(task:ExecutionTask,requireThread=false):ExecutionTaskBinding{
-  if(!validInstallationId(task.installationId)||!task.targetName||task.targetName.length>4096||/[\x00-\x1f\x7f]/.test(task.targetName)
-    ||requireThread&&!task.providerThreadId||task.providerThreadId&&(task.providerThreadId.length>1024||/[\x00-\x20\x7f]/.test(task.providerThreadId)))throw new OneKeyPresenceError('原任务的目录或会话绑定尚未确认，不会改用当前目录或新会话重跑。请核对原任务后明确重新开始。','LOCAL_TASK_BINDING_REQUIRED');
+  if(!validInstallationId(task.installationId)||!validExecutionFolder(task.targetName)
+    ||(requireThread||task.providerThreadId!==undefined)&&!validExecutionThread(task.providerThreadId))throw new OneKeyPresenceError('原任务的目录或会话绑定尚未确认，不会改用当前目录或新会话重跑。请核对原任务后明确重新开始。','LOCAL_TASK_BINDING_REQUIRED');
   return{workspaceId:task.workspaceId,userId:task.userId,deviceId:task.deviceId,installationId:task.installationId,taskId:task.id,targetName:task.targetName,...(task.projectId?{projectKey:projectStorageKey(task)}:{}),...(task.providerThreadId?{providerThreadId:task.providerThreadId}:{})};
+}
+
+function checkContinuationBinding(task:ExecutionTask,binding?:ExecutionTaskBinding){
+  if(!binding||binding.taskId!==task.id||binding.userId!==task.userId||binding.workspaceId!==task.workspaceId
+    ||binding.deviceId!==task.deviceId||binding.installationId!==task.installationId||binding.targetName!==task.targetName
+    ||!validExecutionThread(binding.providerThreadId)||binding.providerThreadId!==task.providerThreadId)
+    throw new OneKeyPresenceError('原会话或文件夹已变化，请刷新并核对已有结果。本次没有下发到电脑。','LOCAL_TASK_BINDING_REQUIRED');
 }
 
 type SocketState = {
@@ -120,7 +128,7 @@ export class OneKeyPresence {
   private codexGateway?: (task: ExecutionTask) => Promise<CodexGatewayConfiguration>;
   configureCodexGateway(prepare: (task: ExecutionTask) => Promise<CodexGatewayConfiguration>) { this.codexGateway = prepare; }
 
-  private async gatewayConfiguration(taskId: string, deviceId: string, installationId: string | undefined, round: number) {
+  private async gatewayConfiguration(taskId: string, deviceId: string, installationId: string | undefined, round: number, binding?:ExecutionTaskBinding) {
     if (!this.codexGateway) return undefined;
     const socket = await this.executionSocket(deviceId, taskId, installationId);
     if (!this.states.get(socket)?.capabilities.has("codex_gateway_v1")) throw new Error("请升级 ONE 启动器后使用统一执行接口；不会切换到个人 Codex 账号");
@@ -128,6 +136,7 @@ export class OneKeyPresence {
     if (!task) throw new Error("执行任务不存在");
     assertExecutionDispatchRound(task, round);
     if (executionTerminal(task.status)) throw new OneKeyPresenceError('执行已停止或结束，不再启动本机操作');
+    if(binding)checkContinuationBinding(task,binding);
     return this.codexGateway(task);
   }
 
@@ -632,7 +641,7 @@ export class OneKeyPresence {
     const round = expectedRound ?? task.reportRound ?? 0;
     assertExecutionDispatchRound(task, round);
     const taskBinding=executionTaskBinding(task,true);
-    const gateway = await this.gatewayConfiguration(taskId, deviceId, installationId, round);
+    const gateway = await this.gatewayConfiguration(taskId, deviceId, installationId, round, taskBinding);
     await this.sendToDevice(deviceId, taskId, installationId, { type: "execution_continue", taskId, instruction, round, gateway,taskBinding },handoff);
   }
 
@@ -1003,6 +1012,10 @@ export class OneKeyPresence {
       const projectKey=executionProjectKey(db,task);
       this.requireProjectSupport(socket,projectKey);
       const binding=payload.taskBinding as ExecutionTaskBinding|undefined;
+      if(payload.type==='execution_continue'){
+        if(!this.states.get(socket)?.capabilities.has('task_directory_binding_v1'))throw new OneKeyPresenceError('请升级 ONE 启动器后再继续。','ONE_KEY_UPGRADE_REQUIRED');
+        checkContinuationBinding(task,binding);
+      }
       if(binding&&(binding.projectKey!==projectKey||binding.targetName!==task.targetName))throw new OneKeyPresenceError('项目的工作文件夹已变化，请回到原对话核对。');
       if(projectKey){
         if(!binding&&task.targetName)throw new OneKeyPresenceError('项目的工作文件夹尚未确认。');
@@ -1020,6 +1033,7 @@ export class OneKeyPresence {
           const device = database.oneKeyDevices.find(d => d.id === deviceId && d.status === 'active');
           if (!active || !device || active.workspaceId !== device.workspaceId || active.userId !== device.userId
             || executionTerminal(active.status) || (active.reportRound ?? 0) !== payload.round) throw new OneKeyPresenceError('执行已停止或轮次已变更');
+          if(payload.type==='execution_continue')checkContinuationBinding(active,binding);
           if(executionProjectKey(database,active)!==projectKey||active.targetName!==task.targetName)
             throw new OneKeyPresenceError('项目的工作文件夹已变化，请回到原对话核对。');
           // Only the wire payload receives this turn's limited source excerpts.
@@ -1094,8 +1108,10 @@ export class OneKeyPresence {
       if (executionTerminal(task.status)) return;
       const timestamp = new Date().toISOString();
       // Continuation metadata is an exact identifier, never a display excerpt.
-      if (typeof message.providerThreadId==='string'&&message.providerThreadId&&message.providerThreadId.length<=1024&&!/[\x00-\x20\x7f]/.test(message.providerThreadId)) task.providerThreadId = message.providerThreadId;
-      if (typeof message.targetName==='string'&&message.targetName&&message.targetName.length<=4096&&!/[\x00-\x1f\x7f]/.test(message.targetName)) task.targetName = message.targetName;
+      // Progress frames can establish a missing binding, never silently
+      // retarget a subsequent turn, even on the same computer and round.
+      if (!task.providerThreadId&&validExecutionThread(message.providerThreadId)) task.providerThreadId = message.providerThreadId;
+      if (!task.targetName&&validExecutionFolder(message.targetName)) task.targetName = message.targetName;
       if (message.status === "selecting_target") task.status = "selecting_target";
       if (message.status === "running") { task.status = "running"; task.startedAt ??= timestamp; task.lastError = undefined; }
       if (kind === "message" && text) task.finalResponse = text;

@@ -226,12 +226,12 @@ export function MethodLibraryDialog({opening,api,tasks,close,changed}:Props){
      <span><strong>{t.title}</strong><small>{date(t.updatedAt)}</small></span><ChevronRight size={16} aria-hidden="true"/>
     </button>
    </li>)}</ul>
-   <p className="method-muted">没找到？也可在任务记录中打开原成果，选择「保存做法」。</p>
+   <p className="method-muted">没找到？打开原对话，在成果下方选择「保存做法」。</p>
   </>;
   const selectedTask=tasks.find(t=>t.id===task);
   return <>
    {selectedTask?<h3>{selectedTask.title}</h3>:null}
-   {loadingError?null:!candidates?<p role="status">正在核对这件事的成果…</p>:!candidates.length?<p>还没找到可以单独保存的做法。请先在原任务里确认成果是否已经交付。</p>:<>
+   {loadingError?null:!candidates?<p role="status">正在核对这件事的成果…</p>:!candidates.length?<p>还没找到可以单独保存的做法。请先在原对话里确认成果是否已经交付。</p>:<>
     <p className="method-muted">{intent?.action==='remember'?'只存这套做法，等你选用时再用。想在同类工作中一直沿用某些习惯，可以单独设置偏好。':'只保留方法和验收要求。原文件、价格和权限不带入下次任务。'}</p>
     <ul>{candidates.map((candidate,index)=><li key={candidate.version} className="method-choice">
      <strong>{candidates.length>1?`${index+1}. `:''}{candidate.method?.name??candidate.name}</strong>

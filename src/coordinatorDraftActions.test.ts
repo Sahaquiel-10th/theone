@@ -33,7 +33,7 @@ function fixture(){
   const context={
     coordinatorDrafts,restoreSequence:{current:0},restoreContext,restoreContextRef:{current:{...restoreContext}},
     currentDraftRef:{current:composer},selectedFeaturesRef:features,restoredCoordinatorSubmission:{current:null as CoordinatorSubmission|null},
-    React:{createElement:(_:unknown,props:object)=>props},CoordinatorConversation:1,renderCoordinatorRecovery:()=>{},
+    React:{createElement:(_:unknown,props:object)=>props},CoordinatorConversation:1,renderCoordinatorRecovery:()=>{},mainTurns:()=>[],replyControls:()=>null,
     requestAnimationFrame:()=>{},view:'chat',preview:{state:{dialogue:[original],tasks:[]}},
     confirm:(prompt:string)=>{confirmations.push(prompt);return state.accept;},
     setError:(s:string)=>state.error=s,setContent:(s:string)=>composer.content=s,

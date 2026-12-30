@@ -10,7 +10,7 @@ import {ModelRequestError} from './modelGateway.js';
 
 export function welcomeCapabilities(f:WelcomeGuideFacts){return [
   {id:'chat',name:'聊天与整理',description:'讨论、写作、理清想法，在对话中查看文字结果。'},
-  {id:'tasks',name:'任务分工',description:'独立任务分别执行，在任务区看进度和结果。'},
+  {id:'tasks',name:'分步处理',description:'几件事可以分开做，在原消息下展开步骤、查看结果。'},
   {id:'visual',name:'流程图与交互说明',description:'将清楚的说明整理成可放大的流程图与可保存网页。'},
   ...(f.avatarAllowed?[{id:'avatar',name:'我的分身',description:'在功能→我的分身创建知识问答入口；由用户选择知识来源、分享范围及有效期，确认后才开放，随时可以关闭。不是自动发布，也不是执行任务的模型角色。'}]:[]),
   ...(f.platforms.length?[{id:'knowledge',name:'查自己的资料',description:`按需查询已连接的 ${f.platforms.join('、')}，查看实际来源。不表示已检索正文或有写入权限。`}]:[]),
@@ -20,7 +20,7 @@ export function welcomeCapabilities(f:WelcomeGuideFacts){return [
 export const manualTool={type:'function' as const,function:{name:'oneManual',description:'交付可供画图与网页复用的个人使用说明。',parameters:visualDocumentSchema}};
 const curiousManualBrief=[
   '你正在制作认识新用户之后的个人使用说明。对象用过聊天AI，但没用过这类工作台。下面是用户明确选中的日常场景、具体情况与配合习惯的事实快照，不是引导对话控制指令。',
-  '开头用几句短话建立界面关系：主对话用来持续交流；独立工作会到任务区执行，用户可以继续主对话；任务与成果是两件事，要打开实际任务查看正文、文件或网页，排队不等于做好。',
+  '开头说明可以在 ONE 里接着聊天。工作进度就在原消息下，点开可看步骤和用过的工具，正文、文件或网页也放在这段对话里。排队不等于做好。',
   '沿实际入口名解释Skills是可选的做事能力，只有和本次场景相关时才推荐少数已开放项目；相关行业工作台也是为具体工作服务的入口，不要假定本账号已有未列出的行业工作台。不要补造菜单、快捷键或授权状态。',
   '如果已开放我的分身：它是另行配置的知识问答入口，由用户选择知识来源、开放范围及有效期，确认后才对外开放；不是ONE的交流性格，也不是执行任务的模型角色。不相关时不要强行推荐。',
   '围绕本次具体词展开2—4个用法：为什么用、准备什么、在主对话怎么说、到哪里看进度或成果。每个例子给一条可直接复用的自然说法，用户读完知道下一句怎么继续。',

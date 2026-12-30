@@ -52,8 +52,8 @@ export function FollowUpList({items,onOpen,onChange,archiveFor,shelving=false,se
       }
       await onChange(item,disposition);
       setLast(disposition==='closed'?item:undefined);
-      if(disposition!=='closed')setReceipt(disposition==='active'?'已放回任务动态，原任务没有重新执行。':'提醒已收起，可在下方「已收起的提醒」里放回。');
-    }catch(e){setError(disposition==='archive'&&e instanceof Error?e.message:'这条跟进还没更新，请打开原任务核对最新进展。');}
+      if(disposition!=='closed')setReceipt(disposition==='active'?'已恢复提醒，之前的操作没有重新执行。':'提醒已收起，可在下方「已收起的提醒」里放回。');
+    }catch(e){setError(disposition==='archive'&&e instanceof Error?e.message:'这条跟进还没更新，请打开原对话核对最新进展。');}
     finally{setBusy('');lock.current=false;}
   }
   if(!items.length&&!last&&!error)return null;
@@ -64,7 +64,7 @@ export function FollowUpList({items,onOpen,onChange,archiveFor,shelving=false,se
         <strong>{item.title}</strong><span>{followUpLabel(item.state)}{item.disposition==='shelved'?' · 已收起':''}</span><ArrowUpRight size={15} aria-hidden="true"/>
       </button>
       <div>
-        <button type="button" disabled={!!busy||shelving} onClick={()=>void change(item,item.disposition==='shelved'?'active':'shelved')}>{item.disposition==='shelved'?'放回任务动态':'收起提醒'}</button>
+        <button type="button" disabled={!!busy||shelving} onClick={()=>void change(item,item.disposition==='shelved'?'active':'shelved')}>{item.disposition==='shelved'?'恢复提醒':'收起提醒'}</button>
         <button type="button" disabled={!!busy||shelving} title="只结束本轮提醒，已有成果和记录保留" aria-label={`结束跟进：${item.title}`} onClick={()=>void change(item,'closed')}>结束跟进</button>
         {archiveFor(item.taskId)?<button type="button" title="归档" aria-label={`归档：${item.title}`} disabled={!!busy||shelving} onClick={()=>void change(item,'archive')}><Archive size={15} aria-hidden="true"/></button>:null}
       </div>

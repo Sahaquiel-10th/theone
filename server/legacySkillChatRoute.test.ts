@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {ExecutionContinuationError} from './executionEligibility.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -40,7 +41,7 @@ async function harness(t:test.TestContext,options:{values?:Partial<OfficialFeatu
   const keyAuth=[(req:Request,res:Response,next:NextFunction)=>{req.workspaceId=String(req.headers['x-test-workspace']??'wa');req.user=db.users.find(user=>user.id===(req.headers['x-test-user']??'a'));res.locals.requestId=`request-${++sequence}`;next();}];
   class NoMatchError extends Error {}
   const attachment=options.summarize?{id:'file',workspaceId:'wa',userId:'a',kind:'document',originalName:'真实输入.txt',extractedText:'text',size:4}:undefined;
-  const deps={...skills,...operations,initializeCompanion,companionPrompt,app,keyAuth,asyncRoute:(handler:(req:Request,res:Response)=>Promise<unknown>)=>(req:Request,res:Response,next:NextFunction)=>{Promise.resolve(handler(req,res)).catch(next);},store,FeatureConfigError,BetaInputError,attachmentMaxFiles:5,attachmentMaxBytes:200e6,attachmentContextChars:24000,chatHistoryMessages:12,
+  const deps={ExecutionContinuationError,...skills,...operations,initializeCompanion,companionPrompt,app,keyAuth,asyncRoute:(handler:(req:Request,res:Response)=>Promise<unknown>)=>(req:Request,res:Response,next:NextFunction)=>{Promise.resolve(handler(req,res)).catch(next);},store,FeatureConfigError,BetaInputError,attachmentMaxFiles:5,attachmentMaxBytes:200e6,attachmentContextChars:24000,chatHistoryMessages:12,
     requiredString:(value:unknown)=>{if(typeof value!=='string'||!value.trim())throw new Error('required');return value.trim();},availablePowerMicros,selectConversationAttachments:()=>({current:attachment?[attachment]:[],context:attachment?[attachment]:[],omittedCount:0}),fullDocumentIntent:()=>false,hasImageGenerationIntent:()=>false,
     resolveAiTask:(_settings:unknown,_models:unknown,id:string)=>({model:structuredClone(model),version:1,values:{tools:id==='orchestrator'?['knowledge_search']:[],toolDescriptions:{},maxSteps:4}}),uid:(prefix:string)=>`${prefix}-${++sequence}`,now:()=>new Date().toISOString(),attachmentSummary:(item:unknown)=>item,completeOnboardingOnChat:()=>{},messageRecord:(message:Message,scope:Record<string,string>)=>({...message,...scope}),titleFrom:(text:string)=>text.slice(0,32),
     confirmKeyBeforeModel:async()=>{proofs++;},knowledgePolicy:()=>({required:false,declined:false}),publicSearchPermitted:()=>false,explicitlyNeedsPublicSearch:()=>false,

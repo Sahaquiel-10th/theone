@@ -11,6 +11,7 @@ import {notionWriteAcknowledged,notionDeliveryConfirmed} from './notionCompletio
 import {workflowProgress} from './taskWorkflow.js';
 import type {WorkRun} from './coordinatorTypes.js';
 import {currentCodexGatewayFailure} from './codexGatewayFailure.js';
+import {safePublicUrl} from './publicSearch.js';
 import {workflowModelDiagnostic} from './workflowModelDiagnostics.js';
 
 export type TaskResultScope = { workspaceId: string; userId: string };
@@ -209,6 +210,28 @@ export function taskResultIsLatestAttempt(db:Database,scope:TaskResultScope,resu
   const latest=latestAttemptSources(db,scope).get(result.taskId);
   return latest?.source===result.source&&latest.sourceId===result.sourceId&&latest.round===result.round;
 }
+/** Owner-facing result only. Never forward the raw message, attachment paths,
+ * reference payloads, or an image URL supplied by a model. */
+export function conversationResultMessage(db:Database,scope:TaskResultScope,task:Conversation,operation:ChatOperation):Message|undefined{
+  const run=operation.workRun;
+  if(!run?.resultMessageId||!own(operation,scope)||!own(task,scope)||operation.conversationId!==task.id||task.archived||task.coordinatorMain)return;
+  const result=task.messages.find(message=>message.id===run.resultMessageId&&message.role==='assistant');
+  if(!result||result.requestId&&result.requestId!==operation.requestId)return;
+  const attachments = ownedFiles(db, scope, task, result);
+  const imageFile = result.imageUrl&&db.attachments.find(file => own(file, scope) && file.kind === 'image'
+    && result?.imageUrl === `/api/attachments/${file.id}/content`
+    && (file.conversationId === task.id || file.sharedConversationIds?.includes(task.id)));
+  const imageUrl = imageFile ? `/api/attachments/${imageFile.id}/content` : undefined;
+  if (imageFile && !attachments.some(a => a.id === imageFile.id)) attachments.push(publicFile(imageFile));
+  const {id,content,createdAt,finishReason,requestId,attachmentWarning}=result;
+  const sources=result.sources?.flatMap(source=>{
+    const url=safePublicUrl(source.url);
+    if(!url||typeof source.title!=='string'||typeof source.snippet!=='string')return [];
+    if([...new URL(url).searchParams.keys()].some(key=>/^(?:key|api[-_]?key|password|(?:access[-_]?)?token|secret|signature|x-amz-signature)$/i.test(key)))return [];
+    return [{url,title:source.title,snippet:source.snippet}];
+  });
+  return {id,role:'assistant',content,createdAt,finishReason,requestId,attachmentWarning,imageUrl,attachments,...(sources?.length?{sources}:{})};
+}
 function cloudResult(db: Database, scope: TaskResultScope, operation: ChatOperation, max: number): TaskResultReceipt | undefined {
   const run = operation.workRun, task = ownedTask(db, scope, operation.conversationId);
   if (!run || !task || !terminal.has(run.state)) return;
@@ -216,15 +239,9 @@ function cloudResult(db: Database, scope: TaskResultScope, operation: ChatOperat
   const finalizing=selectedNotionVerification(operation)||operation.status==='pending'&&run.failureCode==='notion_verification_pending';
   const checking=run.notionReceipt?.state!=='verified'&&['scheduled','checking'].includes(run.notionReceipt?.verification?.state??'');
   if(finalizing&&run.state!=='completed'||checking&&!deliveryConfirmed)return;
-  const result = task.messages.find(message => message.id === run.resultMessageId && message.role === 'assistant');
-  const attachments = ownedFiles(db, scope, task, result);
-  const imageFile = db.attachments.find(file => own(file, scope) && file.kind === 'image'
-    && result?.imageUrl === `/api/attachments/${file.id}/content`
-    && (file.conversationId === task.id || file.sharedConversationIds?.includes(task.id)));
-  const imageUrl = imageFile ? `/api/attachments/${imageFile.id}/content` : undefined;
+  const result=conversationResultMessage(db,scope,task,operation),attachments=result?.attachments??[],imageUrl=result?.imageUrl;
   const guideFile = run.welcomeGuide && attachments.find(summary => db.attachments.some(file => own(file, scope)
     && file.id === summary.id && file.kind === 'image' && file.status === 'ready' && file.welcomeGuide));
-  if (imageFile && !attachments.some(a => a.id === imageFile.id)) attachments.push(publicFile(imageFile));
   let outcome: TaskResultOutcome = run.state === 'completed' ? (run.resultOutcome ?? 'returned')
     : run.state === 'failed' && (run.resultOutcome === 'partial' || run.resultOutcome === 'needs_input') ? run.resultOutcome
     : run.state as TaskResultOutcome;
@@ -295,6 +312,25 @@ function localResult(db: Database, scope: TaskResultScope, execution: ExecutionT
     resultMessageId: persisted?.id, attachments: [],
     location: clip(execution.targetName, 500) || undefined, round, reported, reviewed: execution.noticeReadRound === round };
 }
+// Only show the native answer belonging to this exact user turn. A later
+// local follow-up has its own input and must never overwrite the first one.
+export function localConversationDelivery(db:Database,scope:TaskResultScope,chat:Conversation,inputMessageId:string){
+  if(!own(chat,scope)||chat.archived||chat.coordinatorMain)return;
+  const matches=(db.executionTasks??[]).filter(t=>own(t,scope)&&t.conversationId===chat.id&&t.sourceMessageId===inputMessageId);
+  if(matches.length!==1)return;
+  const task=matches[0];
+  if((task.reportRound??0)!==0)return;
+  const receipt=localResult(db,scope,task,1200);
+  if(!receipt?.resultMessageId||executionDeliveryPending(task))return;
+  const stored=chat.messages.find(m=>m.role==='assistant'&&m.id===receipt.resultMessageId);
+  if(!stored||!db.messages.some(m=>own(m,scope)&&m.conversationId===chat.id&&m.role==='assistant'&&m.id===stored.id&&m.content===stored.content))return;
+  const content=task.finalResponse?.trim();
+  if(!content||executionAnswerMissing(content))return;
+  const message:Message={id:stored.id,createdAt:stored.createdAt,role:'assistant',content};
+  return {message,receipt,reportId:task.reportedRound===0?task.reportMessageId:undefined,
+    state:task.status,tool:task.provider==='codex'?'Codex':'本机执行'};
+}
+
 function allResults(db: Database, scope: TaskResultScope, max: number) {
   authorize(db, scope);
   return [...(db.chatOperations ?? []).filter(o => own(o, scope)).flatMap(o => cloudResult(db, scope, o, max) ?? []),
@@ -399,7 +435,7 @@ export function shelveTaskFollowUps(db:Database,scope:TaskResultScope,input:unkn
 export function setTaskFollowUp(db:Database,scope:TaskResultScope,taskId:string,input:unknown){
   authorize(db,scope);
   const task=ownedTask(db,scope,taskId);
-  if(!task)throw new TaskResultInboxError('任务不可用，请返回任务记录查看。',404);
+  if(!task)throw new TaskResultInboxError('这段对话暂时不可用，请从会话管理器查找。',404);
   const {receiptId,disposition}=(input??{}) as {receiptId?:unknown;disposition?:unknown};
   if(typeof receiptId!=='string'||!receiptId||typeof disposition!=='string'||
       !['active','shelved','closed'].includes(disposition)||Object.keys(input as object).sort().join(',')!=='disposition,receiptId')

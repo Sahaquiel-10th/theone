@@ -12,7 +12,7 @@ import {api as defaultApi} from './oneApi';
 export const welcomeBenefits=[
   {title:'用自己的资料找答案',description:'需要时查找已连接的资料，保留引用。'},
   {title:'把想法变成内容',description:'写文章、理方案、做分析，直接说要求。'},
-  {title:'把工作交出去',description:'任务区能看进度，做好再来看看。'},
+  {title:'把工作交出去',description:'进度和成果都留在原对话里。'},
   {title:'在电脑上交付',description:'本机就绪并选好工作区后，可以创建文件。'}
 ];
 const StoryOnboardingPreview=lazy(()=>import('./StoryOnboardingPreview'));

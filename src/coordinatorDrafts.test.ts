@@ -34,7 +34,7 @@ test('topic conflict copy survives a fresh read of the scoped draft without trus
   const restored=coordinatorDialogue({...display,failureReply:null});
   assert.deepEqual(restored,live);assert.equal(restored.length,2);
   assert.equal(restored[0].restoreOperationId,original.operationId);
-  assert.match(restored[1].text,/换话题.*没有发出.*放回输入框.*任务记录.*req-topic/);
+  assert.match(restored[1].text,/换话题.*没有发出.*放回输入框.*会话管理器.*req-topic/);
   assert.doesNotMatch(restored[1].text,/PRIVATE_RAW_ERROR|没能正确提交/);
 });
 test('storage uses a whitelist and cannot acquire credentials, bodies or extra approval fields',t=>{

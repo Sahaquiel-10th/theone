@@ -61,7 +61,8 @@ test('member state and plan comparison are separate; explanation remains keyboar
 test('main composer integrates keyboard picker and displays an explicit bound task',()=>{
   const source=readFileSync(new URL('./main.tsx',import.meta.url),'utf8');
   assert.match(source,/featurePicker\.keyDown\(event\)/);
-  assert.match(source,/发送到任务：/);
+  assert.match(source,/补充给 /);
+  assert.match(source,/取消关联/);
   assert.match(source,/回到主对话/);
   assert.match(source,/AccountPreferencesLayout section=\{section\}/);
   assert.match(readFileSync(new URL('./AccountPreferencesLayout.tsx',import.meta.url),'utf8'),/id:'device',label:'本机执行'/);

@@ -41,7 +41,7 @@ test('project conversations expose one actions button, with archive protected by
   assert.match(sheet,/归档对话/);
   assert.doesNotMatch(sheet,/确认归档|删除/);
   const confirm=render({kind:'archive',chat});
-  assert.match(confirm,/任务记录 → 查看归档/);
+  assert.match(confirm,/「已归档」/);
   assert.match(confirm,/确认归档/);
   assert.match(render(undefined,{feedback:{message:'对话已归档',chat:{...chat,archived:true}}}),/查看归档/);
 });

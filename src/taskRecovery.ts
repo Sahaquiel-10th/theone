@@ -13,15 +13,15 @@ export function notionVerificationPresentation(receipt:NotionReceiptView,reviewW
   if(integrity?.state==='missing'){
    const indexes=integrity.missingBlockIndexes?.filter(index=>Number.isInteger(index)&&index>0).slice(0,5)??[];
    const detail=indexes.length?`第 ${indexes.join('、')} 段内容在回读页面中尚未找到。`:'部分原稿内容在回读页面中尚未找到。';
-   return {active:false,canVerify:true,message:`文章已保存。${detail}完整原稿可以在任务里查看。`};
+   return {active:false,canVerify:true,message:`文章已保存。${detail}完整原稿可以在原对话里查看。`};
   }
-  if(integrity?.title==='different')return {active:false,canVerify:true,message:'文章已保存。页面标题与原稿标题不同，完整原稿可以在任务里查看。'};
-  if(integrity?.title==='unavailable')return {active:false,canVerify:true,message:'文章已保存。本次读取没有取得页面标题，完整原稿可以在任务里查看。'};
+  if(integrity?.title==='different')return {active:false,canVerify:true,message:'文章已保存。页面标题与原稿标题不同，完整原稿可以在原对话里查看。'};
+  if(integrity?.title==='unavailable')return {active:false,canVerify:true,message:'文章已保存。本次读取没有取得页面标题，完整原稿可以在原对话里查看。'};
   if(integrity?.state==='covered')return {active:false,canVerify:false,message:'文章已保存，正文内容已检查齐全。'};
   if(active)return {active:true,canVerify:false,message:'文章已保存。后台正在检查内容完整性，你可以先看文章。'};
-  if(integrity?.state==='inconclusive')return {active:false,canVerify:true,message:'文章已保存。本次暂未确认内容完整性，完整原稿可以在任务里查看。'};
+  if(integrity?.state==='inconclusive')return {active:false,canVerify:true,message:'文章已保存。本次暂未确认内容完整性，完整原稿可以在原对话里查看。'};
   if(receipt.state==='verified')return {active:false,canVerify:false,message:'文章已保存，正文内容已检查齐全。'};
-  return {active:false,canVerify:true,message:'文章已保存。后台暂未确认内容完整性，完整原稿可以在任务里查看。'};
+  return {active:false,canVerify:true,message:'文章已保存。后台暂未确认内容完整性，完整原稿可以在原对话里查看。'};
  }
  if(receipt.state==='verified')return {active:false,canVerify:reviewWorkflow,message:reviewWorkflow?'Notion 正文已核对一致，其余任务步骤仍需核对。点“核对任务进度”，我会检查已有结果，不会重新执行或写入。':'Notion 保存结果已回读核对。'};
  if(receipt.delivery==='not_sent')return {active:false,canVerify:false,message:'这次保存还没有发出。请先检查 Notion 的连接和权限，再告诉我继续；不会自动重发保存请求。'};
@@ -113,9 +113,9 @@ export function taskRecovery(jobs: { id: string; state: string; kind?: string;fa
   if (latest.state === 'prepared') return { kind: 'review_local', message: '请先查看本机执行回执；确认已完成的修改后，再从本机执行入口继续。' };
   if (latest.state === 'completed') return { kind: 'none', message: '最新一轮已有结果，请查看结果或提出新的修改要求。' };
   if (latest.state==='queued'&&(latest.notionTarget||latest.kind==='image')) return {kind:'resume',sourceJobId:latest.id,message:'最新要求尚未开始。确认后只启动这一条，较早待办保留历史，不再执行。'};
- if (latest.notionTarget&&!knownNotWritten&&!notionDeliveryAvailable(latest.notionReceipt)) return { kind: 'review_notion', message: '本轮不会自动重复写入。请核对 Notion 原页面；需要继续时在此任务提出新的修改要求，再确认启动。' };
+ if (latest.notionTarget&&!knownNotWritten&&!notionDeliveryAvailable(latest.notionReceipt)) return { kind: 'review_notion', message: '本轮不会自动重复写入。请核对 Notion 原页面；需要继续时在原对话提出新的修改要求，再确认启动。' };
   if(latest.kind==='image'&&latest.welcomeManual){const welcomeStep=latest.welcomeImageAttachmentId?'page':latest.welcomeManual.document?'image':'manual';return {kind:'review_image',welcomeStep,message:welcomeStep==='manual'?'说明还没有整理好，图片尚未生成。可以从这一步继续，不重跑其他任务。':welcomeStep==='image'?'说明已经整理好了，图片还没有交付。继续时会复用说明，只补后面的步骤。':'说明和图片都在。可以继续整理网页，不会重新画图。'};}
   if (latest.kind === 'image') return { kind: 'review_image', message: '请先查看本轮图片和用量记录。确需重新生成时，在主对话明确提出“重新生成图片”，将产生新用量。' };
-  if (!['queued', 'failed', 'cancelled', 'interrupted'].includes(latest.state)) return { kind: 'none', message: '请刷新任务状态后查看下一步。' };
+  if (!['queued', 'failed', 'cancelled', 'interrupted'].includes(latest.state)) return { kind: 'none', message: '请刷新原对话，查看下一步。' };
   return { kind: 'retry', sourceJobId: latest.id, message: '原话和附件仍在。重新处理只执行最新要求；较早待办保留在历史中。' };
 }

@@ -103,6 +103,7 @@ import { accountInScope } from './betaProfile.js';
 import { handbookGuide,handbookInstruction, handbookTitle, isOnboardingImageOperation,usesWelcomeManual, type OnboardingImageInput } from './onboardingHandbook.js';
 import { assertCurrentTopic, coordinatorTopicContext, currentTopicId, startCoordinatorTopic } from './coordinatorTopic.js';
 import { coordinatorHistoryPage } from './coordinatorHistory.js';
+import {adjacentMainRun,canStopConversationJob,completedToolNames,conversationRunRoots,conversationRunTurns,delegatedOrigin,localWork} from './conversationTurns.js';
 import {OneKeyPresenceError} from './oneKeyPresence.js';
 import {welcomeManualConfig,welcomeManualMessages,manualBillingInput,manualTool,parseWelcomeManual,welcomeManualImagePrompt,welcomeRetryPower,callWelcomePlanner} from './welcomeManual.js';
 import {visualTool} from './visualTools.js';
@@ -141,6 +142,17 @@ const concurrentWorkersPerOwner = 2;
 class WorkflowRecoveryPending extends Error {}
 function ownerWorkflowProgress(db:Database,s:WorkScope,operation:ChatOperation){
   const view=publicWorkflowProgress(operation.workRun,{...s,operationId:operation.id});if(!view)return;
+  if(operation.workRun?.state==='cancelled'){
+    // Keep durable execution evidence for later review. A stopped job's
+    // presentation must not advertise its old wake or an active next step.
+    view.phase=view.steps.some(step=>step.state==='completed')?'partial':'failed';
+    view.next='这一轮已停止，不会自动重试。';
+    view.steps=view.steps.map(step=>step.state==='completed'?step:{
+      id:step.id,title:step.title,
+      state:step.state==='queued'||step.state==='skipped'||step.waitingFor==='inputs'?'skipped':'failed',
+      summary:'已停止',
+    });
+  }
   try{assertSources(db,s,operation.workRun!.sources);verifyCredentialBindings(db,s,operation.workRun!.credentials);return view;}
   catch{return {...view,steps:view.steps.map(step=>({...step,resultAvailable:undefined}))};}
 }
@@ -188,7 +200,6 @@ function pageTaskLinks(db: Database, scope: WorkScope, mainId: string | undefine
     return [...ids].filter(id => owned.has(id)).map(taskId => ({ messageId, taskId }));
   });
 }
-const localWork=(run:WorkRun|undefined)=>Boolean(run&&(run.executionMode==='local'||run.localExecution||run.state==='prepared'||run.expectedOutput==='local_file'||run.failureCode==='task_local_not_started'));
 function assertLocalBinding(binding:WorkRun['localExecution'],device:LocalDispatchDevice|undefined,readiness?:LocalDeviceReadiness){
   if(!binding||!device||binding.deviceId!==device.deviceId||!binding.installationId||binding.installationId!==device.installationId)
     throw new CoordinatorLocalError('local_binding_changed',409);
@@ -317,7 +328,7 @@ function taskRecoveryView(db:Database,s:WorkScope,task:Conversation,jobs:ChatOpe
 }
 // Legacy budget fields remain for immutable receipt compatibility, not spending limits.
 function budget(value: unknown, fallback = 0.5) {
- const n=value??fallback;if(typeof n!=='number'||!Number.isFinite(n)||n<.001||n>10)throw new CoordinatorError('旧版任务参数无效，请重新打开任务',400);return n;
+ const n=value??fallback;if(typeof n!=='number'||!Number.isFinite(n)||n<.001||n>10)throw new CoordinatorError('旧版任务参数无效，请重新打开对话',400);return n;
 }
 function text(value: unknown, max: number, label: string) {
   if (typeof value !== "string" || !value.trim() || value.length > max)
@@ -468,7 +479,7 @@ function assertWork(
 ) {
   assertWorkBindings(db,s,job,cid);
   const current = db.chatOperations?.find((o) => o.id === id && own(o, s));
-  if (current?.workRun?.state !== "running")
+  if (current?.workRun?.state !== "running" || current.status!=='pending' || current.executionCancelled || current.conversationId!==cid)
     throw new CoordinatorError("任务已停止");
   if(current.workRun.knowledgeContext!==undefined)resolveWorkflowKnowledgeInputs(current,db.chatOperations??[],knowledgeContinuationIds(db,s,cid));
 }
@@ -510,7 +521,7 @@ export class CoordinatorService {
   private scheduleRecoveryWake(s:WorkScope,id:string,verifyKey:()=>Promise<void>,nextAt:string){
     const at=Date.parse(nextAt);if(!Number.isFinite(at))return;
     const key=JSON.stringify([s.workspaceId,s.userId,id]),previous=this.recoveryWakes.get(key);
-    if(previous&&previous.at<=at)return;
+    if(previous&&previous.at<at)return;
     if(previous)clearTimeout(previous.timer);
     const timer=setTimeout(()=>{this.recoveryWakes.delete(key);void this.resume(s,verifyKey).catch(()=>{});},Math.max(25,Math.min(120000,at-Date.now())));
     timer.unref?.();this.recoveryWakes.set(key,{at,timer});
@@ -527,8 +538,37 @@ export class CoordinatorService {
       if(!op)throw new CoordinatorError('消息不存在',404);
       if(op.status!=='pending')return {status:op.status};
       op.status='interrupted';op.failure={code:'stopped',stage:'planning',outcome:'unknown'};op.updatedAt=at();
-      return {status:'interrupted', taskId:op.dispatchedTaskId, message:'已停止后续回复和分派；已经交出的任务需在任务区单独停止，已产生的用量仍保留。'};
+      return {status:'interrupted', taskId:op.dispatchedTaskId, message:'已停止本次回复。已经开始的工作可以在原消息下分别停止，已产生的用量仍保留。'};
     });
+  }
+  /** Stop just this submission. A delayed click must not affect a newer job,
+   * an unrelated queued follow-up, or a local executor awaiting a receipt. */
+  async cancelJob(s:WorkScope,id:string,jobId:string,expected:unknown,verifyKey:()=>Promise<void>){
+    await verifyKey();
+    const input=expected as {inputMessageId?:unknown;originMessageId?:unknown;topicId?:unknown}|undefined;
+    if(!input||typeof input.inputMessageId!=='string'||!input.inputMessageId)throw new CoordinatorError('请刷新对话，再停止这一轮。',400);
+    await this.store.mutate(d=>{
+      const task=taskOf(d,s,id);
+      const op=d.chatOperations?.find(o=>own(o,s)&&o.conversationId===id&&o.id===jobId&&o.workRun);
+      const run=op?.workRun;
+      if(!op||!run)throw new CoordinatorError('这一轮不存在。',404);
+      if(run.inputMessageId!==input.inputMessageId||!task.messages.some(m=>m.id===run.inputMessageId&&m.role==='user'))
+        throw new CoordinatorError('这条消息已经变化，请刷新对话后再试。',409);
+      if(input.originMessageId!==undefined||input.topicId!==undefined){
+        const root=conversationRunRoots(d,s,new Set([id])).get(op.id);
+        const origin=root?.workRun&&delegatedOrigin(d,s,root.workRun);
+        if(!origin||origin.messageId!==input.originMessageId||origin.topicId!==input.topicId||(task.topicId??'')!==origin.topicId)
+          throw new CoordinatorError('原对话已变化，请刷新后再试。',409);
+      }
+      if(op.executionCancelled&&run.state==='cancelled')return;
+      if(!canStopConversationJob(task,op))throw new CoordinatorError('这一轮的进度已变化，请刷新对话查看最新结果。',409);
+      op.executionCancelled=true;op.status='interrupted';op.updatedAt=task.updatedAt=at();
+      run.state='cancelled';run.retryProgress=undefined;run.unread=false;run.dependencyBlocked=undefined;
+      run.userReport='这一轮已停止，已发出的操作不会自动撤销。';
+    });
+    const key=JSON.stringify([s.workspaceId,s.userId,jobId]),wake=this.recoveryWakes.get(key);
+    if(wake){clearTimeout(wake.timer);this.recoveryWakes.delete(key);}
+    return {ok:true,taskId:id,jobId,state:'cancelled' as const};
   }
   async cancelTask(s: WorkScope, id: string, verifyKey: () => Promise<void>) {
     await verifyKey();
@@ -707,7 +747,14 @@ export class CoordinatorService {
     this.notionChecks.set(scopeKey,check);
     try{await check;}finally{if(this.notionChecks.get(scopeKey)===check)this.notionChecks.delete(scopeKey);}
   }
-  async state(s: WorkScope, page = 1, verifyKey?:()=>Promise<void>) {
+  private pageTurns(db:Database,s:WorkScope,c:Conversation|undefined,messages:Message[]){
+    return conversationRunTurns(db,s,c,messages,{
+      workflow:op=>ownerWorkflowProgress(db,s,op),
+      notion:op=>publicNotionReceipt(op.workRun?.notionReceipt,Boolean(notionLinkRecoveryOffer(db,s,op)),op.id),
+      recovery:(task,jobs)=>taskRecoveryView(db,s,task,jobs,this.active),
+    });
+  }
+  async state(s: WorkScope, page = 1, verifyKey?:()=>Promise<void>, watch?:unknown) {
     if(verifyKey)void this.resume(s,verifyKey).catch(()=>{});
     await this.deliverIdleTaskResults(s);
     const db = await this.store.read();
@@ -748,6 +795,13 @@ export class CoordinatorService {
         unreadCount: unread.filter(result => result.taskId === task.id).length };
     });
     const currentPage = coordinatorHistoryPage(c);
+    // A watch is only a display cursor within the authenticated owner's main
+    // conversation. It cannot supply a task, a workspace, or a reply.
+    const watched=new Set(typeof watch==='string'&&watch.length<=2064
+      ?watch.split(',').slice(0,16).filter(id=>/^[a-zA-Z0-9_-]{1,128}$/.test(id)):[]);
+    const turnInputs=watched.size&&c
+      ?[...currentPage.messages,...c.messages.filter(m=>m.role==='user'&&m.id&&watched.has(m.id))]
+      :currentPage.messages;
     return {
       pendingOperationId: (db.chatOperations ?? []).find(
         (o) =>
@@ -756,6 +810,7 @@ export class CoordinatorService {
           o.requestId.startsWith("coord_"),
       )?.operationId,
       links: pageTaskLinks(db, s, c?.id, currentPage.messages),
+      turns: this.pageTurns(db,s,c,turnInputs),
       enabled: db.settings.aiTasks?.coordinator?.published?.enabled === true,
       topicId: c?.topicId ?? '',
       conversation: c ? { ...c, messages: currentPage.messages } : null,
@@ -775,7 +830,7 @@ export class CoordinatorService {
     const db = await this.store.read(); featureMember(db, s);
     const conversation = db.conversations.find(c => own(c, s) && c.coordinatorMain);
     const page = coordinatorHistoryPage(conversation, before);
-    return { topicId: conversation?.topicId ?? '', conversationId: conversation?.id, ...page, links: pageTaskLinks(db, s, conversation?.id, page.messages) };
+    return { topicId: conversation?.topicId ?? '', conversationId: conversation?.id, ...page, links: pageTaskLinks(db, s, conversation?.id, page.messages),turns:this.pageTurns(db,s,conversation,page.messages) };
   }
   /** Downloading a specific previous reply never creates a task, consumes
    * power, changes history, or substitutes the latest message. */
@@ -808,8 +863,14 @@ export class CoordinatorService {
       jobs: (db.chatOperations ?? [])
         .filter((o) => own(o, s) && o.conversationId === id && o.workRun)
         .slice(-50)
-        .map((o) => ({
+        .map((o) => {
+          const workflow=ownerWorkflowProgress(db,s,o),canStop=canStopConversationJob(c,o);
+          return {
           id: o.id,
+          canStop,
+          resultOutcome:o.workRun!.resultOutcome,
+          retryProgress:canStop?o.workRun!.retryProgress:undefined,
+          toolNames:completedToolNames(o,workflow),
           updatedAt:o.updatedAt,
           operationId: o.operationId,
           submissionOperationId:o.workRun!.parentOperationId&&(db.chatOperations??[]).some(parent=>own(parent,s)&&parent.operationId===o.workRun!.parentOperationId)?o.workRun!.parentOperationId:o.operationId,
@@ -827,7 +888,7 @@ export class CoordinatorService {
           dependenciesReady:dependencyState(db,s,o.workRun!.dependsOnOperationIds)==='ready',
           waitingFor:(o.workRun!.dependsOnOperationIds??[]).flatMap(id=>{const parent=resolveWorkDependency(db,s,id),task=db.conversations.find(c=>own(c,s)&&c.id===parent?.conversationId);return task?[{taskId:task.id,title:task.title}]:[];}),
           progress:o.workRun!.steps?stepProgress(o.workRun!.steps):undefined,
-          workflow:ownerWorkflowProgress(db,s,o),
+          workflow,
           availableResults:(()=>{if(o.workRun!.resultMessageId&&c.messages.some(message=>message.id===o.workRun!.resultMessageId&&message.role==='assistant'))return;try{assertSources(db,s,o.workRun!.sources);verifyCredentialBindings(db,s,o.workRun!.credentials);return availableWorkflowResults(o.workRun,{...s,operationId:o.id});}catch{return undefined;}})(),
           failureCode: o.workRun!.failureCode,
           executorId: o.workRun!.executorId,
@@ -845,7 +906,7 @@ export class CoordinatorService {
           inputMessageId: o.workRun!.inputMessageId,
           resultMessageId: o.workRun!.resultMessageId,
           ...(wordCandidate(c,o)?{canExportWord:true as const}:{}),
-        })),
+        };}),
     };
   }
   async report(s: WorkScope, ids: unknown, verifyKey: () => Promise<void>) {
@@ -1158,8 +1219,13 @@ export class CoordinatorService {
     let routingFiltered=false;
     const progressKey=this.progressKey(s,input.operationId);
     this.progress.set(progressKey,{phase:'正在理解你的要求',startedAt:at()});
+    const plainContinue=plainTaskContinuation(content);
+    const shortReply=!answerOnly&&!newTaskOnly&&!input.boundTaskId&&!requestedLocalAction&&!attachments.length&&!features.length&&
+      !sources?.length&&!input.webSearch&&(!input.outputDestination||input.outputDestination==='chat')&&
+      (plainContinue||/^(?:请)?(?:再|稍微)?(?:短|长|详细|精简|简短|正式|口语化|自然)(?:一?点|一些)(?:吧)?[。！!～~]*$/.test(content.trim()));
+    let precedingJobId:string|undefined;
     try {
-      await this.store.mutate((d) => {
+      const preceding=await this.store.mutate((d) => {
         const c = d.conversations.find((c) => c.id === cid && own(c, s));
         if (!c) throw new CoordinatorError("主对话不存在", 404);
         assertCurrentTopic(d, s, input.topicId);
@@ -1177,6 +1243,7 @@ export class CoordinatorService {
           file.conversationId = cid;
           file.messageId = mid;
         }
+        const previous=shortReply?adjacentMainRun(d,s,c):undefined;
         saveMessage(d, s, c, {
           id: mid,
           role: "user",
@@ -1184,11 +1251,30 @@ export class CoordinatorService {
           attachments: files.map(publicAttachmentSummary),
           createdAt: at(),
         });
+        return previous;
       });
       onAccepted?.();
+      // The persisted claim keeps the original request unchanged, so replay
+      // cannot retarget a later conversation. Never infer a new tool grant.
+      if(preceding){
+        const explain=(message:string)=>this.finishDispatch(s,input.operationId,cid,requestId,content,message,config.model.id,[]);
+        if(preceding==='ambiguous')return await explain('你想接着处理哪一项？告诉我标题，或贴一句要修改的原文就可以。');
+        const {task,operation}=preceding,run=operation.workRun!;
+        if(plainContinue&&['queued','running'].includes(run.state))return await explain('我还在处理上一条，进度会显示在那条消息下面。不用重复发送。');
+        if(operation.executionCancelled||run.state==='cancelled'||task.workPauseReason==='user_stopped')
+          return await explain('上一轮已经停止。请告诉我这次希望从哪里接着做。');
+        const reconnect=plainContinue&&['task_key_required','task_authorization_required'].includes(run.failureCode??'');
+        if(!reconnect&&(localWork(run)||run.kind==='image'||run.notionTarget||run.skills?.length||run.directSpreadsheet||run.directWord))
+          return await explain('想改哪份内容？请告诉我文件名或贴上要调整的原文。这次没有重新执行或改动文件。');
+        if(run.state==='failed'&&!['task_key_required','task_authorization_required'].includes(run.failureCode??'')&&
+          !['needs_input','partial'].includes(run.resultOutcome??''))
+          return await explain('上一轮还没完成。请在原回复下核对进度，再决定是否重试。');
+        precedingJobId=operation.id;
+        input={...input,boundTaskId:task.id};
+      }
       if(!attachments.length&&!features.length&&!input.localExecution&&input.outputDestination!=='local'){
         const recovered=await this.recoverNotionLink(s,{operationId:input.operationId,text:content,boundTaskId:input.boundTaskId},mid,verifyKey)
-          ??await this.recoverConnection(s,{text:content,operationId:input.operationId,boundTaskId:input.boundTaskId,budget:input.budget},verifyKey);
+          ??(plainContinue&&!input.boundTaskId?undefined:await this.recoverConnection(s,{text:content,operationId:input.operationId,boundTaskId:input.boundTaskId,budget:input.budget},verifyKey));
         if(recovered){
           if(recovered.taskId)await this.store.mutate(d=>{assertPendingTurn(d,s,input.operationId);const operation=d.chatOperations!.find(o=>own(o,s)&&o.operationId===input.operationId)!;operation.dispatchedTaskId=recovered.taskId;operation.dispatchedTaskIds=[recovered.taskId!];});
           return await this.finishDispatch(s,input.operationId,cid,requestId,content,recovered.message,config.model.id,[],recovered.taskId);
@@ -1342,6 +1428,8 @@ export class CoordinatorService {
         }
         if(adaptive&&raw.taskId&&!inspectedTasks.has(raw.taskId)){const objectId=raw.taskId;throw new OrchestrationPrerequisiteError('继续已有任务前，请先用 read_task 读取同一 taskId，核对原目标、限制和已有结果；本轮尚未分派。',{tool:'read_task',objectId,isSatisfied:()=>inspectedTasks.has(objectId)});}
         const v=resolveDispatchCapabilities({...raw,outputKind:localForThisCall?'local_file':'text',dependsOn:[],featureIds:raw.featureIds??[]},routingCapabilities(fresh,s,{localAvailable:localToolAuthorized&&localReadinessCanStart(localReadiness),imageStorageAvailable:Boolean(this.deps.artifactDirectory),webSearchAvailable:publicSearchAllowed&&!!this.deps.webSearch&&config.values.tools.includes('web_search')}));
+        if(precedingJobId&&(dispatchedTasks.length||v.taskId!==input.boundTaskId||localForThisCall||v.featureIds?.length||notionWriteRequested(v.instruction)))
+          throw new OrchestrationInputError('这条简短补充只用于上条回复的文字调整。请沿用原 taskId，不另建任务、调用付费功能或写入文件。');
         if(localForThisCall)v.instruction=confirmedLocalInstruction(v.instruction);
         const selectedSources=proposalSelection?.ids??selectedTaskSources(v,fresh);
         if(v.outputKind==='local_file'&&!localForThisCall)throw new CoordinatorLocalError('local_tool_invalid',409);
@@ -1368,7 +1456,7 @@ export class CoordinatorService {
           title: v.title, taskId: v.taskId ?? undefined, executorId, modelId: input.modelId, selectedChatId: selectedChat?.id,
           originalSheet,explicitSkillIds:features,features:selectedFeatures,requiredFeatureIds:v.featureIds??[], sources:originalSheet?[]:selectedSources,knowledge:v.knowledgeSourceIds?.length?'all':v.knowledge,requiredTools:v.requiredTools,budget: workerBudget, webSearch: originalSheet?false:webPermission,
           confirmedExternal: Boolean(v.featureIds?.length)||input.confirmedExternal === true, featureApprovals: input.featureApprovals,
-          originConversationId: cid, originMessageId: mid, attachmentIds: attachments,
+          originConversationId: cid, originMessageId: mid, attachmentIds: attachments,precedingJobId,
           proposalReplyId:proposalSelection?proposalReply?.jobId:undefined,
           localExecution: localForThisCall, localExecutionBinding:localForThisCall&&localDevice?{...localDevice,targetName:localReadiness?.folder.targetName}:undefined,outputDestination: documentDestination, parentOperationId: input.operationId,budgetIncludesRouting:budgetIncludesRouting?true:undefined,includeCurrentMaterial:Boolean(adaptive&&!v.taskId&&!localForThisCall&&selectedFeatures.length)||Boolean(v.materialScope)||content.length>800||attachments.length>0||newTaskOnly,materialScope:v.materialScope,workflow:localForThisCall?undefined:v.workflow,notionArticleRead:v.taskId?undefined:inspectedInlineArticleRead,notionArticleConversationId:v.taskId?undefined:inspectedInlineArticle?.conversationId,notionArticleMessageId:v.taskId?undefined:inspectedInlineArticle?.messageId,notionArticleMessageDigest:v.taskId?undefined:inspectedInlineArticle?.messageDigest }, verifyKey);
         await recordDelegatedPublicSearch(dispatched,childOperation);
@@ -1539,7 +1627,7 @@ export class CoordinatorService {
       }};
       const queueImage=async(prompt:string,title?:string,dependsOnOperationIds:string[]=[],deferStart=false)=>{
         await verify();
-        if(existingTaskOnly)throw new OrchestrationInputError('本轮只允许继续已有任务，不能另建图片任务。请使用已核对的原 taskId 处理原要求。');
+        if(existingTaskOnly||precedingJobId)throw new OrchestrationInputError('本轮只允许继续已有任务，不能另建图片任务。请使用已核对的原 taskId 处理原要求。');
         if(localClarification)throw new CoordinatorError('正在等待你补充确认，本轮不会继续分派或操作电脑',409);
         if(dispatchedTasks.length>=4)throw new CoordinatorError('本条消息最多安排四个任务');
         const operationId=`${input.operationId}_image${dispatchedTasks.length?'_'+dispatchedTasks.length:''}`;
@@ -1570,6 +1658,8 @@ export class CoordinatorService {
           const feature=availableFeature(fresh,s,record.id);
           return feature.version.values.tools?.some(tool=>tool.id===t.direct!.tool)?record.id:undefined;
         }:undefined))};
+        if(precedingJobId&&(dispatchedTasks.length||plan.tasks.length!==1||plan.tasks.some(t=>t.taskId!==input.boundTaskId||t.outputKind!=='text'||t.featureIds.length||notionWriteRequested(t.instruction))))
+          throw new OrchestrationInputError('这条简短补充只用于上条回复的文字调整。请沿用原 taskId，不另建任务、调用付费功能或写入文件。');
         if(localFollowup)for(const task of plan.tasks)if(task.outputKind==='local_file')task.instruction=confirmedLocalInstruction(task.instruction);
         if(plan.tasks.some(t=>t.dependsOn.length&&(t.outputKind==='local_file'||t.dependsOn.some(index=>plan.tasks[index]?.outputKind==='local_file'))))
           throw new CoordinatorLocalError('local_workflow_unsupported',409);
@@ -1621,7 +1711,7 @@ export class CoordinatorService {
           if(isLocal)localRequested=true;
           const executorId=t.executorId==='direct'?'general':t.executorId==='local_special'||t.executorId==='image_generation'?resolveRoutingExecutorId(current,'logic'):t.executorId;
           const selectedSources=selectedTaskSources(t,fresh),selectedKnowledge=t.knowledgeSourceIds?.length?'all':t.knowledge;
-          const taskId=await this.enqueue(s,{operationId,parentOperationId:input.operationId,text:content,instruction:t.instruction,title:t.title,taskId:t.taskId??undefined,executorId,modelId:input.modelId,selectedChatId:selectedChat?.id,explicitSkillIds:features,features:t.featureIds.length||adaptive&&plan.tasks.length>1?t.featureIds:features,requiredFeatureIds:t.featureIds,sources:selectedSources,budget:workerBudget,webSearch:webPermission,confirmedExternal:true,featureApprovals:input.featureApprovals,originConversationId:cid,originMessageId:mid,attachmentIds:attachments,localExecution:isLocal,localExecutionBinding:isLocal&&localDevice?{...localDevice,targetName:localReadiness?.folder.targetName}:undefined,outputDestination:documentDestination,dependsOnOperationIds:dependencies,expectedOutput:t.outputKind,knowledge:selectedKnowledge,requiredTools:t.requiredTools,directVisual:t.direct,budgetIncludesRouting:budgetIncludesRouting?true:undefined,includeCurrentMaterial:plan.tasks.length===1,materialScope:t.materialScope,workflow:isLocal?undefined:t.workflow,notionArticleRead:t.taskId?undefined:inspectedInlineArticleRead,notionArticleConversationId:t.taskId?undefined:inspectedInlineArticle?.conversationId,notionArticleMessageId:t.taskId?undefined:inspectedInlineArticle?.messageId,notionArticleMessageDigest:t.taskId?undefined:inspectedInlineArticle?.messageDigest},verifyKey);
+          const taskId=await this.enqueue(s,{operationId,parentOperationId:input.operationId,text:content,instruction:t.instruction,precedingJobId,title:t.title,taskId:t.taskId??undefined,executorId,modelId:input.modelId,selectedChatId:selectedChat?.id,explicitSkillIds:features,features:t.featureIds.length||adaptive&&plan.tasks.length>1?t.featureIds:features,requiredFeatureIds:t.featureIds,sources:selectedSources,budget:workerBudget,webSearch:webPermission,confirmedExternal:true,featureApprovals:input.featureApprovals,originConversationId:cid,originMessageId:mid,attachmentIds:attachments,localExecution:isLocal,localExecutionBinding:isLocal&&localDevice?{...localDevice,targetName:localReadiness?.folder.targetName}:undefined,outputDestination:documentDestination,dependsOnOperationIds:dependencies,expectedOutput:t.outputKind,knowledge:selectedKnowledge,requiredTools:t.requiredTools,directVisual:t.direct,budgetIncludesRouting:budgetIncludesRouting?true:undefined,includeCurrentMaterial:plan.tasks.length===1,materialScope:t.materialScope,workflow:isLocal?undefined:t.workflow,notionArticleRead:t.taskId?undefined:inspectedInlineArticleRead,notionArticleConversationId:t.taskId?undefined:inspectedInlineArticle?.conversationId,notionArticleMessageId:t.taskId?undefined:inspectedInlineArticle?.messageId,notionArticleMessageDigest:t.taskId?undefined:inspectedInlineArticle?.messageDigest},verifyKey);
           await recordDelegatedPublicSearch(taskId,operationId);
           const childKnowledge=knowledgePolicy(current,s,t.instruction,selectedSources,selectedKnowledge);
           if(!isLocal&&childKnowledge.required&&!childKnowledge.missing.length&&!mainKnowledge.missing.length&&mainKnowledge.sourceIds.every(id=>childKnowledge.sourceIds.includes(id)))delegatedKnowledge=true;
@@ -1654,7 +1744,7 @@ export class CoordinatorService {
             if(!invoked||error instanceof LocalExecutionNotStartedError){const failure=await failUnstartedLocal(start.taskId,start.operationId,error);reply.status=failure.outcome==='unknown'?'prepared':'failed';reply.message=failureFeedback(failure,job.requestId);continue;}
             // The executor may already have accepted a write. Keep its receipt
             // authoritative; never label this as a safe automatic retry.
-            reply.message='本机这边还没确认开始。要求已保存，打开任务查看进展；其他独立任务照常处理。';
+            reply.message='本机这边还没确认开始。要求已保存，进展会显示在原消息下。其他工作照常进行。';
           }
         }
         return {tasks:replies};
@@ -2333,7 +2423,7 @@ export class CoordinatorService {
     await verifyKey();
     const db=await this.store.read(),c=taskOf(db,s,taskId);
     const source=db.chatOperations?.find(o=>own(o,s)&&o.conversationId===taskId&&o.id===sourceJobId&&o.workRun);
-    if(!source)throw new CoordinatorError('原要求不可用，请重新打开任务',404);
+    if(!source)throw new CoordinatorError('原要求不可用，请重新打开对话',404);
     if(!localWork(source.workRun)&&notionDeliveryConfirmed(source.workRun!.notionReceipt,source.id)){
       const latest=(db.chatOperations??[]).filter(op=>own(op,s)&&op.conversationId===taskId&&op.workRun).at(-1);
       if(latest?.id!==source.id)throw new CoordinatorError('任务已有新的要求，请查看最新一轮。',409);
@@ -2341,7 +2431,7 @@ export class CoordinatorService {
       // operation. It never copies an ACK to a new paid attempt or page write.
       await this.resume(s,verifyKey);
       const fresh=(await this.store.read()).chatOperations?.find(op=>own(op,s)&&op.id===source.id),run=fresh?.workRun;
-      if(!run)throw new CoordinatorError('原要求不可用，请重新打开任务',404);
+      if(!run)throw new CoordinatorError('原要求不可用，请重新打开对话',404);
       if(run.state==='completed'&&(!run.workflow||run.workflow.phase==='completed'))return {taskId,status:'completed',message:'这份稿件已经保存好了，可以直接查看。'};
       if(fresh.status==='pending'&&['queued','running'].includes(run.state))return {taskId,status:run.state,message:'保存已完成，正在接着处理原任务的后续步骤。'};
       const resumed=await this.store.mutate(data=>{
@@ -2365,7 +2455,7 @@ export class CoordinatorService {
       this.localRetries.set(retryKey,work);
       try{return await work;}finally{if(this.localRetries.get(retryKey)===work)this.localRetries.delete(retryKey);}
     }
-    if(requestedBudget!==undefined&&typeof requestedBudget!=='number')throw new CoordinatorError('旧版任务参数无效，请重新打开任务',400);
+    if(requestedBudget!==undefined&&typeof requestedBudget!=='number')throw new CoordinatorError('旧版任务参数无效，请重新打开对话',400);
     const recoveryBudget=budget(requestedBudget,source.workRun!.budget);
     if(requestedBudget!==undefined&&source.workRun!.kind==='image')throw new CoordinatorError('图片恢复仍按原确认的价格和额度处理',400);
     let operationId=`retry_${createHash('sha256').update(source.id).digest('hex')}`;
@@ -2378,7 +2468,7 @@ export class CoordinatorService {
         if(requestedBudget!==undefined&&existing.workRun.budget!==recoveryBudget)throw new CoordinatorError('这次恢复已经受理，不能通过重复点击变更上限；请先查看本轮进展。',409);
         return {taskId,status:existing.workRun.state};
       }
-      if(existing.status==='pending')throw new CoordinatorError('恢复请求正在确认，请稍后查看任务状态',409);
+      if(existing.status==='pending')throw new CoordinatorError('恢复请求正在确认，请稍后查看对话里的进度',409);
       if(attempts>=20||!['failed','interrupted'].includes(existing.status)||db.modelUsageRecords.some(u=>own(u,s)&&u.requestId===existing.requestId))throw new CoordinatorError('上次恢复未确认，请先核对任务记录后发送新要求',409);
       operationId=`retry_${createHash('sha256').update(`${source.id}:${existing.id}`).digest('hex')}`;
     }
@@ -2470,7 +2560,7 @@ export class CoordinatorService {
     try{
       await this.store.mutate(d=>{check(d);const main=d.conversations.find(c=>own(c,s)&&c.id===cid&&c.coordinatorMain)!;if(!main.messages.some(m=>m.id===originId))saveMessage(d,s,main,{id:originId,role:'user',content:input.prompt,createdAt:at()});});
       const taskId=await this.enqueue(s,{operationId:input.operationId,parentOperationId:outerId,text:input.prompt,instruction:input.prompt,title:input.stage==='web'?'把这次成果做成交互网页':input.goal==='article'?'用选中资料写一篇短文':'用选中资料做行动方案',executorId:input.stage==='web'?'general':resolveRoutingExecutorId(db,input.goal==='article'?'writing':'logic'),features:input.stage==='web'?[input.featureId!]:[],requiredFeatureIds:input.stage==='web'?[input.featureId!]:[],sources:input.stage==='first'&&!input.material!.sample?[input.material!.connectionId!]:[],budget:.5,webSearch:false,confirmedExternal:true,featureApprovals:input.featureApprovals,originConversationId:cid,originMessageId:originId,outputDestination:'chat',expectedOutput:'text',dependsOnOperationIds:input.stage==='web'?[input.firstOperationId!]:[],requiredTools:input.stage==='web'?['oneHtml']:['knowledge_search'],onboardingPractice:{id:input.practiceId,stage:input.stage,material:input.material}},verifyKey);
-      await this.store.mutate(d=>{check(d);const main=d.conversations.find(c=>own(c,s)&&c.id===cid&&c.coordinatorMain)!,messageId=uid('msg');saveMessage(d,s,main,{id:messageId,role:'assistant',content:`${input.stage==='web'?'交互网页':'这篇'+(input.goal==='article'?'短文':'行动方案')}已经放进任务区。你可以继续和我聊，成果会留在这个任务里。\n\n[查看这次任务](/?task=${encodeURIComponent(taskId)})`,createdAt:at()});const op=d.chatOperations!.find(o=>own(o,s)&&o.operationId===outerId)!;op.conversationId=cid;completeChatOperation(d,{...s,operationId:outerId},{conversationId:cid,assistantMessageId:messageId});op.dispatchedTaskId=taskId;op.dispatchedTaskIds=[taskId];});
+      await this.store.mutate(d=>{check(d);const main=d.conversations.find(c=>own(c,s)&&c.id===cid&&c.coordinatorMain)!,messageId=uid('msg');saveMessage(d,s,main,{id:messageId,role:'assistant',content:`${input.stage==='web'?'交互网页':'这篇'+(input.goal==='article'?'短文':'行动方案')}正在准备。可以继续和我聊，做好后我会在这里回复。\n\n[查看进展](/?task=${encodeURIComponent(taskId)})`,createdAt:at()});const op=d.chatOperations!.find(o=>own(o,s)&&o.operationId===outerId)!;op.conversationId=cid;completeChatOperation(d,{...s,operationId:outerId},{conversationId:cid,assistantMessageId:messageId});op.dispatchedTaskId=taskId;op.dispatchedTaskIds=[taskId];});
       return taskId;
     }catch(error){const accepted=(await this.store.read()).chatOperations?.find(o=>own(o,s)&&o.operationId===input.operationId&&o.workRun?.onboardingPractice?.id===input.practiceId);if(accepted?.conversationId)return accepted.conversationId;await failChatOperation(this.store,{...s,operationId:outerId});throw error;}
   }
@@ -2521,7 +2611,7 @@ export class CoordinatorService {
       await this.store.mutate(db => {
         const main = db.conversations.find(c => own(c, s) && c.id === cid && c.coordinatorMain)!;
         const comic=Boolean(input.guide);
-        const content = comic?`设置记好了。使用说明已放进任务区，先聊着。\n\n[查看任务](/?task=${encodeURIComponent(taskId)})`:`你的 ONE 小指南已经安排了，做好后放在右边。我们可以先继续聊。\n\n[查看小指南](/?task=${encodeURIComponent(taskId)})`;
+        const content = comic?`设置记好了。我在准备使用说明，我们可以继续聊。\n\n[查看进展](/?task=${encodeURIComponent(taskId)})`:`我在准备你的 ONE 小指南，做好后会发在这里。我们可以先继续聊。\n\n[查看小指南](/?task=${encodeURIComponent(taskId)})`;
         const message = main.messages.find(m => m.id === sourceId)!; message.content = content;
         const record = db.messages.find(m => own(m, s) && m.conversationId === cid && m.id === sourceId); if (record) record.content = content;
         const operation = db.chatOperations!.find(o => own(o, s) && o.operationId === input.operationId)!;
@@ -2557,7 +2647,7 @@ export class CoordinatorService {
     try{return await this.store.mutate(d=>{
       check(d);
       const cid=uid('cnv'),mid=uid('msg'),time=at();
-      const c:Conversation={...s,id:cid,projectChat:true,topicId:currentTopicId(d,s)||undefined,title:input.title??`作图 · ${input.prompt.slice(0,36)}`,modelId:model.id,archived:false,messages:[],createdAt:time,updatedAt:time};
+      const c:Conversation={...s,id:cid,projectChat:true,delegatedFrom:delegatedOrigin(d,s,input),topicId:currentTopicId(d,s)||undefined,title:input.title??`作图 · ${input.prompt.slice(0,36)}`,modelId:model.id,archived:false,messages:[],createdAt:time,updatedAt:time};
       d.conversations.push(c);
       saveMessage(d,s,c,{id:mid,role:'user',content:input.text,createdAt:time});
       const op=d.chatOperations!.find(o=>o.id===claim.operation.id)!;
@@ -2586,6 +2676,7 @@ export class CoordinatorService {
       /** Server-owned snapshot from dispatch, never taken from a tool or request field. */
       selectedChatId?: string;
       explicitSkillIds?: string[];
+      precedingJobId?:string;
       features: string[];
       sources?: string[];
       budget: number;
@@ -2915,6 +3006,11 @@ export class CoordinatorService {
         throw new CoordinatorError('原回复已变化，未导出 Word。请核对原会话。',409);
     };
     const verifyRetry = (d: Database) => {
+      if(input.precedingJobId){
+        const latest=d.chatOperations?.filter(o=>own(o,s)&&o.conversationId===input.taskId&&o.workRun).at(-1);
+        if(!latest||latest.id!==input.precedingJobId||latest.executionCancelled||latest.workRun!.state==='cancelled')
+          throw new CoordinatorError('上一条已经变化，请核对最新回复后再继续。',409);
+      }
       if (!input.retrySourceJobId) return;
       const task=taskOf(d, s, input.taskId!);
       const jobs=(d.chatOperations??[]).filter(o=>own(o,s)&&o.conversationId===input.taskId&&o.workRun);
@@ -2923,7 +3019,7 @@ export class CoordinatorService {
       if(input.originalQuestion&&(!taskRecoveryView(d,s,task,jobs,this.active).question||
         jobs.at(-1)?.workRun?.instruction!==input.instruction||jobs.at(-1)?.workRun?.inputMessageId!==input.originMessageId))
         throw new CoordinatorError('原问题或调用记录已变化，请刷新后重新核对。',409);
-      if(input.originalSheet&&!taskRecoveryView(d,s,task,jobs,this.active).spreadsheet)throw new CoordinatorError('原表权限或处理记录已变化，请重新打开任务核对。',409);
+      if(input.originalSheet&&!taskRecoveryView(d,s,task,jobs,this.active).spreadsheet)throw new CoordinatorError('原表权限或处理记录已变化，请重新打开对话核对。',409);
       const recovery=taskRecovery(jobs.map(o=>({id:o.id,...o.workRun!,notionReceipt:publicNotionReceipt(o.workRun!.notionReceipt,false,o.id)})));
       if(recovery.kind!=='retry'&&!(recovery.kind==='review_notion'&&failedKnowledgeWritingWorkflow(jobs.at(-1)!.workRun!)&&!jobs.some(operation=>operation.workRun?.notionReceipt)))throw new CoordinatorError(recovery.message,409);
     };
@@ -3013,6 +3109,7 @@ export class CoordinatorService {
             ...s,
             title: input.title,
             projectChat: true,
+            delegatedFrom:delegatedOrigin(d,s,input),
             topicId: currentTopicId(d, s) || undefined,
             modelId: config.model.id,
             executorProfileId: executorId,
@@ -3203,7 +3300,11 @@ export class CoordinatorService {
     await this.store.mutate(d=>{
       for(const op of d.chatOperations??[])if(own(op,s)&&op.workRun&&['queued','prepared'].includes(op.workRun.state)&&op.workRun.dependsOnOperationIds?.length){
         const state=dependencyState(d,s,op.workRun.dependsOnOperationIds);
-        if(state==='cancelled'){op.workRun.state='cancelled';op.workRun.userReport='前面的任务已经停下，这一项也先不做。原要求会留着。';op.status='interrupted';op.updatedAt=at();const task=d.conversations.find(c=>own(c,s)&&c.id===op.conversationId);if(task)task.workPaused=true;}
+        if(state==='cancelled'){
+          // A dependency cancels this run only, not unrelated follow-ups.
+          op.workRun.state='cancelled';op.workRun.userReport='前一步已经停下，这一步也先不做。原要求会留着。';
+          op.status='interrupted';op.updatedAt=at();
+        }
         else if(state==='blocked'){op.workRun.dependencyBlocked=true;op.workRun.userReport='这一步要用到前面的结果，先等一等。把前面卡住的那件事接着做好，这里就能继续；其他不相关的任务照常做。';}
         else if(op.workRun.dependencyBlocked){op.workRun.dependencyBlocked=false;op.workRun.userReport=state==='waiting'?'前面的任务正在处理，结果好了就接着做这一项。':undefined;}
       }
@@ -3212,18 +3313,27 @@ export class CoordinatorService {
     // Persistent recovery metadata is authoritative. The in-memory timeout is
     // only an optimisation; Key reconnects recreate it after a restart.
     const recovering=new Map<string,ReturnType<typeof pendingWorkflowRecovery>>();
+    const recoveringConversation=new Map<string,string>();
     for(const operation of readyDb.chatOperations??[]){
       if(!own(operation,s)||operation.status!=='pending'||operation.executionCancelled||operation.workRun?.state!=='queued')continue;
       const task=readyDb.conversations.find(task=>own(task,s)&&task.id===operation.conversationId);
       if(!task||task.archived||task.workPaused)continue;
       const recovery=pendingWorkflowRecovery(operation.workRun.workflow,operation.workRun.steps??[],{...s,operationId:operation.id});
-      if(recovery){recovering.set(operation.id,recovery);if(Date.parse(recovery.nextRecoveryAt)>Date.now())this.scheduleRecoveryWake(s,operation.id,verifyKey,recovery.nextRecoveryAt);}
+      if(recovery){
+        recovering.set(operation.id,recovery);
+        // A sleeping read still owns this conversation's execution slot. A
+        // later supplement must not run against a half-written checkpoint.
+        if(!recoveringConversation.has(task.id))recoveringConversation.set(task.id,operation.id);
+        if(Date.parse(recovery.nextRecoveryAt)>Date.now())this.scheduleRecoveryWake(s,operation.id,verifyKey,recovery.nextRecoveryAt);
+      }
     }
     const queue = (readyDb.chatOperations ?? []).filter(
       (o) =>
         own(o, s) &&
         o.workRun &&
         o.status === "pending" &&
+        !o.executionCancelled &&
+        (!recoveringConversation.has(o.conversationId!)||recoveringConversation.get(o.conversationId!)===o.id) &&
         o.workRun.state === "queued" &&
         !(o.workRun.parentOperationId&&readyDb.chatOperations?.some(parent=>own(parent,s)&&!parent.workRun&&parent.operationId===o.workRun!.parentOperationId&&parent.status==='pending')) &&
         (!recovering.get(o.id)||Date.parse(recovering.get(o.id)!.nextRecoveryAt)<=Date.now()) &&
@@ -3239,8 +3349,15 @@ export class CoordinatorService {
     let slots = available;
     const ids = new Set(running.map((o) => o.conversationId));
     for (const op of queue) {
-      if (slots <= 0 || this.active.size >= 8) break;
       if (ids.has(op.conversationId) || this.active.has(op.id)) continue;
+      if (slots <= 0 || this.active.size >= 8) {
+        // Another owner's worker finishing wakes their queue, not ours. Keep
+        // a bounded wake for a due read if that shared limit delayed it.
+        const due=recovering.get(op.id)?.nextRecoveryAt;
+        if(due&&Date.now()-Date.parse(due)<120000)
+          this.scheduleRecoveryWake(s,op.id,verifyKey,new Date(Date.now()+1000).toISOString());
+        continue;
+      }
       ids.add(op.conversationId);
       slots--;
       this.active.add(op.id);
@@ -3284,7 +3401,7 @@ export class CoordinatorService {
         const o = d.chatOperations?.find(
           (o) => o.id === id && own(o, s) && o.workRun,
         );
-        if (!o || o.status !== "pending" || o.workRun!.state !== "queued")
+        if (!o || o.executionCancelled || o.status !== "pending" || o.workRun!.state !== "queued")
           throw new CoordinatorError("任务状态已变化");
         // The store is authoritative if another runner claimed a slot since
         // the scan. Leave this job queued for the next wake, without billing.

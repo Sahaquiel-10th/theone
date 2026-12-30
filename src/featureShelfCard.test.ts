@@ -18,7 +18,7 @@ test('empty Skills history distinguishes conversational replies from standalone 
  const html=renderToStaticMarkup(node);
  assert.match(html,/单独运行/);assert.match(html,/原对话中/);assert.doesNotMatch(html,/功能详情中创建/);
  const actions=buttons(node);
- assert.deepEqual(actions.map(action=>action.props.children),['查看任务记录','浏览可用 Skills']);
+ assert.deepEqual(actions.map(action=>action.props.children),['查找对话','浏览可用 Skills']);
  assert.deepEqual(visits,[]);
  actions.forEach(action=>{assert.equal(action.props.type,'button');action.props.onClick();});
  assert.deepEqual(visits,['tasks','browse']);

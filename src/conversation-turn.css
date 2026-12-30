@@ -1,0 +1,152 @@
+/* Both the assistant and project chats use the same compact progress row.
+   Keep results, confirmations and local controls in their own normal flow. */
+.one-turn {
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  margin-block: 0 14px;
+  overflow-wrap: anywhere;
+  color: var(--fluid-ink, var(--studio-ink, inherit));
+}
+/* The shell already puts the turn in its reading column. An assistant
+   article nested inside must not receive the column offset a second time. */
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="true"] .coordinator-messages > .one-turn > .coordinator-message.assistant {
+  margin-inline: 0;
+  width: 100%;
+  max-width: 100%;
+  margin-bottom: 8px;
+}
+@media (min-width: 641px) {
+  .coordinator-messages > .one-turn > :is(.one-turn-head, .one-turn-actions) { margin-left: 56px; }
+}
+.one-turn > .one-turn-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px 8px;
+  flex-wrap: wrap;
+  line-height: 1.6;
+  font-size: 13px;
+  margin-block: 6px;
+}
+.one-turn > .one-turn-actions:empty { display: none; }
+.one-turn > .one-turn-actions > :not(button) { flex: 0 1 100%; min-width: 0; }
+.one-turn > .one-turn-actions > p { margin-block: 0; }
+.one-turn > :is(.one-turn-actions,.task-recovery) > button {
+  min-height: 33px;
+  padding: 6px 11px;
+  font: inherit;
+  background: transparent;
+  color: inherit;
+  border: 1px solid var(--fluid-line,var(--studio-line));
+  border-radius: 11px;
+  cursor: pointer;
+}
+.one-turn > :is(.one-turn-actions,.task-recovery) > button:hover { background: var(--fluid-hover); }
+.one-turn > :is(.one-turn-actions,.task-recovery) > button:disabled { cursor: wait; opacity: .65; }
+.one-turn-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--fluid-muted, var(--studio-muted, currentColor));
+}
+.one-turn-head[data-active] .one-turn-summary {
+  color: var(--fluid-ink, var(--studio-ink, currentColor));
+}
+.one-turn-head details.one-turn-progress {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  backdrop-filter: none;
+  padding: 0;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.one-turn-head .one-turn-progress > summary {
+  display: flex;
+  flex-direction: row;
+  justify-content: flex-start;
+  padding: 0;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  cursor: pointer;
+  list-style: none;
+  border-radius: 5px;
+  color: inherit;
+}
+.one-turn-progress > summary::-webkit-details-marker { display: none; }
+.one-turn-progress > summary > svg { flex: none; }
+.one-turn-progress[open] > summary > svg { transform: rotate(90deg); }
+.one-turn-progress > summary:hover { color: var(--fluid-ink,var(--studio-ink)); }
+.one-turn-progress > summary:focus-visible, .one-turn-stop:focus-visible {
+  outline: 2px solid var(--fluid-focus,currentColor);
+  outline-offset: 2px;
+}
+.one-turn-summary {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-height: 32px;
+  min-width: 0;
+  gap: 8px;
+}
+.one-turn-summary > * {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.one-turn-summary strong { flex-shrink: 2; max-width: 38%; font-weight: 600; }
+.one-turn-tools { max-width: 38%; color: var(--fluid-muted,var(--studio-muted)); }
+.one-turn-tools::before { content: '· '; }
+.one-turn-progress[open] .one-turn-summary { flex-wrap: wrap; }
+.one-turn-progress[open] .one-turn-summary > * { max-width: 100%; white-space: normal; }
+.one-turn-progress[open] .one-turn-tools { display: none; }
+.one-turn-body {
+  margin: 4px 0 12px 7px;
+  padding: 0 0 0 14px;
+  border-inline-start: 1px solid var(--fluid-line,var(--studio-line,currentColor));
+}
+.one-turn-body ol { padding-inline-start: 20px; margin: 0; }
+.one-turn-body li + li, .one-turn-body p { margin: 6px 0; }
+.one-turn-body li strong { color: var(--fluid-ink,var(--studio-ink)); font-weight: 500; }
+.one-turn-body li span { font-size: .92em; }
+.one-turn-body li p { margin: 2px 0; }
+.one-turn .one-turn-head > button.one-turn-stop {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  background: transparent;
+  border: 1px solid var(--fluid-line,var(--studio-line,currentColor));
+  border-radius: 16px;
+  min-height: 32px;
+  padding: 0 10px;
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.one-turn .one-turn-head > button.one-turn-stop:hover { color: var(--fluid-ink,var(--studio-ink)); }
+.one-turn .one-turn-head > button.one-turn-stop:disabled { opacity:.65; cursor: wait; }
+@media (max-width: 640px), (pointer: coarse) {
+  .one-turn-head .one-turn-summary, .one-turn .one-turn-head > button.one-turn-stop { min-height: 40px; }
+  .one-turn-head .one-turn-progress > summary, .one-turn-summary { gap: 4px; }
+  .one-turn > :is(.one-turn-actions,.task-recovery) > button { min-height: 40px; }
+  .one-turn-head[data-active] .one-turn-tools { display: none; }
+}
+
+/* Compact conversation layouts can be block or flex. Keep the user's
+   question on the same side as the project conversation in both layouts. */
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .coordinator-messages > .coordinator-message.user {
+  align-self: flex-end;
+  margin-inline: auto 0;
+  width: fit-content;
+  max-width: 88%;
+}
+.one-turn > .task-recovery > button { margin: 4px 6px 4px 0; font-size: 13px; }

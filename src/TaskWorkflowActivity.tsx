@@ -17,7 +17,7 @@ export function TaskWorkflowActivity({taskId,workflow,onOpen}:{taskId:string;wor
     return <li key={step.id} data-step-state={step.state}>
      <span className="task-workflow-feed-icon" aria-hidden="true">{icon}</span>
      <span className="task-workflow-feed-copy"><span title={step.title}>{step.title}</span><small title={detail}>{detail}</small></span>
-     {step.resultAvailable?<button type="button" onClick={onOpen} aria-label={`查看任务成果：${step.title}`} title="在任务中查看已有成果">查看 <ArrowUpRight size={11} aria-hidden="true"/></button>:null}
+     {step.resultAvailable?<button type="button" onClick={onOpen} aria-label={`查看已有成果：${step.title}`} title="在原对话中查看已有成果">查看 <ArrowUpRight size={11} aria-hidden="true"/></button>:null}
     </li>;
    })}
   </ul>

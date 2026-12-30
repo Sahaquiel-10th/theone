@@ -63,7 +63,7 @@ export function methodWrite(request:MethodRequest){
 export async function methodCandidates(call:typeof api,taskId:string){
  const {candidates}=await call<{candidates:MethodCandidate[]}>(base+'/candidates?taskId='+encodeURIComponent(taskId),{cache:'no-store',signal:AbortSignal.timeout(12000)});
  if(!Array.isArray(candidates)||candidates.some(c=>!c||c.taskId!==taskId||!c.messageId||!c.version||c.method&&c.method.version!==c.version))
-  throw new Error('还没核对到这一版成果，请重新查看原任务。');
+  throw new Error('还没核对到这一版成果，请重新打开原对话。');
  return candidates;
 }
 export async function readLibrary(call:typeof api){

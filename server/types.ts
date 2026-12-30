@@ -43,6 +43,8 @@ export type MessageRecord = Required<Pick<Message, "id" | "role" | "content" | "
 };
 
 export type Conversation = {
+  /** A newly delegated execution is presented beneath its originating turn. */
+  delegatedFrom?: { conversationId: string; messageId: string; topicId: string };
   /** Explicitly created under the project-aware UI, even outside a project. */
   projectChat?: boolean;
   /** Explicit choice for ordinary replies only. The original model still

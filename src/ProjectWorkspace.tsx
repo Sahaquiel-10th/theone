@@ -256,7 +256,7 @@ function ProjectDirectory({space:s}:{space:Space}){
     <header><h1>项目</h1><button type="button" className="one-project-primary" onClick={()=>s.edit({kind:'create'})}><Plus/>新建项目</button></header>
     <div className="project-tabs">{(['all','history'] as const).map((kind,i)=><button type="button" key={kind} aria-pressed={kind===s.page.kind} onClick={()=>s.go({kind})}>{i?'历史项目':'全部项目'}</button>)}</div>
     <label className="project-find"><Search/><input type="search" placeholder="搜索项目或对话名称" value={query} onChange={e=>setQuery(e.target.value)}/></label>
-    {history&&<p>以前的每个任务都在这里。打开还能继续聊，新增对话后会出现在「全部项目」。</p>}
+    {history&&<p>打开以前的对话可以接着聊。新增对话后，项目会出现在「全部项目」。</p>}
     <div className="project-rows">{matches.map(p=><button type="button" key={p.id} onClick={()=>s.go({kind:'project',id:p.id})}>{p.pinned?<Pin/>:<Folder/>}<span>{p.name}</span><small>{p.chats.length} 段对话</small><ChevronRight/></button>)}
       {!matches.length&&<p>{s.loading?'正在读取项目…':query?'没有匹配的项目。':history?'暂无历史项目。':'新建一个项目，把相关对话和文件放在一起。'}</p>}</div>
   </section>;
@@ -408,7 +408,7 @@ export function ProjectControls({space:s}:{space:Space}){
     {e.kind==='actions'?<ChatActionsList space={s} chat={e.chat}/>:
       e.kind==='rename-chat'?<ChatNameForm space={s} chat={e.chat}/>:
       e.kind==='archive'?<form className="project-form" onSubmit={event=>{event.preventDefault();if(!busy)s.archive(e.chat);}}>
-        <p>将「{e.chat.title}」归档后，对话、附件和成果都会保留。你可以在「任务记录 → 查看归档」里恢复。</p>
+        <p>将「{e.chat.title}」归档后，对话、附件和成果都会保留。你可以在「已归档」里恢复。</p>
         <div className="project-confirm-actions">
           <button type="button" disabled={busy} onClick={()=>s.edit(undefined)}>取消</button>
           <button type="submit" disabled={busy}>{busy?'正在归档…':'确认归档'}</button>

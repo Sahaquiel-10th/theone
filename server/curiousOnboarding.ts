@@ -137,7 +137,7 @@ function finish(db:Database,scope:AccountScope,s:CuriousSession,storageAvailable
     p.onboarding.handbook.guideSnapshot=welcomeGuideFacts(db,scope);
     user.profile=p;
     const offer=onboardingHandbookOffer(db,storageAvailable,scope);
-    append(s,'assistant',offer.available?'这会儿我对你的日常有点数了。我给你整理一份适合你的 ONE 使用说明，任务区能接着看进度。我们现在可以照常聊。':'这会儿我对你的日常有点数了。使用说明暂时还没准备好，我先保存这次了解的内容，我们照常聊。');
+    append(s,'assistant',offer.available?'这会儿我对你的日常有点数了。我给你整理一份适合你的 ONE 使用说明，在这里就能看进度。我们现在可以照常聊。':'这会儿我对你的日常有点数了。使用说明暂时还没准备好，我先保存这次了解的内容，我们照常聊。');
   }else append(s,'assistant',minimumFacts(s.facts)?'这会儿我对你的日常有点数了。我们现在可以照常聊；这次不会另外安排一份收费说明书。':'好，先认识到这。接下来直接和我聊就好。');
   p.updatedAt=at;user.profile=p;
 }

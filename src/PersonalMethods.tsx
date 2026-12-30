@@ -62,7 +62,7 @@ export function MethodsButton({target,beforeOpen}:{target?:MethodTarget;beforeOp
  return <button type="button" className="personal-methods-open" aria-haspopup="dialog" onClick={event=>{
   const more=event.currentTarget.closest('details');if(more)more.open=false;
   beforeOpen?.();session.show({target:target??currentDraft});
- }}>{target?'在此任务用做法':'我的做法'}</button>;
+ }}>{target?'在此对话用做法':'我的做法'}</button>;
 }
 
 function SaveControl({candidate,session,position}:{candidate:MethodCandidate;session:Session;position?:number}){

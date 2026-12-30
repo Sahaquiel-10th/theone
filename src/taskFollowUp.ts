@@ -80,9 +80,9 @@ export function applyShelvedReminders(rows:TaskFollowUp[],confirmed:ReminderTarg
 
 export function reminderFeedback({shelved,skipped,unconfirmed}:ShelveResult):ReminderReceipt{
   const parts=[];
-  if(shelved.length)parts.push(`已收起 ${shelved.length} 条提醒，原任务保留。`);
+  if(shelved.length)parts.push(`已收起 ${shelved.length} 条提醒，原对话保留。`);
   if(skipped)parts.push(`${skipped} 条状态有变，未收起。`);
-  if(unconfirmed)parts.push(`${unconfirmed} 条还没确认，请在任务记录核对后再试。`);
-  else if(shelved.length)parts.push('可在任务记录里放回。');
+  if(unconfirmed)parts.push(`${unconfirmed} 条还没确认，请在原对话核对后再试。`);
+  else if(shelved.length)parts.push('进度和结果仍在原对话里。');
   return {message:parts.join(''),problem:skipped+unconfirmed>0};
 }

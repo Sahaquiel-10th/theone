@@ -63,7 +63,7 @@ test('topic HTTP switch is scoped and idempotent, stale tabs never append refusa
   assert.equal(response.status,409);assert.equal(body.code,'TOPIC_CHANGED');
   assert.equal(body.accepted,false);assert.equal(body.historySaved,false);
   assert.deepEqual(body.failure,{code:'topic_changed',stage:'accepting',outcome:'not_started'});
-  assert.match(body.error,/换话题.*没有发出.*放回输入框.*任务记录/);
+  assert.match(body.error,/换话题.*没有发出.*放回输入框.*会话管理器/);
   assert.doesNotMatch(JSON.stringify(body),/STALE_PRIVATE_DRAFT/);
  }
  const staleSwitch=await (await f.post('/topic',{...request,operationId:'switch_stale_http_001'})).json();

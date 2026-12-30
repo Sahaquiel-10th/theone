@@ -1,5 +1,6 @@
 import {coordinatorInputFeedback,coordinatorInputHint} from './coordinatorInput';
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {ConversationTurns,indexConversationTurns,type ConversationTurn} from './ConversationTurn';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import {useFollowLatest} from './useFollowLatest';
 import { MessageMarkdown, ImagePreview, hasInlineImage } from "./MessageMarkdown";
 import { TaskReadAllButton } from './TaskReadAllButton';
@@ -24,13 +25,14 @@ type Thing = {
   title: string;
   updatedAt: string;
   archived?: boolean;
-  messages: (MessageSourceDetails & { id?: string; role: string; content: string; originalContent?: string; imageUrl?: string; attachments?: MessageAttachment[] })[];
+  messages: (MessageSourceDetails & { id?: string; role: string; content: string; originalContent?: string; handoffInstruction?: string; imageUrl?: string; attachments?: MessageAttachment[] })[];
   messagesLoaded?: boolean;
   taskState?: 'active' | 'review' | 'ended' | 'history';
   outcome?: string;
   unread?: boolean;
 };
 export function ThingsPanel({
+  turns = [],
   wordReplyIds,
   one,
   items,
@@ -60,6 +62,7 @@ export function ThingsPanel({
   fluid = false,
   onCloseDetail,
 }: {
+  turns?:ConversationTurn[];
   wordReplyIds?:string[];
   inline?:{extras?:ReactNode;tools?:ReactNode;blocked:boolean;localLabel:string;prepareLocal?:()=>void;empty?:ReactNode};
   one?: ReactNode;
@@ -100,6 +103,7 @@ export function ThingsPanel({
   const category=selectedCategory||'active';
   const [page, setPage] = useState(1);
   const selected = items.find((item) => item.id === selectedId && !item.archived);
+  const {byInput}=indexConversationTurns(selected?.messages??[],turns);
   // Opening a task from chat should reveal its category, not an unrelated empty tab.
   useEffect(() => { if(selected){setCategory(selected.taskState || 'history');setPage(1);setQuery('');} }, [selected?.id,selected?.taskState]);
   // Wait for the first page once. A refresh must not override an explicit tab choice.
@@ -118,7 +122,7 @@ export function ThingsPanel({
     onDraft(next,expected){
       if(!selected||!input.current?.isConnected||draftState.current.id!==selected.id||draftState.current.draft!==expected
         ||input.current.disabled||inFlight.current.has(selected.id))
-        return '任务或草稿有变化，请回到原任务核对。';
+        return '对话或草稿有变化，请回到原对话核对。';
       onDraftChange(selected.id,next);
       setErrors(old=>({...old,[selected.id]:''}));
       requestAnimationFrame(()=>{if(draftState.current.id===selected.id)input.current?.focus();});
@@ -138,7 +142,7 @@ export function ThingsPanel({
   },[selectedId,Boolean(availableContent)]);
   const list = <aside className="things-list">
         <header className="things-list-heading">
-          <h2>任务</h2>
+          <h2>对话</h2>
           {one}
           {onReadAll ? <TaskReadAllButton count={unreadCount} onReadAll={onReadAll}/> : null}
         </header>
@@ -146,7 +150,7 @@ export function ThingsPanel({
         <label className="things-search"><Search size={16} aria-hidden="true"/>
         <input
           type="search"
-          aria-label="搜索任务和历史对话"
+          aria-label="搜索对话记录"
           placeholder="搜索当前列表"
           value={query}
           onChange={(event) => {
@@ -154,7 +158,7 @@ export function ThingsPanel({
             setPage(1);
           }}
         /></label>
-        <nav className="task-category-tabs" aria-label="任务状态">{([['active','进行中'],['review','待确认'],['ended','已结束'],['history','历史对话']] as const).map(([id,label])=><button type="button" key={id} aria-pressed={category===id} onClick={()=>{setCategory(id);setPage(1);setQuery('');}}>{label}{id==='review'&&reviewUnread?<span className="task-review-dot" aria-label={`${reviewUnread} 个结果尚未查看`}/>:null}</button>)}</nav>
+        <nav className="task-category-tabs" aria-label="对话状态">{([['active','进行中'],['review','待确认'],['ended','已结束'],['history','历史对话']] as const).map(([id,label])=><button type="button" key={id} aria-pressed={category===id} onClick={()=>{setCategory(id);setPage(1);setQuery('');}}>{label}{id==='review'&&reviewUnread?<span className="task-review-dot" aria-label={`${reviewUnread} 个结果尚未查看`}/>:null}</button>)}</nav>
         </div>
         <div className="things-list-items">
           {found.slice((current - 1) * 10, current * 10).map((item) => (
@@ -171,15 +175,15 @@ export function ThingsPanel({
               </small>
             </button>
           ))}
-          {!found.length ? <p>{query?'已加载的当前列表中没有匹配记录。':category==='active'?'目前没有进行中的任务。新结果在“待确认”，看过的工作在“已结束”。':category==='review'?'没有待确认的结果。新成果和需要你处理的任务会显示在这里。':'这里暂时没有记录。'}</p> : null}
+          {!found.length ? <p>{query?'已加载的当前列表中没有匹配记录。':category==='active'?'目前没有进行中的对话。':category==='review'?'没有待确认的结果。新结果和需要你确认的事项会显示在这里。':'这里暂时没有记录。'}</p> : null}
         </div>
         {pages > 1 || hasMore ? (
           <footer className="things-list-footer">
             <span className="things-loaded-count">已载入 {found.length} 项</span>
-            {pages > 1 ? <nav className="things-pagination" aria-label="任务列表分页">
+            {pages > 1 ? <nav className="things-pagination" aria-label="对话列表分页">
             <button
               type="button"
-              aria-label="上一页任务"
+              aria-label="上一页对话"
               title="上一页"
               disabled={current === 1}
               onClick={() => setPage(current - 1)}
@@ -191,7 +195,7 @@ export function ThingsPanel({
             </span>
             <button
               type="button"
-              aria-label="下一页任务"
+              aria-label="下一页对话"
               title="下一页"
               disabled={current === pages}
               onClick={() => setPage(current + 1)}
@@ -205,17 +209,17 @@ export function ThingsPanel({
           </footer>
         ) : null}
       </aside>;
-  const thread = <section className="things-thread" aria-label="任务完整对话">
+  const thread = <section className="things-thread" aria-label="对话内容">
         {selected ? (
           <>
             {!inline&&<header className="things-thread-header">
               <div className="things-thread-title"><h2 title={selected.title}>{selected.title}</h2></div>
               <div className="things-thread-actions">
-              {fluid&&onCloseDetail?<button type="button" className="things-detail-return" aria-label="返回任务列表" title="收起任务详情" onClick={onCloseDetail}><ArrowLeft size={14} aria-hidden="true"/><span>任务列表</span></button>:null}
+              {fluid&&onCloseDetail?<button type="button" className="things-detail-return" aria-label="返回对话列表" title="收起对话详情" onClick={onCloseDetail}><ArrowLeft size={14} aria-hidden="true"/><span>对话列表</span></button>:null}
               {workbenchLabel?<button type="button" className="task-continue-button" onClick={() => onWorkbench(selected.id)}>
                 {workbenchLabel}
               </button>:null}
-              {onRemove?<ActionMenu label="更多任务操作"><MethodsButton target={methodTarget}/><button type="button" onClick={()=>{if(confirm('删除任务并停止待办？历史保留，可恢复；已发生的操作不会撤销。'))void onRemove(selected.id).catch(e=>setErrors(old=>({...old,[selected.id]:e.message})));}}>删除任务</button></ActionMenu>:null}
+              {onRemove?<ActionMenu label="更多对话操作"><MethodsButton target={methodTarget}/><button type="button" onClick={()=>{if(confirm('删除对话并停止待办？历史保留，可恢复；已发生的操作不会撤销。'))void onRemove(selected.id).catch(e=>setErrors(old=>({...old,[selected.id]:e.message})));}}>删除对话</button></ActionMenu>:null}
               </div>
             </header>}
             {taskNotice ? <div className="things-task-notice">{taskNotice}</div> : null}
@@ -229,15 +233,16 @@ export function ThingsPanel({
                   // A verified delivery replaces the plain-text fallback on this device.
                   const checkedCard=proposal&&message.id?.startsWith('execution_proposal_');
                   return (
-                  <article key={message.id || index} className={message.role}>
-                    <small>{message.originalContent ? 'ONE 交给这个任务的要求' : message.role === "user" ? "你" : "ONE"}</small>
+                  <Fragment key={message.id || index}>
+                  <article className={message.role}>
+                    <small>{message.role === "user" ? "你" : "ONE"}</small>
                     {checkedCard?null:message.role === "assistant" ? (
                       <div className="markdown-body things-assistant-markdown"><MessageMarkdown privateImagesOnly codeTools receiptId={message.id}>{message.content}</MessageMarkdown></div>
                     ) : (
-                      <p>{message.content}</p>
+                      <p>{message.originalContent??message.content}</p>
                     )}
-                    {message.originalContent ? <details className="task-original-message"><summary>看看我当时的原话</summary><p>{message.originalContent}</p></details> : null}
-                    {privateImageUrl(message.imageUrl) ? <>{!hasInlineImage(message.content,message.imageUrl!) ? <ImagePreview src={message.imageUrl!} alt="这件任务生成的图片"/> : null}<a className="one-task-result-link" href={message.imageUrl} download>保存图片 ↗</a></> : null}
+                    {message.handoffInstruction ? <details className="task-original-message"><summary>本轮处理范围</summary><p>{message.handoffInstruction}</p></details> : null}
+                    {privateImageUrl(message.imageUrl) ? <>{!hasInlineImage(message.content,message.imageUrl!) ? <ImagePreview src={message.imageUrl!} alt="ONE 生成的图片"/> : null}<a className="one-task-result-link" href={message.imageUrl} download>保存图片 ↗</a></> : null}
                     <MessageAttachments files={remainingResultAttachments(message.attachments,privateImageUrl(message.imageUrl))}/>
                     {message.role === "assistant" ? <MessageSources message={message}/> : null}
                     {message.role==='assistant'&&message.id?<>
@@ -246,10 +251,12 @@ export function ThingsPanel({
                       {methods.render(message.id)}
                     </>:null}
                   </article>
+                  {message.role==='user'&&message.id?<ConversationTurns turns={byInput.get(message.id)}/>:null}
+                  </Fragment>
                   );
                 })
               ) : !availableContent ? (
-                inline?.empty || <p>此任务还没有消息。</p>
+                inline?.empty || <p>此对话还没有消息。</p>
               ) : null}
             </div>
             {executionContent}
@@ -284,10 +291,10 @@ export function ThingsPanel({
                   ref={input}
                   rows={2}
                   data-multiline={draft.includes("\n")||undefined}
-                  aria-label={inline?"给当前对话发消息":"直接继续此任务"}
+                  aria-label={inline?"给当前对话发消息":"继续对话"}
                   aria-invalid={Boolean(coordinatorInputFeedback(draft))||undefined}
                   aria-describedby={coordinatorInputHint(draft)?'one-task-input-length':undefined}
-                  placeholder={inline?"告诉我，你想做什么":"继续此任务…"}
+                  placeholder={inline?"告诉我，你想做什么":"继续对话…"}
                   value={draft}
                   disabled={sending.includes(selected.id) || selected.messagesLoaded === false}
                   onChange={(event) =>
@@ -322,11 +329,11 @@ export function ThingsPanel({
             )}
           </>
         ) : (
-          <div className="things-thread-empty">选择一个任务，查看结果或继续聊。</div>
+          <div className="things-thread-empty">选择一个对话，查看结果或继续聊。</div>
         )}
       </section>;
   if(inline)return thread;
-  return <section className={`things-browser things-density${fluid?' is-fluid':''}${selected?' has-selection':''}`} aria-label="任务列表与对话">
-    {fluid?<FluidSplitWorkspace open={Boolean(selected)} detailKey={selectedId} primary={list} secondary={selected?thread:null} ratio={.34} primaryLabel="任务列表" secondaryLabel="任务详情" className="things-task-split"/>:<>{list}{thread}</>}
+  return <section className={`things-browser things-density${fluid?' is-fluid':''}${selected?' has-selection':''}`} aria-label="对话记录">
+    {fluid?<FluidSplitWorkspace open={Boolean(selected)} detailKey={selectedId} primary={list} secondary={selected?thread:null} ratio={.34} primaryLabel="对话列表" secondaryLabel="对话详情" className="things-task-split"/>:<>{list}{thread}</>}
   </section>;
 }

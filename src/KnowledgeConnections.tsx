@@ -298,8 +298,8 @@ export function KnowledgeConnections({api,onOpenSidebar,onConnectionChange,retur
  return <section ref={root} className={`account-page knowledge-page knowledge-connections${selectedProvider?' has-detail':''}`} data-inline={inline}>
   <header className="admin-header"><button className="mobile-menu" title="打开导航" onClick={onOpenSidebar}><Menu size={20}/></button><div><h2>知识来源</h2></div></header>
   {onReturnTask?<div className="curious-settings-return knowledge-task-return">
-    <span>连接后回到原任务，再决定是否继续。</span>
-    <button type="button" onClick={()=>onReturnTask(selected?.status==='connected'?selected.provider:undefined)}>返回原任务 <ChevronRight size={16}/></button>
+    <span>连接后回到原对话，再决定是否继续。</span>
+    <button type="button" onClick={()=>onReturnTask(selected?.status==='connected'?selected.provider:undefined)}>返回原对话 <ChevronRight size={16}/></button>
   </div>:null}
   <div className="account-body knowledge-catalog-body"><FluidSplitWorkspace open={Boolean(secondary)} detailKey={selectedProvider} primary={primary} secondary={secondary} ratio={.40} primaryLabel="知识来源列表" secondaryLabel="连接与授权详情" className="knowledge-connections-split"/></div>
  </section>;

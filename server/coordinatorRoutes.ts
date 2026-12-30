@@ -65,7 +65,7 @@ export function installCoordinatorRoutes(
   router.get(
     "/",
     asyncRoute(async (req, res) =>
-      res.json(await service.state(scope(req), page(req.query.page),()=>verifyKey(req))),
+      res.json(await service.state(scope(req), page(req.query.page),()=>verifyKey(req),req.query.watch)),
     ),
   );
   router.get('/tasks/:id/messages/:messageId/word',asyncRoute(async(req,res)=>{
@@ -141,6 +141,9 @@ export function installCoordinatorRoutes(
     }),
   );
   router.post('/messages/:operationId/stop', asyncRoute(async(req,res)=>{const id=String(req.params.operationId);await verifyKey(req);await deps.cancelLocal?.(req,`local_${id}`);const result=await service.cancel(scope(req),id,()=>verifyKey(req));res.json(result);}));
+  router.post('/tasks/:id/jobs/:jobId/stop',asyncRoute(async(req,res)=>{
+    res.json(await service.cancelJob(scope(req),String(req.params.id),String(req.params.jobId),req.body,()=>verifyKey(req)));
+  }));
   router.post('/tasks/:id/stop', asyncRoute(async(req,res)=>{
     const id=String(req.params.id),s=scope(req);await service.cancelTask(s,id,()=>verifyKey(req));
     const db=await store.read();

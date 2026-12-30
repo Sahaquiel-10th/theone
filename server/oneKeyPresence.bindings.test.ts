@@ -93,3 +93,13 @@ test('readiness capabilities belong to the exact currently authenticated install
   (f.presence as any).states.get(f.socket).authenticated=false;
   assert.deepEqual(f.presence.readinessMetadata(task.deviceId,installationId),{platform:'unknown',capabilities:{staticPreview:false,taskDirectoryBinding:false}});
 });
+
+test('a changed thread during gateway preparation never receives a continuation or an attempt',async()=>{
+  for(const capabilities of [['task_directory_binding_v1'],['task_directory_binding_v1',terminalReceiptCapability]]){
+    const f=fixture(capabilities);
+    (f.presence as any).gatewayConfiguration=async()=>{f.db.executionTasks[0].providerThreadId='another-thread';};
+    await assert.rejects(()=>f.presence.continueExecution(task.deviceId,task.id,'stay here',installationId,2),/原会话/);
+    assert.equal(f.frames.length,0);
+    assert.equal('deliveryAttempt' in f.db.executionTasks[0],false);
+  }
+});

@@ -14,7 +14,7 @@ export function WelcomeDelivery({delivery,busy,error,onOpen,onCheck,onRetry,onDi
     {pending?<LoaderCircle size={18} className="welcome-delivery-spinner"/>:<BookOpen size={18}/>}
     <div><strong>{delivery.message}</strong>{error?<small role="alert">{error}</small>:null}</div>
     <div className="welcome-delivery-actions">
-      {delivery.taskId?<button type="button" onClick={()=>onOpen(delivery.taskId!)}>查看任务 ↗</button>:<button type="button" disabled={busy} onClick={delivery.canRetry?onRetry:onCheck}>{busy?'正在确认…':delivery.canRetry?'重试安排':'检查状态'}</button>}
+      {delivery.taskId?<button type="button" onClick={()=>onOpen(delivery.taskId!)}>打开对话 ↗</button>:<button type="button" disabled={busy} onClick={delivery.canRetry?onRetry:onCheck}>{busy?'正在确认…':delivery.canRetry?'重试安排':'检查状态'}</button>}
       {!pending?<button type="button" className="welcome-delivery-dismiss" aria-label="收起使用说明提示" onClick={onDismiss}><X size={15}/></button>:null}
     </div>
   </section>;

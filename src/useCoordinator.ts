@@ -1,3 +1,5 @@
+import type {ConversationRunTurn} from '../server/conversationTurns';
+import {mergeConversationRuns,watchConversationRuns} from './conversationRuns';
 import {assertCoordinatorInput} from './coordinatorInput';
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { api as Api } from "./oneApi";
@@ -54,6 +56,7 @@ type Notice = {
 };
 import {applyShelvedReminders,reminderFeedback,shelveCapturedReminders,type ReminderReceipt,type ReminderTarget,type TaskFollowUp,type FollowUpChoice} from './taskFollowUp';
 type Snapshot = {
+  turns?:ConversationRunTurn[];
   topicId?:string;
   followUps?:TaskFollowUp[];
   clientScope?: string;
@@ -69,6 +72,10 @@ type Snapshot = {
   recentReportedReceiptIds?: string[];
 };
 type Job = {
+  canStop?:boolean;
+  retryProgress?:ConversationRunTurn['retryProgress'];
+  resultOutcome?:ConversationRunTurn['resultOutcome'];
+  toolNames?:string[];
   resultMessageId?:string;
   canExportWord?:boolean;
   skillNames?:string[];
@@ -308,7 +315,9 @@ export function useCoordinator(
       const snapshotRead=(async()=>{
         let next:Snapshot;
         try {
-          next=await coordinatorRequest<Snapshot>(api,'/api/coordinator?page=1');
+          const watch=snapshotRef.current?.turns?.length?watchConversationRuns(snapshotRef.current.turns):[];
+          next=await coordinatorRequest<Snapshot>(api,'/api/coordinator?page=1'+(watch.length?'&watch='+encodeURIComponent(watch.join(',')):''));
+          const refreshed=watch.map(id=>({id}));
           if(!next||typeof next.enabled!=='boolean'||!Array.isArray(next.tasks)||!Array.isArray(next.notices))throw new ApiError('任务进度返回的格式暂时无法核对。',undefined,undefined,'INVALID_RESPONSE',false);
           if (!isCurrent()) return;
           setReady(true);
@@ -319,6 +328,7 @@ export function useCoordinator(
             clientScope:userId,
             ...(old?.clientScope===userId&&old.conversation?.id===next.conversation?.id&&next.conversation?{
               conversation:{...next.conversation,messages:mergeCoordinatorMessages(old.conversation!.messages,next.conversation.messages)},
+              turns:mergeConversationRuns(old.turns,next.turns,[...next.conversation.messages,...refreshed]),
               links:mergeCoordinatorLinks(old.links??[],next.links??[]),
               history:coordinatorHistoryCursor(old.conversation!.messages,next.conversation.messages,old.history,next.history),
             }:{}),
@@ -421,9 +431,9 @@ export function useCoordinator(
     if(loadingHistory||current?.clientScope!==userId||!current.history?.hasMore||!current.history.before||!current.conversation)return;
     setLoadingHistory(true);setHistoryError('');
     try {
-      const page=await coordinatorRequest<{conversationId:string;messages:Conversation['messages'];history:NonNullable<Snapshot['history']>;links:{messageId:string;taskId:string}[]}>(api,`/api/coordinator/history?before=${encodeURIComponent(current.history.before)}`);
+      const page=await coordinatorRequest<{turns?:ConversationRunTurn[];conversationId:string;messages:Conversation['messages'];history:NonNullable<Snapshot['history']>;links:{messageId:string;taskId:string}[]}>(api,`/api/coordinator/history?before=${encodeURIComponent(current.history.before)}`);
       if(!isCurrent())return;
-      setSnapshot(old=>old?.clientScope===userId&&old.conversation?.id===page.conversationId?{...old,conversation:{...old.conversation,messages:mergeCoordinatorMessages(page.messages,old.conversation.messages)},history:page.history,links:mergeCoordinatorLinks(page.links,old.links??[])}:old);
+      setSnapshot(old=>old?.clientScope===userId&&old.conversation?.id===page.conversationId?{...old,conversation:{...old.conversation,messages:mergeCoordinatorMessages(page.messages,old.conversation.messages)},turns:mergeConversationRuns(page.turns,old.turns,old.conversation.messages),history:page.history,links:mergeCoordinatorLinks(page.links,old.links??[])}:old);
     }catch(e){if(isCurrent())setHistoryError(e instanceof Error?e.message:'更早的记录暂时没打开，可以再试一次');}
     finally{if(isCurrent())setLoadingHistory(false);}
   }
@@ -552,7 +562,7 @@ export function useCoordinator(
       try{const detail=await load(id,true);accepted=coordinatorDirectSubmissionAccepted(detail,{userId,workspaceId,taskId:id,operationId:operationId!});}catch{/* Keep the original request identifier when its outcome is unknown. */}
       if(!isCurrent())throw e;
       if(!accepted){
-        const message='这次续写是否收到还没确认，原话和原提交都保留着；先查看任务进展，不用重发。';
+        const message='这次续写是否收到还没确认，原话和原提交都保留着；先看这条消息下的进度，不用重发。';
         submissionError.current=message;setError(message);void refresh();
         throw new ApiError(message,undefined,undefined,'COORDINATOR_DIRECT_UNCONFIRMED',false);
       }
@@ -779,6 +789,18 @@ export function useCoordinator(
     clearError: () => {setError("");setHistoryError('');},
     progress,
     stop: async () => {const id=pendingRef.current||snapshotRef.current?.pendingOperationId;if(!id)return;let receipt=await coordinatorRequest<CoordinatorReceipt>(api,`/api/coordinator/messages/${encodeURIComponent(id)}/stop`,{method:'POST',body:'{}'});if(receipt?.status==='completed'&&!isCoordinatorReceipt(receipt))receipt=await coordinatorRequest<CoordinatorReceipt>(api,`/api/coordinator/messages/${encodeURIComponent(id)}`);acceptReceipt(id,receipt);await refresh();},
+    stopJob: async (id:string,jobId:string,inputMessageId:string,origin?:{originMessageId:string;topicId:string})=>{
+      if(!isCurrent())return;
+      try{
+        await coordinatorRequest(api,`/api/coordinator/tasks/${encodeURIComponent(id)}/jobs/${encodeURIComponent(jobId)}/stop`,
+          {method:'POST',body:JSON.stringify({inputMessageId,...origin})});
+      }finally{
+        if(isCurrent()){
+          if(!origin||detailsRef.current[id])void load(id,true).catch(()=>{});
+          await refresh();
+        }
+      }
+    },
     stopTask: async (id:string) => {await coordinatorRequest(api,`/api/coordinator/tasks/${encodeURIComponent(id)}/stop`,{method:'POST',body:'{}'});await refresh();},
     snapshot,
     details,

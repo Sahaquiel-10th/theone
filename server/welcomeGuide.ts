@@ -28,7 +28,7 @@ export const escapeGuideText=(text:string)=>text.replace(/[&<>"']/g,c=>({'&':'&a
 export function guideExamples(f:WelcomeGuideFacts){return [
   {title:'想法说出来，就能开始',text:f.purposes.length?`你想做的：${f.purposes.join('、')}。不用先学会挑模型，把目标和要求告诉 ONE 就好。`:'写作、学习、工作或日常小计划，都可以从一句话开始。',example:f.purposes.includes('写作与表达')?'把这个想法整理成一篇自然的短文，先给我一个提纲。':'我想把这件事做好，先帮我理清目标和下一步。'},
   {title:f.platforms.length?'让你自己的资料来帮忙':'资料以后再接，也来得及',text:f.platforms.length?`已连接 ${f.platforms.join('、')}。需要时查找相关内容，回答会保留引用，不会整库搬过来。`:'现在就能聊天、写作和整理想法。以后接好知识来源，再让 ONE 帮你找自己的资料。',example:f.platforms.length?'帮我从已连接的资料里找找这个话题，先总结要点并附上来源。':'我想学一个新主题，先帮我列一个能坚持的小计划。'},
-  {title:'有些工作，可以交给任务',text:f.features.length?`按你的用途，先配上这些帮手：${f.features.slice(0,3).map(x=>x.name).join('、')}。不需要记住名字，用得上时 ONE 会安排。`:'一句话里有几件独立的事，可以分别安排。任务区能看进度，完成后再回来查看。',example:f.features.length?`帮我处理这件事，需要时使用「${f.features[0].name}」，缺少的信息先问我。`:'帮我把这个主题的资料和文章提纲分开整理，做好了让我分别查看。'},
+  {title:'几件事，可以一起说',text:f.features.length?`按你的用途，先配上这些帮手：${f.features.slice(0,3).map(x=>x.name).join('、')}。不需要记住名字，用得上时 ONE 会安排。`:'一句话里有几件独立的事，可以分别安排。展开消息下的进度能看步骤，结果就留在这段对话里。',example:f.features.length?`帮我处理这件事，需要时使用「${f.features[0].name}」，缺少的信息先问我。`:'帮我把这个主题的资料和文章提纲分开整理，做好了让我分别查看。'},
   {title:f.localReady?'成果也能落在你的电脑上':'先在 ONE 里看到成果',text:f.localReady?'本机已就绪，可以在你确认的工作区创建文件。新建重名时保留原件，另存编号版本；已有文件的修改会按你的明确要求处理。':'目前先在对话和任务里查看、保存成果。需要在电脑上做文件时，再连接本机并确认工作区。',example:f.localReady?'在已确认的工作区新建一份文档，做好后检查内容，并告诉我文件在哪里。':'把结果整理清楚，放在这个任务里让我查看。'}
 ];}
 /** Older saved guides gain the new viewer without a new paid model call. */

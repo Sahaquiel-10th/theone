@@ -46,7 +46,7 @@ test('archived history has a read-only preview of the original messages, with an
 test('an unavailable record and a transient network failure offer different next steps', () => {
   const missing = reviewMarkup({ id: 'old', status: 'unavailable' });
   assert.match(missing, /当前账号或工作空间/);
-  assert.match(missing, /查看任务记录/);
+  assert.match(missing, /查找对话/);
   assert.doesNotMatch(missing, /重新查看|取消归档/);
   const failed = reviewMarkup({ id: 'old', status: 'error' });
   assert.match(failed, /重新查看/);

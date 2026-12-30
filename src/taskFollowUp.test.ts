@@ -62,8 +62,8 @@ test('read pending cards still show the bulk action, and shelved items are finda
   let requests=0;
   const active={...follow,title:'结构图'},shelved={...follow,id:'r3',taskId:'other',title:'讨论材料',disposition:'shelved' as const};
   const rail=renderToStaticMarkup(createElement(TaskTransferRail,{tasks:withTaskFollowUps([],[active,shelved]),busy:false,onOpen:()=>{},onReadAll:async()=>{},onShelveAll:()=>requests++}));
-  assert.match(rail,/全部收起 · 1/);assert.doesNotMatch(rail,/全部标为已读|讨论材料/);assert.match(rail,/任务记录里放回/);
+  assert.match(rail,/全部收起 · 1/);assert.doesNotMatch(rail,/全部标为已读|讨论材料/);assert.match(rail,/仍可在原对话查看进展/);
   const history=renderToStaticMarkup(createElement(FollowUpList,{items:[shelved,active],archiveFor:()=>undefined,onChange:async()=>{},onOpen:()=>{}}));
-  assert.match(history,/等你处理 <span>1<\/span>.*结构图.*已收起的提醒 · 1.*讨论材料.*放回任务动态/);
+  assert.match(history,/等你处理 <span>1<\/span>.*结构图.*已收起的提醒 · 1.*讨论材料.*恢复提醒/);
   assert.equal(requests,0);
 });

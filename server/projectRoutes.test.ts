@@ -791,3 +791,31 @@ test('Word download endpoint is Key protected, never trusts query account fields
   assert.equal(res.headers.get('content-type'),'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
   const zip=await JSZip.loadAsync(await res.arrayBuffer());assert.match(await zip.file('word/document.xml')!.async('string'),/青鸟/);
 });
+
+test('only a fully mapped assistant branch folds, and no foreign origin can hide an ordinary project chat',async t=>{
+  const {db,call}=await fixture(t);
+  const branch=db.conversations[0];
+  branch.projectChat=true;
+  branch.delegatedFrom={conversationId:'main',messageId:'request',topicId:''};
+  const main=chat('main',{coordinatorMain:true,messages:[{role:'user',content:'做合同',createdAt:'2026-01-01',id:'request'}]});
+  db.conversations.push(main);
+  const workRun={state:'completed',inputMessageId:'u',originMessageId:'request',originConversationId:'main'};
+  db.chatOperations!.push({...scope,id:'op',operationId:'dispatch',conversationId:'legacy',workRun} as NonNullable<Database['chatOperations']>[number]);
+  const folded=async (query='')=>(await call(query)).conversations.find((c:Conversation)=>c.id==='legacy').inAssistant;
+  assert.equal(await folded(),true);
+  assert.equal(await folded('?messages=1'),true);
+  main.workspaceId='wb';
+  assert.equal(await folded(),undefined);
+  main.workspaceId='wa';
+  db.chatOperations![0].userId='bob';
+  assert.equal(await folded(),undefined);
+  db.chatOperations![0].userId='alice';
+  branch.topicId='other';
+  assert.equal(await folded(),undefined);
+  branch.topicId=undefined;
+  branch.folderId='moved';
+  assert.equal(await folded(),undefined);
+  branch.folderId=undefined;
+  branch.messages.push({id:'independent',role:'user',content:'另一个问题',createdAt:'2026-01-02'});
+  assert.equal(await folded('?messages=1'),undefined);
+});

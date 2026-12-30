@@ -94,7 +94,7 @@ export function Onboarding({ profile, knowledgeConnected, handbookOffer, onSave,
       <h2 id={`${id}-title`}>现在，问我一件事</h2>
       <div className="one-onboarding-guide">
         <Image size={22} aria-hidden="true" />
-        <div><strong>{canDraw ? "给你画一张自己的 ONE 小指南" : "准备好了，我们从一件小事开始"}</strong><p>{canDraw ? "里面会有你的称呼，还有你已经连接的知识来源。画好后会放进「任务」，你可以边聊边等，不用守着。" : "直接告诉我想做什么就好。需要独立完成的工作会放进「任务」，随时可以回来看看。"}</p>
+        <div><strong>{canDraw ? "给你画一张自己的 ONE 小指南" : "准备好了，我们从一件小事开始"}</strong><p>{canDraw ? "里面会有你的称呼，还有你已经连接的知识来源。画好后会留在对话里，你可以边聊边等。" : "直接告诉我想做什么就好。需要时间的工作会在后台进行，回到原对话就能查看进度和结果。"}</p>
         {canDraw ? <small>{typeof guidePrice === "number" ? `1 张图片 · 使用现有额度 ${guidePrice.toLocaleString("zh-CN", { maximumFractionDigits: 6 })} 电力` : "生成 1 张图片，使用你现有的额度"} · 只用称呼与平台名称，不读取你的知识内容</small> : null}</div>
       </div>
       <div className="one-onboarding-actions"><button disabled={busy} onClick={() => start(canDraw)}>{busy ? "准备中…" : canDraw ? "开始，顺便画给我" : "开始"}<ArrowUpRight size={17} /></button>{canDraw ? <button className="one-onboarding-quiet" disabled={busy} onClick={() => start(false)}>先聊聊，不画指南</button> : null}</div>
@@ -108,7 +108,7 @@ export function Onboarding({ profile, knowledgeConnected, handbookOffer, onSave,
 export function OnboardingHandbookNotice({ profile, onOpenTask }: { profile: AccountProfile; onOpenTask?: (taskId: string) => void }) {
   const guide = profile.onboarding.handbook;
   if (!guide || guide.status !== "queued" || !guide.taskId) return null;
-  return <aside className="one-onboarding-handbook-note" role="status"><Lightbulb size={17} aria-hidden="true" /><span>你的个人小指南在「任务」里，想看进度或结果，随时去看看。</span>{onOpenTask ? <button type="button" onClick={() => onOpenTask(guide.taskId!)}>去看看<ArrowUpRight size={13} /></button> : null}</aside>;
+  return <aside className="one-onboarding-handbook-note" role="status"><Lightbulb size={17} aria-hidden="true" /><span>个人小指南已安排制作，打开对话就能查看进度和结果。</span>{onOpenTask ? <button type="button" onClick={() => onOpenTask(guide.taskId!)}>去看看<ArrowUpRight size={13} /></button> : null}</aside>;
 }
 
 export function BetaFeedbackControls({ messageId, requestId, feedback, onSave, leading, moreActions }: {

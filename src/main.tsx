@@ -218,6 +218,12 @@ import './IndustryWorkspaces.css';
 import './account-keys.css';
 import './salesDesk.css';
 import './admin-console.css';
+import './conversation-turn.css';
+import {executionRoundAnchor,executionContinuationHint} from './executionRecovery';
+import type {ConversationTurn} from './ConversationTurn';
+import type {ConversationRunTurn} from '../server/conversationTurns';
+import {ConversationReply} from './ConversationReply';
+import {visibleRunState} from './conversationRuns';
 import { adminRead } from './adminRead';
 import { AdminDirectory, AdminShortcuts, type AdminRoute } from './AdminDirectory';
 import { AccountKeys } from "./AccountKeys";
@@ -328,6 +334,9 @@ type AppCapabilities = {
 };
 
 type ExecutionTask = {
+  continuationIssue?: import('./executionRecovery').ExecutionContinuationIssue | null;
+  roundInputMessageId?:string;
+  roundReceiptMessageId?:string;
   startedAt?:string;
   proposal?:ProposalView;
   executionUsage?:ExecutionUsageSummary;
@@ -662,6 +671,7 @@ function ExecutionDisclosure({ task, events, readNotice, stale, preparing, expan
     <div className="execution-disclosure-grid" data-open={expanded}>
       <div className="execution-disclosure-clip" inert={!expanded} aria-hidden={!expanded}>
         <div id={`${idPrefix}-execution-content`} className="execution-disclosure-body">
+          {!busy&&!recovery&&executionContinuationHint(task)?<p role="status">{executionContinuationHint(task)}</p>:null}
           {!preparing&&task?.targetName ? <p className="execution-current-step">工作文件夹：{task.targetName}</p> : null}
           {task && !busy && task.targetName ? <StaticPreviewPanel key={task.id} taskId={task.id} entry={task.proposal?.path} readiness={localReadiness} request={(action, path) => api(`/api/executions/${encodeURIComponent(task.id)}/preview`, {method: 'POST', body: JSON.stringify({action, path})})}/> : null}
           {!busy && recovery ? <div className="execution-problem" role="status"><p>{recovery.message}</p>{recovery.canContinue && onContinue ? <button type="button" disabled={continuationDisabled} onClick={event=>onContinue(event.currentTarget)}>核对后继续这件事</button> : onCheck ? <button type="button" onClick={onCheck}>检查本机状态</button> : null}{task?<ExecutionReconcileStop actorRole={actorRole} task={task} disabled={recoveryDisabled} onReconcile={async request=>{const result=await api<{task:ExecutionTask;events:ExecutionEvent[]}>(request.path,{method:'POST',body:JSON.stringify(request.body)});onReconciled?.(result.task,result.events);}}/>:null}{task?.finalResponse?<MessageMarkdown>{task.finalResponse}</MessageMarkdown>:null}</div> : !busy && task?.status === "completed" && task.finalResponse ? <div className="markdown-body"><MessageMarkdown>{task.finalResponse}</MessageMarkdown></div> : null}
@@ -754,7 +764,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
       const guide=result.profile.onboarding.handbook;
       setHandbookNotice(result.welcomeDelivery?'':result.handbookNotice||'');setDismissedDelivery('');
       setStoryTaskId(guide?.status==='queued'?guide.taskId||'':'');
-      void coordinator.refresh().catch(()=>{if(guide?.status==='queued')setHandbookNotice('使用说明已经安排好了，进度暂时没刷新出来。可以先聊，或打开任务看看。');});
+      void coordinator.refresh().catch(()=>{if(guide?.status==='queued')setHandbookNotice('使用说明已经安排好了，进度暂时没刷新出来。可以先聊，或刷新对话查看进度。');});
     }
     return result.profile;
   }
@@ -977,6 +987,10 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
     const taskId=knowledgeTaskId;
     const sourceJobId=coordinator.details[taskId]?.recovery?.sourceJobId ?? followUps.find(item=>item.taskId===taskId)?.id;
     setReviewedSource(provider && sourceJobId ? {taskId,sourceJobId,provider} : null);
+    if(!projectVisible&&coordinator.snapshot?.turns?.some(t=>t.taskId===taskId&&t.recovery?.kind==='connection')){
+      closeWorkLayer();setView('chat');setPreviewHome(false);setActiveId('');
+      requestAnimationFrame(()=>document.getElementById('recovery-'+taskId)?.scrollIntoView({block:'center'}));return;
+    }
     void openLinkedTask(taskId);
   }
   function checkedSource(id:string,sourceJobId?:string) {
@@ -1263,11 +1277,11 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
   const visiblePractice = !curiousVisible&&view==='chat'&&workLayer!=='guide'&&storyHidden&&profile.onboarding.journey?.experience===5&&profile.onboarding.journey.stage==='ready' ? profile.onboarding.journey : undefined;
   const visibleDelivery = !curiousVisible&&delivery&&delivery.operationId!==dismissedDelivery&&view==='chat'&&(storyHidden||profile.onboarding.journey?.stage==='complete') ? delivery : undefined;
   const visibleHandbookNotice = !curiousVisible&&!delivery&&handbookNotice&&view==='chat';
-  const fluidActivitySignal = [...(coordinator.enabled?fluidFeedback:[]).filter(task=>!task.followUp||!task.read).map(task=>`${task.id}:${task.state}:${task.outcome||''}`),...featureRuns.map(run=>`feature:${run.operationId}:${run.status}`),...(attentionCount?[`attention:${attentionCount}`]:[]),...(visibleDelivery?[`guide:${visibleDelivery.operationId}:${visibleDelivery.state}`]:[])].sort().join('|');
+  const fluidActivitySignal = [...featureRuns.map(run=>`feature:${run.operationId}:${run.status}`),...(attentionCount?[`attention:${attentionCount}`]:[]),...(visibleDelivery?[`guide:${visibleDelivery.operationId}:${visibleDelivery.state}`]:[])].sort().join('|');
   const runtimeNotice=!!runtimeUpdate&&Boolean(runtimeUpdate.available||runtimeSuccess||runtimeUpdating||runtimeUpdateIssue||runtimeInstallError);
   const localTaskSignal = preparingExecution || awaitingExecutionOperationId ? `preparing:${awaitingExecutionOperationId||preparingConversationId}` : fluidLocalTask && (isExecutionRunning(fluidLocalTask)||fluidLocalTask.id===takeoverTaskId||fluidLocalTask.id===executionAppearance.waiting?.id) ? `${fluidLocalTask.id}:${fluidLocalTask.status}` : '';
-  const fluidLocalSignal=[localTaskSignal,executionIssue&&liveTaskIds?'lost:'+liveTaskIds:'',runtimeNotice?`runtime:${runtimeUpdate?.latestVersion||runtimeUpdate?.current?.version}:${runtimeSuccess||runtimeUpdateIssue||runtimeInstallError||runtimeUpdate?.progress?.status||'ready'}`:''].filter(Boolean).join('|');
-  const hasActivity = Boolean(waitingCount||fluidActivitySignal||visiblePractice||visibleHandbookNotice||featureRunIssue);
+  const fluidLocalSignal=[executionIssue&&liveTaskIds?'lost:'+liveTaskIds:'',runtimeNotice?`runtime:${runtimeUpdate?.latestVersion||runtimeUpdate?.current?.version}:${runtimeSuccess||runtimeUpdateIssue||runtimeInstallError||runtimeUpdate?.progress?.status||'ready'}`:''].filter(Boolean).join('|');
+  const hasActivity = Boolean(fluidActivitySignal||visiblePractice||visibleHandbookNotice||featureRunIssue);
   const fluidPanels = useFluidPanels({enabled:fluidEnabled,activitySignal:fluidActivitySignal,localSignal:fluidLocalSignal,
     compact:!fluidDesktop,hasActivity,
     // Keep the assistant available after handoff. Readiness and explicit
@@ -1275,8 +1289,8 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
     quietActivity:projects.enabled&&(projectVisible||composerFocused||!!content.trim()||!fluidDesktop||!!background.label),
     quietLocal:projects.enabled&&!runtimeNotice&&!executionIssue&&!showPreparation&&fluidLocalTask?.status!=='selecting_target'&&
       (projectVisible||composerFocused||!!content.trim()||!fluidDesktop||!!localTaskSignal),
-    activityReported:Boolean(coordinator.snapshot?.recentReportedReceiptIds?.length||coordinator.snapshot?.notices.some(notice=>notice.reported)),
-    activityProtected:featureRuns.some(run=>run.status==='pending') || fluidFeedback.some(task=>!transferSettled(task.state)) || fluidFeedback.some(task=>['needs_input','partial','failed','interrupted'].includes(task.outcome||task.state)),
+    activityReported:false,
+    activityProtected:featureRuns.some(run=>run.status==='pending'),
     localProtected:preparingExecution || Boolean(awaitingExecutionOperationId) || activeExecutionMode || runtimeUpdating || !!runtimeUpdateIssue,
     onAttention:kind=>setFluidAttention(old=>({target:kind,version:old.version+1})),
     onAutoCollapse:kind=>restoreFluidFocus(kind)
@@ -1286,7 +1300,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
     const measure=()=>{const rect=canvas.getBoundingClientRect();if(!rect.width||!rect.height)return;setFluidSize(old=>old.width===rect.width&&old.height===rect.height?old:{...old,width:rect.width,height:rect.height});};
     measure();const observer=new ResizeObserver(measure);observer.observe(canvas);return()=>observer.disconnect();
   },[fluidEnabled]);
-  useEffect(()=>{if(fluidEnabled&&fluidDesktop&&activeId)fluidPanels.open('activity');},[fluidEnabled,fluidDesktop,activeId]);
+  useEffect(()=>{if(fluidEnabled&&fluidDesktop&&activeId&&!projects.enabled)fluidPanels.open('activity');},[fluidEnabled,fluidDesktop,activeId]);
   const [fluidAccent,setFluidAccent]=useState<'solar'|'iris'|'jade'>(()=>{const value=new URLSearchParams(window.location.search).get('accent');return value==='iris'||value==='jade'?value:'solar';});
   useEffect(()=>{const update=()=>{const value=new URLSearchParams(window.location.search).get('accent');setFluidAccent(value==='iris'||value==='jade'?value:'solar');};window.addEventListener('one-fluid-accent-preview',update);return()=>window.removeEventListener('one-fluid-accent-preview',update);},[]);
   const [scenePreview,setScenePreview]=useState<'silver'|'graphite'|null>(()=>{const value=import.meta.env.DEV?new URLSearchParams(window.location.search).get('scene'):null;return value==='silver'||value==='graphite'?value:null;});
@@ -1425,11 +1439,32 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
     if(connectionResuming.includes(id))return;
     setReviewedSource(value=>value?.taskId===id?null:value);
     setConnectionResuming(old=>[...old,id]);
-    try{await coordinator.direct(id,'按原要求继续');await coordinator.refresh();}
+    try{
+      const inline=!projectVisible&&coordinator.snapshot?.turns?.find(t=>t.taskId===id&&t.recovery?.kind==='connection');
+      if(inline){
+        await coordinator.submit({operationId:crypto.randomUUID(),topicId:inline.topicId,text:'按原要求继续',boundTaskId:id,
+          featureApprovals:await approveFeaturePrices(api,[],id),confirmedExternal:false});
+      }else await coordinator.direct(id,'按原要求继续');
+      await coordinator.refresh();
+    }
     catch(error){setError(error instanceof Error?error.message:'这次未能恢复，请查看当前连接状态。原成果保留。');}
     finally{setConnectionResuming(old=>old.filter(item=>item!==id));}
   }
   function focusTaskSupplement(id:string){
+    if(projectVisible&&projectChatId===id){
+      document.querySelector<HTMLTextAreaElement>('.project-thread textarea, .things-thread textarea')?.focus();
+      return;
+    }
+    if(coordinator.snapshot?.turns?.some(t=>t.taskId===id)&&!workLayer&&!projectVisible){
+      if(coordinator.state.pending||uploadingAttachments||composeMode!=='chat'||outputDestination!=='chat'){
+        setError('请先完成当前发送，回到普通对话再补充。');return;
+      }
+      if((currentDraftRef.current.content.trim()||currentDraftRef.current.attachments.length||selectedFeaturesRef.current.length)
+          &&coordinator.state.boundTask!==id&&!confirm('将输入框里的内容和附件用于这次补充吗？'))return;
+      coordinator.dispatch({type:'bind',taskId:id});
+      requestAnimationFrame(()=>document.getElementById('one-studio-input')?.focus());
+      return;
+    }
     if(currentDraftRef.current.content.trim()||currentDraftRef.current.attachments.length||selectedFeaturesRef.current.length||uploadingAttachments||coordinator.state.pending||composeMode!=='chat'||outputDestination!=='chat'){
       void openLinkedTask(id).then(opened=>{
         if(opened)requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('.things-thread textarea')?.focus());
@@ -1479,7 +1514,8 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
     const conversation=coordinator.details[id]?.conversation||conversations.find(c=>c.id===id);
     const detail=coordinator.details[id];
     const lastJob=detail?.jobs.at(-1);
-    const local=executionForHandoff(executionTasks,id,lastJob?.inputMessageId);
+    const local=lastJob?executionForHandoff(executionTasks,id,lastJob.inputMessageId)
+      :selectConversationExecution(executionTasks,id,selectedExecutionId);
     const localNeedsAction=local&&(local.requiresExecutionCheck||local.resultDeliveryPending||['failed','cancelled'].includes(local.status)||executionNeedsReview(local))&&!task?.running&&!task?.queued;
     if(!coordinator.enabled)return null;
     const localInput=unstartedLocalInput(id,detail?.jobs||[],conversation?.messages||[],executionTasks);
@@ -1505,7 +1541,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
     }
     const localRecovery=localNeedsAction?executionRecovery(local):undefined;
     if(local&&localRecovery)return <section className="task-recovery" role="status">
-      <strong>{localRecovery.title}</strong><p className={currentActionReply(local)?'local-action-reply':undefined}>{currentActionReply(local)||localRecovery.message}</p>
+      <strong>{localRecovery.title}</strong>{!currentActionReply(local)&&<p>{localRecovery.message}</p>}
       <button type="button" onClick={()=>{setSelectedExecutionId(local.id);setExpandedExecutionId(local.id);setRevealExecutionId(local.id);void loadLatestExecution(id,local.id);}}>查看本轮操作</button>
       {localRecovery.canContinue?<LocalPreparation key={local.id} api={localApi} disabled={preparingExecution||executionBusy||!!executionIssue}
         existingTarget={local.targetName} onReady={button=>void sendExecutionMessage(executionResumeInstruction,local,button,true,local.conversationId===projectChatId)}
@@ -2007,9 +2043,12 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
     if(!task.followUp)return coordinator.acknowledge(task.taskId,dismissibleReceiptIds(uniqueTransfers,task.taskId));
     await coordinator.shelveReminders(reminderTargets([task]));
   }
+  function findConversation(){
+    if(projects.enabled)projects.go({kind:'sessions'});else openHistory();
+  }
   function openHistory(){
     coordinator.setReminderReceipt(null);
-    setShowArchived(false);setHistoryQuery('');setArchiveFeedback(null);
+    setShowArchived(projects.enabled);setHistoryQuery('');setArchiveFeedback(null);
     if(industryPageRef.current.open)leaveIndustryPage('chat');
     else if(preview.enabled&&workLayer)closeWorkLayer();
     if(preview.enabled){setWorkLayer('history');setView('chat');setHistoryOpen(false);}
@@ -2019,6 +2058,10 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
   function openFeatureRun(operationId:string){setFeatureOperationId(operationId);setFeatureOpenRequest(value=>value+1);openSurface('features');}
   function openSurface(next: "chat" | "things" | "admin" | "company" | "knowledge" | "account" | "features" | "workbenches" | "avatars",taskId?:string) {
     featurePicker.close();
+    if(next==='things'&&projects.enabled){
+      if(taskId)void openLinkedTask(taskId);else projects.go({kind:'sessions'});
+      return;
+    }
     if(next==='chat'&&!industryPageRef.current.open)projects.reset();
     if(next==='workbenches'){openIndustryPage(null);return;}
     if(next==='admin'&&user.role!=='admin'||next==='company'&&user.access?.role!=='company_admin')return;
@@ -2420,6 +2463,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
           if(currentDraftRef.current.content===rawText)setContent('');
           setPendingAttachments(old=>old.filter(file=>!files.some(sent=>sent.id===file.id)));setFeatureForNext(old=>old.filter(feature=>!features.some(sent=>sent.id===feature.id)));
           restoredCoordinatorSubmission.current=null;
+          if(coordinator.state.boundTask)coordinator.dispatch({type:'bind',taskId:null});
           setDraftModelId(""); // A restored submission only overrides this turn.
         });
         if (localExecution && !executionPreparationRef.current?.cancelled) setAwaitingExecutionOperationId(operationId);
@@ -2766,7 +2810,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
       setError('没找到原工作文件夹。请先查看本轮操作，核对已有文件后再选择文件夹交办。');return;
     }
     if(executionIssue||!executionCanContinue(targetTask)||executionBusy){
-      setError('前一轮的进度还需要核对，未开始新的本机操作。');
+      setError(executionContinuationHint(targetTask)||'前一轮的进度还需要核对，未开始新的本机操作。');
       void refreshExecutionTasks();return;
     }
     if(!(fromThread?projectDevice:localDevice).canRequestExecution){if(fromThread)openLocalSettings();else prepareOnThisComputer();return;}
@@ -2805,7 +2849,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
       const refused=err instanceof ApiError&&err.status&&err.status>=400&&err.status<500&&err.status!==408;
       const message=refused?err.message:'还没确认电脑是否收到这次要求。请先核对原任务，不用重新发送。';
       replyAt(targetTask,message);
-      if(fromThread)setProjectProblem(targetTask.conversationId,message);else if(!preserveDraft)setError(message);
+      if(!fromThread&&!preserveDraft)setError(message);
       void refreshExecutionTasks();
       void loadLatestExecution(targetTask.conversationId,targetTask.id);
     } finally {
@@ -2904,7 +2948,77 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
         {visibleHandbookNotice ? <p className="one-onboarding-handbook-notice" role="status">{handbookNotice}{storyTaskId?<button type="button" onClick={()=>void api<{conversation:Conversation}>(`/api/conversations/${encodeURIComponent(storyTaskId)}`).then(result=>openConversation(result.conversation)).catch(e=>setError(e.message))}>查看任务 ↗</button>:null}<button type="button" onClick={()=>setHandbookNotice('')} aria-label="收起说明">知道了</button></p> : null}
     </>;}
 
-  function renderMainConversation(inlineEntries:ConversationInlineEntry[]=[]){return <CoordinatorConversation topicId={coordinator.snapshot?.topicId} followUps={coordinator.snapshot?.followUps} renderTaskRecovery={renderCoordinatorRecovery} renderAssistantActions={message=><BetaFeedbackControls messageId={message.id} requestId={message.requestId} leading={<button type="button" title="复制回答" onClick={()=>void copyMarkdown(message.text)}><Copy size={14}/>复制</button>} onSave={async input=>(await api<{feedback:import('./Onboarding').OwnBetaFeedback}>('/api/me/feedback',{method:'POST',body:JSON.stringify(input)})).feedback}/>}
+  function replyControls(message:{id:string;requestId?:string;text:string},extra?:React.ReactNode){
+    return <BetaFeedbackControls messageId={message.id} requestId={message.requestId} leading={<>{extra}<button type="button" title="复制回答" onClick={()=>void copyMarkdown(message.text)}><Copy size={14}/>复制</button></>} onSave={async input=>(await api<{feedback:import('./Onboarding').OwnBetaFeedback}>('/api/me/feedback',{method:'POST',body:JSON.stringify(input)})).feedback}/>;
+  }
+
+  function runActions(run:ConversationRunTurn,hasResult:boolean,hasLocal:boolean){
+    const {taskId:id,recovery,jobId}=run;
+    const current=run.topicId===(coordinator.snapshot?.topicId??'');
+    const active=['queued','running'].includes(run.state);
+    if(active||run.state==='cancelled')return null;
+    const retrying=coordinator.retryingTasks.includes(id);
+    const retry=recovery?.kind==='retry'||recovery?.kind==='resume';
+    const missing=!hasResult&&!hasLocal&&(!recovery||recovery.kind==='none')&&!run.reportMessageId;
+    const localSetup=run.local&&!hasLocal&&(run.state==='prepared'||retry);
+    const supplement=current&&(recovery?.kind==='input'||run.resultOutcome==='needs_input');
+    const canBind=current&&!!recovery;
+    const showReview=recovery?.kind==='review_image'||recovery?.kind==='review_local'&&!hasLocal;
+    if(!missing&&!supplement&&!localSetup&&!showReview&&(!recovery||recovery.kind==='none'))return null;
+    return <div className="one-turn-actions" id={recovery?'recovery-'+id:undefined}>
+      {recovery&&recovery.kind!=='none'&&!hasLocal?<TaskRecoveryGuidance recovery={recovery} workflow={run.workflow} compact/>:null}
+      {missing?<p>{run.userReport||run.error||'还没收到完整结果。可以核对原记录，不会重新执行。'}</p>:null}
+      {recovery?.kind==='connection'?<>
+        <button type="button" onClick={()=>openTaskConnections(id)}>检查资料连接</button>
+        <button type="button" disabled={connectionResuming.includes(id)} onClick={()=>void continueFromRecovery(id)}>核对后继续</button>
+      </>:null}
+      {recovery?.kind==='review_notion'?<NotionReceiptNotice api={api} taskId={id}
+        {...(run.notionReceipt?{receipt:run.notionReceipt,sourceJobId:jobId,expectedUpdatedAt:run.updatedAt}:notionRecoveryProps(id))}
+        reviewWorkflow={notionWorkflowNeedsReview([run])}
+        onRefresh={async()=>{await coordinator.load(id,true);await coordinator.refresh();}}/>:null}
+      {retry&&!localSetup&&!hasLocal?<button type="button" disabled={retrying} onClick={()=>{
+        if(!confirm('继续处理会按实际用量扣除电力。已有结果会保留，确认继续吗？'))return;
+        void coordinator.retryTask(id,undefined,jobId).catch(e=>setError(e.message));
+      }}>{retrying?'正在恢复…':run.progress?.completed.length?'继续未完成的部分':'重新尝试'}</button>:null}
+      {canBind&&supplement?<button type="button" disabled={!!coordinator.state.pending} onClick={()=>focusTaskSupplement(id)}>补充所需资料</button>:null}
+      {missing||showReview||localSetup||!current&&recovery?.kind==='input'?<button type="button" onClick={()=>void openLinkedTask(id)}>{localSetup?'核对本机设置':'查看原记录'}</button>:null}
+    </div>;
+  }
+
+  function mainTurns():ConversationTurn[]{
+    const rows=coordinator.snapshot?.turns??[];
+    return rows.map(run=>{
+      const {taskId,jobId,originMessageId,topicId,inputMessageId}=run;
+      const hasResult=!!run.resultMessageId&&run.resultMessage?.id===run.resultMessageId&&run.resultMessage?.role==='assistant';
+      const local=run.local?executionTasks.find(t=>t.conversationId===taskId&&(t.roundInputMessageId??executionRoundAnchor(t).inputMessageId)===inputMessageId):undefined;
+      const meta=coordinatorMetas.find(t=>t.id===taskId);
+      // Only the owner's latest round can target another message. An older
+      // topic or earlier reply should never send into a newer branch.
+      const continuing=!run.local&&run.recovery?.kind==='none'&&run.state==='completed'&&run.resultOutcome!=='needs_input'&&topicId===(coordinator.snapshot?.topicId??'')
+        ?<button type="button" disabled={!!coordinator.state.pending} onClick={()=>focusTaskSupplement(taskId)}><MessageSquare size={14}/>接着聊</button>:null;
+      const execution=local?<ExecutionDisclosure idPrefix={'assistant-'+local.id} key={local.id} task={local}
+        events={local.activity??[]} preparing={false} stale={taskStatusUnavailable} readNotice={localFeedback(local)}
+        expanded={expandedExecutionId===local.id} onToggle={()=>setExpandedExecutionId(expandedExecutionId===local.id?'':local.id)}
+        onStop={source=>cancelExecution(source,local)} onCheck={()=>void loadLatestExecution(taskId,local.id,true)}
+        onContinue={source=>void sendExecutionMessage(executionResumeInstruction,local,source,true)}
+        continuationDisabled={preparingExecution||executionBusy||!localDevice.canRequestExecution||!!executionIssue}
+        actorRole={user.role} onReconciled={rememberReconciledExecution}
+        localReadiness={localDevice.status==='confirmed'?localDevice.value:undefined}/>:null;
+      return {id:jobId,inputMessageId:originMessageId,taskId,title:run.title,
+        state:local?.requiresExecutionCheck||local?.resultDeliveryPending?'reconciling':
+          local&&!hasResult?local.status:visibleRunState(run),workflow:run.workflow,progress:run.progress,
+        tools:[...(run.toolNames??[]),...(run.skillNames??[]),...(local?.provider==='codex'?['Codex']:[])],
+        retryProgress:run.retryProgress,phase:run.state==='running'?meta?.phase:undefined,
+        delivered:hasResult||!!local?.finalResponse,
+        deliveredFileIds:run.resultMessage?.attachments?.map(file=>file.id),deliveredImageUrl:run.resultMessage?.imageUrl,
+        reportMessageId:hasResult?run.reportMessageId:undefined,previousReportMessageIds:run.previousReportMessageIds,handoffMessageId:run.handoffMessageId,
+        result:hasResult||run.availableResults?.length?<ConversationReply run={run} controls={message=>replyControls(message,continuing)}/>:null,
+        execution,actions:runActions(run,hasResult,!!local),
+        onStop:!local&&run.canStop?()=>coordinator.stopJob(taskId,jobId,inputMessageId,{originMessageId,topicId}):undefined};
+    });
+  }
+
+  function renderMainConversation(inlineEntries:ConversationInlineEntry[]=[]){return <CoordinatorConversation topicId={coordinator.snapshot?.topicId} followUps={coordinator.snapshot?.followUps} renderTaskRecovery={renderCoordinatorRecovery} turns={mainTurns()} renderAssistantActions={replyControls}
         onContinue={coordinator.enabled?async message=>{
           if(coordinator.state.pending||coordinator.changingTopic||message.finishReason!=='length'||(message.topicId??'')!==(coordinator.snapshot?.topicId??''))return;
           if(!confirm('继续生成会使用新的额度。输入框里的草稿、附件和所选功能会保留。是否继续？'))return;
@@ -3033,9 +3147,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
                 }}/>;
   }
   function renderHistory() {
-    const waiting=showArchived?[]:followUps.filter(item=>item.title.toLocaleLowerCase().includes(historyQuery.trim().toLocaleLowerCase()));
-    const pendingIds=new Set(waiting.map(item=>item.taskId));
-    const records=visibleConversations.filter(c=>!pendingIds.has(c.id)&&!c.coordinatorMain);
+    const records=visibleConversations.filter(c=>!c.coordinatorMain&&!projects.index.chats.get(c.id)?.inAssistant);
     return (
           <section className="one-history-popover fluid-history-content">
             <div className="one-popover-heading">
@@ -3043,19 +3155,14 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
               {renderTopicControl()}</>:<><div><h3>{showArchived ? "已归档对话" : "历史对话"}</h3></div>
               <button type="button" onClick={startNewChat}><Plus size={16} />新对话</button></>}
             </div>
-            <input className="one-history-search" type="search" aria-label={coordinator.enabled?"搜索已加载的任务记录":"搜索已加载的历史对话"} placeholder={coordinator.enabled?"搜索任务记录":"搜索历史对话"} value={historyQuery} onChange={e=>setHistoryQuery(e.target.value)}/>
+            <input className="one-history-search" type="search" aria-label={coordinator.enabled?"搜索已加载的历史对话":"搜索已加载的历史对话"} placeholder={coordinator.enabled?"搜索历史对话":"搜索历史对话"} value={historyQuery} onChange={e=>setHistoryQuery(e.target.value)}/>
             {archiveFeedback && archiveFeedback.archived !== showArchived ? <p className="one-history-hint" role="status" style={{ overflowWrap: 'anywhere' }}>
               「{archiveFeedback.title}」{archiveFeedback.archived ? '已归档' : '已取消归档'}。{' '}
               <button type="button" style={{ border: 0, background: 'transparent', color: 'inherit', textDecoration: 'underline', cursor: 'pointer' }}
                 onClick={() => { setHistoryQuery(''); setShowArchived(archiveFeedback.archived); setArchiveFeedback(null); }}>
-                {archiveFeedback.archived ? '查看归档' : '查看任务记录'}
+                {archiveFeedback.archived ? '查看归档' : '查看历史对话'}
               </button>
             </p> : null}
-            {coordinator.enabled&&!showArchived?<FollowUpList items={waiting} shelving={coordinator.shelving} searching={!!historyQuery.trim()} onOpen={id=>void openLinkedTask(id)} onChange={coordinator.setFollowUp}
-              archiveFor={id=>{
-                const c=visibleConversations.find(item=>item.id===id);
-                return c ? ()=>archiveConversation(c) : undefined;
-              }}/>:null}
             <div className="one-popover-list">
               {records.length ? records.map((conversation) => (
                 <ConversationHistoryRow key={conversation.id} title={conversation.title} date={dateTime(conversation.updatedAt)}
@@ -3064,11 +3171,11 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
                   meta={coordinatorMetas.find(task => task.id === conversation.id)}
                   localRunning={runningExecutions.some(task => task.conversationId === conversation.id)}
                   onOpen={() => void openLinkedTask(conversation.id)} onArchive={() => archiveConversation(conversation)} />
-              )) : waiting.length?null:<div className="one-popover-empty">{historyQuery?"已加载的对话中没有匹配结果，可继续加载更早记录。":showArchived?"还没有归档记录。":coordinator.enabled?"交给 ONE 的任务会留在这里。":"还没有对话，从一句话开始吧。"}</div>}
+              )) : <div className="one-popover-empty">{historyQuery?"已加载的对话中没有匹配结果，可继续加载更早记录。":showArchived?"还没有归档记录。":coordinator.enabled?"之前的对话会留在这里。":"还没有对话，从一句话开始吧。"}</div>}
             </div>
             {hasMoreConversations ? <button className="one-load-more" type="button" disabled={loadingMoreConversations} onClick={loadMoreConversations}>{loadingMoreConversations ? "加载中…" : "加载更多"}</button> : null}
             <footer className="one-popover-footer">
-              <button type="button" onClick={() => { setHistoryQuery(''); setArchiveFeedback(null); setShowArchived(!showArchived); }}>{showArchived ? (coordinator.enabled?"返回任务记录":"返回历史对话") : "查看归档"}</button>
+              <button type="button" onClick={() => { if(projects.enabled){projects.go({kind:'sessions'});return;}setHistoryQuery('');setArchiveFeedback(null);setShowArchived(!showArchived); }}>{projects.enabled?'会话管理器':showArchived?'返回历史对话':'查看归档'}</button>
             </footer>
           </section>
   ); }
@@ -3107,13 +3214,13 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
     const workflow=coordinator.details[thingId]?.jobs.at(-1)?.workflow;
     const availableResults=coordinator.details[thingId]?.jobs.at(-1)?.availableResults;
     const pauseNotice=taskPauseNotice(thingId);
-    const canResume=inline&&thingExecutionTask?.provider==='codex'&&!!thingExecutionTask.providerThreadId&&executionCanContinue(thingExecutionTask);
+    const canResume=inline&&thingExecutionTask?.provider==='codex'&&executionCanContinue(thingExecutionTask);
     const detail=coordinator.details[thingId];
     const project=projects.selected;
     const projectTask=coordinatorMetas.find(t=>t.id===thingId);
     const projectPending=!!(projectTask?.running||projectTask?.queued||detail?.jobs.at(-1)?.state==='running');
     const waitingCheck=projectChecks[thingId]!=='ready';
-    const localBlocked=!!thingExecutionTask&&(!executionCanContinue(thingExecutionTask)||thingExecutionTask.provider==='codex'&&!thingExecutionTask.providerThreadId);
+    const localBlocked=!!thingExecutionTask&&!executionCanContinue(thingExecutionTask);
     const projectItems=project?[{...project,messages:taskConversationView(detail?.conversation.messages||[],detail?.jobs),messagesLoaded:!!detail,taskState:projectPending?'active' as const:'history' as const}]:[];
     const sendProject=async(id:string,text:string)=>{
       if(models.some(m=>m.id===project?.modelId&&m.kind==='image')){
@@ -3135,7 +3242,42 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
       setProjectSkills(old=>({...old,[id]:(old[id]||[]).filter(f=>!choices.some(v=>v.id===f.id))}));
       projects.refresh();
     };
-    const panel=<ThingsPanel
+    const localContent=preparingExecution && preparingConversationId===thingId || thingExecutionTask ? <ExecutionDisclosure stale={taskStatusUnavailable} readNotice={localFeedback(thingExecutionTask)}
+          key={thingExecutionTask?.id || "thing-preparing"} task={thingExecutionTask}
+          events={thingExecutionTask?.activity??[]}
+          preparing={preparingExecution && preparingConversationId===thingId}
+          expanded={Boolean(thingExecutionTask && expandedExecutionId===thingExecutionTask.id)}
+          onToggle={()=>setExpandedExecutionId(expandedExecutionId===thingExecutionTask?.id ? "" : thingExecutionTask?.id || "")}
+          onStop={source=>cancelExecution(source,preparingExecution&&preparingConversationId===thingId?null:thingExecutionTask)}
+          onContinue={source=>void sendExecutionMessage(executionResumeInstruction,thingExecutionTask,source,true,inline)}
+          awaitingInput={Boolean(executionAppearance.waiting&&executionAppearance.waiting.id===thingExecutionTask?.id&&executionAppearance.waiting.round===(thingExecutionTask?.reportRound??0))} onEndWait={()=>{if(thingExecutionTask)executionAppearance.endWait(thingExecutionTask);}}
+          actorRole={user.role} onReconciled={rememberReconciledExecution}
+          continuationDisabled={preparingExecution||executionBusy||!device.canRequestExecution||!!executionIssue}
+          localReadiness={device.status==='confirmed'?device.value:undefined}
+          onCheck={()=>{if(thingExecutionTask)void loadLatestExecution(thingExecutionTask.conversationId,thingExecutionTask.id,true);}} /> : null;
+    const inputs=new Set(detail?.conversation.messages.filter(m=>m.role==='user').map(m=>m.id));
+    const last=detail?.jobs.at(-1);
+    const anchored=!!last&&inputs.has(last.inputMessageId);
+    const localInput=thingExecutionTask&&!preparingExecution?(thingExecutionTask.roundInputMessageId??executionRoundAnchor(thingExecutionTask).inputMessageId):undefined;
+    const executionAttached=!!localInput&&inputs.has(localInput);
+    const localNotice=executionAttached&&localInput!==last?.inputMessageId&&thingExecutionTask&&
+      (thingExecutionTask.sourceMessageId===last?.inputMessageId||!last)&&!!executionRecovery(thingExecutionTask);
+    const turns:ConversationTurn[]=(detail?.jobs??[]).map(job=>{
+      const attached=executionAttached&&job.inputMessageId===localInput&&job===detail?.jobs.filter(j=>j.inputMessageId===localInput).at(-1);
+      return {id:job.id,inputMessageId:job.inputMessageId,state:attached&&thingExecutionTask?thingExecutionTask.status:visibleRunState(job),
+        retryProgress:job.retryProgress,tools:[...(job.toolNames??[]),...(job.skillNames??[]),...(attached&&thingExecutionTask?.provider==='codex'?['Codex']:[])],
+        phase:job.dependencyBlocked?'正在等前面的结果':undefined,workflow:job.workflow,progress:job.progress,
+        delivered:!!(attached&&thingExecutionTask?.finalResponse)||!!job.resultMessageId&&detail?.conversation.messages.some(m=>m.id===job.resultMessageId&&m.role==='assistant'),
+        actions:!localNotice&&job===last&&(!projectTask?.running||job.dependencyBlocked)?pauseNotice:null,
+        execution:attached?localContent:null,
+        result:job.availableResults?.length?<TaskAvailableResults results={job.availableResults}/>:null,
+        onStop:!attached&&job.canStop?()=>coordinator.stopJob(thingId,job.id,job.inputMessageId):undefined};
+    });
+    if(executionAttached&&thingExecutionTask&&!turns.some(t=>t.execution)){
+      turns.push({id:thingExecutionTask.id,inputMessageId:localInput,state:thingExecutionTask.status,
+        delivered:!!thingExecutionTask.finalResponse,actions:localNotice?pauseNotice:null,execution:localContent,tools:thingExecutionTask.provider==='codex'?['Codex']:[]});
+    }
+    const panel=<ThingsPanel turns={turns}
         wordReplyIds={detail?.jobs.flatMap(job=>job.canExportWord&&job.resultMessageId?[job.resultMessageId]:[])}
         inline={inline?{blocked:projectModelBusy||uploadingAttachments||projectAttachments.some(a=>a.status!=='ready'),
           prepareLocal:!waitingCheck&&!device.canRequestExecution?openLocalSettings:undefined,
@@ -3146,9 +3288,9 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
           {!!projectChoices.length&&<div className="project-skill-chips">{projectChoices.map(f=><button key={f.id} type="button" onClick={()=>toggleProjectSkill(f)}>{f.name} ×</button>)}</div>}
           {projectProblems[thingId]&&<p role="alert">{projectProblems[thingId]} <button type="button" onClick={()=>{setProjectProblem(thingId,'');void coordinator.load(thingId,true).catch(e=>setProjectProblem(thingId,e.message));}}>重新读取</button></p>}
           {detail?.jobs.at(-1)?.skillNames?.length?<small>本对话沿用的 Skills · {detail.jobs.at(-1)?.skillNames?.join('、')}</small>:null}
-          {projectPending&&<p role="status">ONE 正在处理，结果会留在这里。<button type="button" onClick={()=>void coordinator.stopTask(thingId).catch(e=>setProjectProblem(thingId,e.message))}>停止</button></p>}
+          {projectPending&&!anchored&&<p role="status">正在核对本轮进度，结果会留在这里。</p>}
           {projectChecks[thingId]==='failed'&&<p role="status">未能核对之前的本机记录。<button type="button" onClick={()=>void checkProjectExecution(thingId)}>重新检查</button></p>}
-          {localBlocked&&!executionBusy&&<p role="status">请先核对上次本机执行记录。普通发送仍可继续聊天。</p>}
+          {localBlocked&&!executionBusy&&<p role="status">{executionContinuationHint(thingExecutionTask)}普通发送仍可继续聊天。</p>}
           {canResume&&device.canRequestExecution&&<small>点「发送」继续聊，点「继续执行」在原文件夹接着做。</small>}</>,
           tools:<><button type="button" onClick={projectPicker.open}><Plus size={14}/> Skills</button>
           {project?.projectChat&&<ProjectModelPicker key={project.id} api={api} chat={project} models={models} refresh={projects.refresh}
@@ -3186,31 +3328,20 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
         onSelect={id=>void selectThing(id)} onSend={inline?sendProject:continueThing}
         onWorkbench={id=>{if(preview.enabled)closeWorkLayer();else void openLinkedTask(id);setResultLampOpen(false);}}
         onRemove={coordinator.enabled?removeCoordinatorTask:undefined}
-        taskNotice={workflow?<><TaskWorkflowProgress key={thingId} workflow={workflow}/>{pauseNotice}</>:pauseNotice}
-        availableContent={availableResults?.length?<TaskAvailableResults results={availableResults}/>:undefined}
+        taskNotice={anchored||localNotice?null:workflow?<><TaskWorkflowProgress key={thingId} workflow={workflow}/>{pauseNotice}</>:pauseNotice}
+        availableContent={!anchored&&availableResults?.length?<TaskAvailableResults results={availableResults}/>:undefined}
         executionDisabled={(inline?projectModelBusy||waitingCheck||localBlocked||!!executionIssue||uploadingAttachments:!device.canRequestExecution) || preparingExecution || executionBusy || Boolean(loadingByConversation[thingId])}
         executionPreparing={preparingExecution && preparingConversationId===thingId}
-        executionContent={preparingExecution && preparingConversationId===thingId || thingExecutionTask ? <ExecutionDisclosure stale={taskStatusUnavailable} readNotice={localFeedback(thingExecutionTask)}
-          key={thingExecutionTask?.id || "thing-preparing"} task={thingExecutionTask}
-          events={thingExecutionTask?.activity??[]}
-          preparing={preparingExecution && preparingConversationId===thingId}
-          expanded={Boolean(thingExecutionTask && expandedExecutionId===thingExecutionTask.id)}
-          onToggle={()=>setExpandedExecutionId(expandedExecutionId===thingExecutionTask?.id ? "" : thingExecutionTask?.id || "")}
-          onStop={source=>cancelExecution(source,preparingExecution&&preparingConversationId===thingId?null:thingExecutionTask)}
-          onContinue={source=>void sendExecutionMessage(executionResumeInstruction,thingExecutionTask,source,true,inline)}
-          awaitingInput={Boolean(executionAppearance.waiting&&executionAppearance.waiting.id===thingExecutionTask?.id&&executionAppearance.waiting.round===(thingExecutionTask?.reportRound??0))} onEndWait={()=>{if(thingExecutionTask)executionAppearance.endWait(thingExecutionTask);}}
-          actorRole={user.role} onReconciled={rememberReconciledExecution}
-          continuationDisabled={preparingExecution||executionBusy||!device.canRequestExecution||!!executionIssue}
-          localReadiness={device.status==='confirmed'?device.value:undefined}
-          onCheck={()=>{if(thingExecutionTask)void loadLatestExecution(thingExecutionTask.conversationId,thingExecutionTask.id,true);}} /> : null}
+        executionContent={executionAttached?null:localContent}
         hasMore={hasMoreConversations||(coordinator.enabled&&(coordinator.snapshot?.total??0)>coordinator.state.tasks.length)}
         onMore={()=>void loadMoreConversations()} loadingMore={loadingMoreConversations}/>;
     if(inline)return panel;
-    return preview.enabled?<div className="fluid-things-shell"><nav className="fluid-task-scope" aria-label="任务范围"><button type="button" aria-pressed={taskScope==='tasks'} onClick={()=>setTaskScope('tasks')}>任务与对话</button><button type="button" aria-pressed={taskScope==='features'} onClick={()=>setTaskScope('features')}>Skills 运行记录</button></nav>{taskScope==='features'?<div className="fluid-task-feature-history"><FeatureRunHistory api={api} onTasks={openHistory} onBrowse={browseAvailableSkills} active={workLayer==='things'} onOpen={run=>openFeatureRun(run.operationId)}/></div>:panel}</div>:panel;
+    if(projects.enabled)return <div className="fluid-things-shell">{panel}</div>;
+    return preview.enabled?<div className="fluid-things-shell"><nav className="fluid-task-scope" aria-label="任务范围"><button type="button" aria-pressed={taskScope==='tasks'} onClick={()=>setTaskScope('tasks')}>任务与对话</button><button type="button" aria-pressed={taskScope==='features'} onClick={()=>setTaskScope('features')}>Skills 运行记录</button></nav>{taskScope==='features'?<div className="fluid-task-feature-history"><FeatureRunHistory api={api} onTasks={findConversation} onBrowse={browseAvailableSkills} active={workLayer==='things'} onOpen={run=>openFeatureRun(run.operationId)}/></div>:panel}</div>:panel;
   }
 
   function renderFeatures() {
-    return (<section className="account-page features-page"><header className="admin-header"><div><h2>Skills</h2></div></header><div className="account-body settings-account-body">{featureSelectionNotice?<p className="feature-selection-notice" role="status">{featureSelectionNotice}</p>:null}{preview.enabled?<FeatureShelf api={api} onTasks={openHistory} models={models} maxSelected={!demo.enabled&&(!coordinator.enabled||currentModel?.kind==='image'||Boolean(composeNew&&draftAgentId))?1:8} active={workLayer==='features'} onDone={()=>{closeWorkLayer();if(projectVisible&&!projectChatId)goHome();requestAnimationFrame(()=>{if(projectVisible&&projectChatId)document.querySelector<HTMLTextAreaElement>('.project-dialogue textarea')?.focus();else featurePicker.input.current?.focus();});}} onOperationChange={setViewedFeatureOperation} initialOperationId={featureOperationId||undefined} initialOpenRequest={featureOpenRequest} onRunStarted={run=>{setFeatureOperationId(run.operationId);updateFeatureRun(run);closeWorkLayer();fluidPanels.open('activity');focusFluid('activity');}} onRunStatus={updateFeatureRun} selected={(projectVisible&&projectChatId?projectChoices:featureForNext).map(item=>item.id)} onChoose={projectVisible&&projectChatId?toggleProjectSkill:chooseFeature}/>:<FeatureMarketplace api={api} onTasks={openHistory} models={models} selected={featureForNext.map(item=>item.id)} onChoose={chooseFeature} initialOperationId={featureOperationId||undefined} initialOpenRequest={featureOpenRequest} onAsk={()=>openSurface('chat')}/>}</div></section>);
+    return (<section className="account-page features-page"><header className="admin-header"><div><h2>Skills</h2></div></header><div className="account-body settings-account-body">{featureSelectionNotice?<p className="feature-selection-notice" role="status">{featureSelectionNotice}</p>:null}{preview.enabled?<FeatureShelf api={api} onTasks={findConversation} models={models} maxSelected={!demo.enabled&&(!coordinator.enabled||currentModel?.kind==='image'||Boolean(composeNew&&draftAgentId))?1:8} active={workLayer==='features'} onDone={()=>{closeWorkLayer();if(projectVisible&&!projectChatId)goHome();requestAnimationFrame(()=>{if(projectVisible&&projectChatId)document.querySelector<HTMLTextAreaElement>('.project-dialogue textarea')?.focus();else featurePicker.input.current?.focus();});}} onOperationChange={setViewedFeatureOperation} initialOperationId={featureOperationId||undefined} initialOpenRequest={featureOpenRequest} onRunStarted={run=>{setFeatureOperationId(run.operationId);updateFeatureRun(run);closeWorkLayer();fluidPanels.open('activity');focusFluid('activity');}} onRunStatus={updateFeatureRun} selected={(projectVisible&&projectChatId?projectChoices:featureForNext).map(item=>item.id)} onChoose={projectVisible&&projectChatId?toggleProjectSkill:chooseFeature}/>:<FeatureMarketplace api={api} onTasks={findConversation} models={models} selected={featureForNext.map(item=>item.id)} onChoose={chooseFeature} initialOperationId={featureOperationId||undefined} initialOpenRequest={featureOpenRequest} onAsk={()=>openSurface('chat')}/>}</div></section>);
   }
   function renderIndustryWorkspaces() {
     return <IndustryWorkspaces onAvatars={()=>openSurface('avatars')} api={api} user={user} scopeKey={industryScopeKey} currentWorkspace={industryPage.workspace}
@@ -3223,7 +3354,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
       onOpenWorkspace={openIndustryPage} onBackToDirectory={()=>openIndustryPage(null)} onExitToOne={()=>openSurface('chat')} renderCommerce={(kind,onBack)=><CommerceIndustryTool kind={kind} onBack={onBack}/>}/>;
   }
   function renderAccount() {
-    return (<AccountPage user={user} onLogout={onLogout} profile={profile} onSaveProfile={async patch=>{const result=await saveProfile(patch);if(patch.appearance)setScenePreview(null);return result;}} onOpenGuide={startStory} introductionActive={curiousActive} modelPreference={<DefaultModelPreference api={view==='account'||workLayer==='account'?api:undefined} value={modelState} pinnedId={targetConversation?.modelId||draftModelOverride} onSelect={modelPreference.select} onCheck={modelPreference.check}/>} onOpenSidebar={openHistory} section={accountSection} setSection={setAccountSection} knowledge={<KnowledgeConnections api={api} inline={preview.enabled} returnOutcome={knowledgeReturnRef.current} onOpenSidebar={() => setHistoryOpen(true)} onConnectionChange={updateKnowledgeConnection}
+    return (<AccountPage user={user} onLogout={onLogout} profile={profile} onSaveProfile={async patch=>{const result=await saveProfile(patch);if(patch.appearance)setScenePreview(null);return result;}} onOpenGuide={startStory} introductionActive={curiousActive} modelPreference={<DefaultModelPreference api={view==='account'||workLayer==='account'?api:undefined} value={modelState} pinnedId={targetConversation?.modelId||draftModelOverride} onSelect={modelPreference.select} onCheck={modelPreference.check}/>} onOpenSidebar={findConversation} section={accountSection} setSection={setAccountSection} knowledge={<KnowledgeConnections api={api} inline={preview.enabled} returnOutcome={knowledgeReturnRef.current} onOpenSidebar={() => setHistoryOpen(true)} onConnectionChange={updateKnowledgeConnection}
       onReturnTask={knowledgeTaskId ? returnToKnowledgeTask : undefined}
       onAuthorizeRedirect={knowledgeTaskId ? provider => rememberKnowledgeTask(sessionStorage,historyOwner,provider,knowledgeTaskId) : undefined} />} />);
   }
@@ -3288,7 +3419,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
 
       {taskReview && <TaskLinkDialog key={taskReview.id} review={taskReview} onClose={closeTaskReview}
         onRetry={() => void openLinkedTask(taskReview.id)}
-        onHistory={() => { closeTaskReview(); setShowArchived(false); setHistoryQuery(''); if (!historyOpen && workLayer !== 'history') openHistory(); }}
+        onHistory={() => { closeTaskReview(); setShowArchived(false); setHistoryQuery(''); findConversation(); }}
         onRestore={async () => { if (taskReview.status === 'archived') await archiveConversation(taskReview.conversation); }} />}
       {historyOpen && !fluidEnabled && !industryPage.open ? (
         <>
@@ -3317,15 +3448,13 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
         </div>
         </>}
         <div className="fluid-rail-bottom">{fluidDesktop?<>
-          {projects.enabled&&<button type="button" title="任务与成果" aria-label="任务与成果" onClick={()=>openSurface('things')}><Folder size={18}/><span>任务与成果</span>{!!background.label&&<small className="one-work-count" title={background.label}>{background.running+background.queued}</small>}{fluidReminderCount>0&&<i className="fluid-task-dot"/>}</button>}
-          <button type="button" title={waitingCount?`任务记录 · ${waitingCount} 件待处理`:"任务记录"} aria-label="任务记录" onClick={openHistory}><Archive size={18}/><span>任务记录</span>{waitingCount?<i className="fluid-task-dot" aria-hidden="true"/>:null}</button>
+          <button type="button" title="已归档" aria-label="已归档" onClick={openHistory}><Archive size={18}/><span>已归档</span></button>
           <button type="button" title="设置" aria-label="设置" onClick={()=>openSurface('account')}><Settings size={18}/><span>设置</span></button>
           {user.role==='admin'?<button type="button" title="管理" aria-label="管理" onClick={()=>openSurface('admin')}><ShieldCheck size={18}/><span>管理</span></button>:null}
           {user.access?.role==='company_admin'?<button type="button" title="公司管理" aria-label="公司管理" onClick={()=>openSurface('company')}><Users size={18}/><span>公司管理</span></button>:null}
           <button type="button" title="个人账号" aria-label="个人账号" onClick={openProfile}><UserRound size={18}/><span dir="auto">{accountName}</span></button>
 </>:<ActionMenu label="更多导航">
-          {projects.enabled&&<button type="button" onClick={()=>openSurface('things')}><Folder/><span>任务与成果</span></button>}
-          <button type="button" title={waitingCount?`任务记录 · ${waitingCount} 件待处理`:"任务记录"} aria-label="任务记录" onClick={openHistory}><Archive size={18}/><span>任务记录</span>{waitingCount?<i className="fluid-task-dot" aria-hidden="true"/>:null}</button>
+          <button type="button" title="已归档" aria-label="已归档" onClick={openHistory}><Archive size={18}/><span>已归档</span></button>
           <button type="button" title="设置" aria-label="设置" onClick={()=>openSurface('account')}><Settings size={18}/><span>设置</span></button>
           {user.role==='admin'?<button type="button" title="管理" aria-label="管理" onClick={()=>openSurface('admin')}><ShieldCheck size={18}/><span>管理</span></button>:null}
           {user.access?.role==='company_admin'?<button type="button" title="公司管理" aria-label="公司管理" onClick={()=>openSurface('company')}><Users size={18}/><span>公司管理</span></button>:null}
@@ -3335,13 +3464,13 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
       <div className={`studio-layout one-background-workspace ${fluidEnabled?'fluid-canvas':''}`} ref={fluidCanvasRef} style={fluidEnabled?fluidStyle:undefined}>
       {fluidEnabled?<div className="fluid-skin"><OneFluidSurface scene={fluidScene} accent={fluidAccent} executionActive={activeExecutionMode} width={fluidSize.width} height={fluidSize.height} sizing={fluidSizing} activityOpen={fluidPanels.activityOpen} localOpen={fluidPanels.localOpen} sidebarOpen={sidebarOpen} onActivityToggle={()=>toggleFluidPanel('activity')} onLocalToggle={()=>toggleFluidPanel('local')} onSidebarToggle={()=>{focusFluid('main');setSidebarOpen(value=>!value);}} attentionTarget={fluidAttention.target} attentionVersion={fluidAttention.version} onEyeReturn={()=>setFluidAttention(old=>({...old,target:'main'}))} onProgress={paintFluidContent}/></div>:null}
       {fluidEnabled&&!fluidDesktop?<div className="fluid-compact-toggle">
-        <button type="button" data-task-records onClick={openHistory}>任务记录</button>
-        {hasActivity?<button type="button" data-fluid-trigger="activity" aria-expanded={fluidPanels.activityOpen} onClick={()=>toggleFluidPanel('activity')}>{waitingCount?`待处理 · ${waitingCount}`:unviewedResultCount?`任务动态 · ${unviewedResultCount}`:background.label?'任务动态 · '+(background.running+background.queued):'任务动态'}</button>:null}
-        <button type="button" data-fluid-trigger="local" aria-expanded={fluidPanels.localOpen} onClick={()=>toggleFluidPanel('local')}>本机任务{usingCodex?' · Codex':taskStatusUnavailable?' · 待核对':executionBusy?' · 处理中':''}</button>
+        <button type="button" data-task-records onClick={openHistory}>已归档</button>
+        {hasActivity?<button type="button" data-fluid-trigger="activity" aria-expanded={fluidPanels.activityOpen} onClick={()=>toggleFluidPanel('activity')}>提醒</button>:null}
+        <button type="button" data-fluid-trigger="local" aria-expanded={fluidPanels.localOpen} onClick={()=>toggleFluidPanel('local')}>本机与更新</button>
       </div>:null}
 
       <section className="studio-surface" data-background-page={industryPage.open} aria-hidden={industryPage.open||undefined} inert={industryPage.open} ref={taskScroll.scroll} onScroll={taskScroll.onScroll} data-fluid-task-detail={fluidEnabled} data-open={Boolean(active)} aria-label={view === "chat" ? "当前任务" : "工作区内容"} hidden={studioIdle||(preview.enabled&&view==='chat'&&!active)}>
-      {fluidEnabled&&active?<div className="fluid-detail-toolbar"><span>任务详情</span><button type="button" aria-label="收起任务详情" onClick={()=>openSurface('chat')}><X size={16}/></button></div>:null}
+      {fluidEnabled&&active?<div className="fluid-detail-toolbar"><span>对话详情</span><button type="button" aria-label="收起对话详情" onClick={()=>openSurface('chat')}><X size={16}/></button></div>:null}
       {view === "things" ? renderThings()
         : view === "company" && user.access?.role === "company_admin" ? (
         <CompanyPanel api={api}/>
@@ -3432,7 +3561,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
         {coordinator.removedTask?<p role="status">任务已删除，历史保留。<button type="button" onClick={()=>void coordinator.restoreTask().then(()=>refresh()).catch(e=>setError(e.message))}>恢复任务（不会自动重跑）</button></p>:null}
 {!fluidEnabled ? coordinator.enabled && view==='chat' ? <TaskTransferRail tasks={uniqueTransfers} busy={Boolean(isComposing || coordinator.state.pending)} departureAnchor={()=>document.querySelector<HTMLElement>('[data-task-dispatch-anchor]') || document.querySelector<HTMLElement>('.studio-presence')} returnAnchor={()=>document.querySelector<HTMLElement>('[data-task-return-anchor]') || document.querySelector<HTMLElement>('.coordinator-message.assistant:last-of-type')} recentReportedReceiptIds={coordinator.snapshot?.recentReportedReceiptIds} onReadAll={readAllTaskMessages} onOpenAll={openHistory} onDismiss={dismissTaskReminder} onShelveAll={shelveAllReminders} shelving={coordinator.shelving} onOpen={id=>void openLinkedTask(id)} onStop={async(task,source)=>{const local=executionTasks.find(t=>t.id===task.id&&isExecutionRunning(t));if(local)await cancelExecution(source,local);else await coordinator.stopTask(task.taskId);}} onReport={ids=>coordinator.report(ids)} /> : null : null}
 
-        {!preview.enabled && (otherRows.length > 0 || unreadNotices.length > 0 || taskStatusUnavailable) ? <section className="studio-activity attention-activity" aria-label="任务动态">
+        {!preview.enabled && (otherRows.length > 0 || unreadNotices.length > 0 || taskStatusUnavailable) ? <section className="studio-activity attention-activity" aria-label="提醒">
           {otherRows.length > 0 || unreadNotices.length > 0 ? <button className="attention-activity-toggle" type="button" aria-expanded={activityExpanded} aria-controls="attention-task-list" onClick={() => setActivityExpanded(value => !value)}>
             <span>{activeOthers.length ? <><span className="task-indicator running" aria-hidden="true" />另外 {activeOthers.length} 件正在进行</> : unreadNotices.length ? "有新的结果" : "其他事情"}</span>
             <span>{unreadNotices.length > 0 ? <b className="attention-unread-count">{unreadNotices.length} 条更新</b> : <small>{otherRows.length}</small>}<ChevronDown size={14} /></span>
@@ -3463,16 +3592,9 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
           retryUpload={canResumeUpload?resumeUpload:undefined}/>}
         <form className="composer studio-composer" hidden={curiousVisible&&curiousActive} data-feature-armed={preview.enabled&&featureForNext.length>0} onSubmit={send} onFocusCapture={()=>setComposerFocused(true)} onBlurCapture={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node|null))setComposerFocused(false);}} onKeyDown={event=>{if(event.key==='Escape'&&event.target!==featurePicker.input.current&&!featurePicker.isOpen&&!isComposing){setComposerSuggestionDismiss(value=>value+1);featurePicker.input.current?.focus({preventScroll:true});}}}>
           {!projectVisible && dropHint}
-          {fluidEnabled&&projects.enabled&&fluidDesktop&&background.label&&<button type="button" className="one-assistant-progress"
-            aria-expanded={fluidPanels.activityOpen} onClick={()=>toggleFluidPanel('activity')}>
-            <span className="task-indicator running" aria-hidden="true"/><span aria-live="polite">{background.label}{usingCodex?' · ONE 正在用 Codex':''}</span>
-            <span>{fluidPanels.activityOpen?'收起进展':'查看进展'}</span>
-            {!preview.state.pending&&!coordinator.state.boundTask&&<small>可以继续和 ONE 聊</small>}
-          </button>}
-          {coordinator.enabled&&coordinator.state.boundTask&&coordinator.state.boundTask!==activeId?taskPauseNotice(coordinator.state.boundTask):null}
           {!models.length ? <div className="chat-error"><span>模型未就绪，请联系管理员。</span><button type="button" onClick={() => void refresh()}>重试</button></div> : null}
           {pendingRequests.length ? <details className="one-pending-answers"><summary>有 {pendingRequests.length} 条消息待确认 · 查看原结果，不重复扣费</summary>{pendingRequests.map(item => <button type="button" key={item.operationId} onClick={() => void recoverAnswer(item.operationId)}>查看 {dateTime(item.createdAt)} 的结果</button>)}</details> : null}
-          {preview.enabled ? <div className={`studio-compose-context ${preview.state.boundTask?'is-bound':''}`}><span>{preview.state.boundTask ? `发送到任务：${preview.state.tasks.find(task=>task.id===preview.state.boundTask)?.title || followUps.find(item=>item.taskId===preview.state.boundTask)?.title || '当前任务'}` : '与 ONE 对话'}</span>{preview.state.boundTask ? <button type="button" onClick={()=>preview.dispatch({type:'bind',taskId:null})}>回到主对话 <X size={12}/></button> : null}</div> : !studioIdle ? <div className="studio-compose-context">
+          {preview.enabled ? <div className={`studio-compose-context ${preview.state.boundTask?'is-bound':''}`}><span>{preview.state.boundTask ? `补充给 ${preview.state.tasks.find(task=>task.id===preview.state.boundTask)?.title || followUps.find(item=>item.taskId===preview.state.boundTask)?.title || '当前任务'}` : '与 ONE 对话'}</span>{preview.state.boundTask ? <button type="button" onClick={()=>preview.dispatch({type:'bind',taskId:null})}>取消关联 <X size={12}/></button> : null}</div> : !studioIdle ? <div className="studio-compose-context">
             <span title={composerTarget}>{composeMode === "execution" ? "继续执行" : composeNew || !active ? "新事情" : "继续聊"}{active && !composeNew ? ` · ${active.title}` : ""}</span>
             {active && composeNew ? <button type="button" onClick={() => { switchDraft(active.id); setComposeNew(false); }}>回到这件事</button> : active ? <button type="button" onClick={beginNewTask}><Plus size={12} />新事情</button> : null}
           </div> : null}
@@ -3563,22 +3685,31 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
       </aside>
 
       {fluidEnabled?<>
-        <section className="fluid-activity-panel" data-open={fluidPanels.activityOpen} aria-label="任务动态" aria-hidden={!fluidPanels.activityOpen} inert={!fluidPanels.activityOpen} {...fluidInteraction('activity')}>
-          <header className="fluid-panel-heading"><h2>任务动态</h2><button type="button" aria-label="收起任务动态" onClick={()=>toggleFluidPanel('activity')}><X size={15}/></button></header>
+        <section className="fluid-activity-panel" data-open={fluidPanels.activityOpen} aria-label="提醒" aria-hidden={!fluidPanels.activityOpen} inert={!fluidPanels.activityOpen} {...fluidInteraction('activity')}>
+          <header className="fluid-panel-heading"><h2>提醒</h2><button type="button" aria-label="收起提醒" onClick={()=>toggleFluidPanel('activity')}><X size={15}/></button></header>
           <div className="fluid-panel-content" data-fluid-panel-content="activity">
           {renderAttentionInbox()}{renderGuideDelivery()}
           {featureRuns.length?<div className="fluid-feature-runs" aria-label="Skills 运行进展">{featureRuns.map(run=><article key={run.operationId} data-status={run.status}><button type="button" onClick={()=>openFeatureRun(run.operationId)}><strong>{run.name}</strong><small>{({pending:'正在处理',completed:'成果已返回',failed:'需要查看',interrupted:'已中断'} as Record<string,string>)[run.status]||'查看进展'} ↗</small></button>{run.status!=='pending'?<button type="button" aria-label={`收起${run.name}的动态`} onClick={()=>setFeatureRuns(old=>old.filter(item=>item.operationId!==run.operationId))}><X size={13}/></button>:null}</article>)}</div>:null}
           {featureRunIssue?<p className="fluid-queue-note" role="status">{featureRunIssue}</p>:null}
-          {coordinator.enabled ? <TaskTransferRail animateNotes={false} tasks={uniqueTransfers} busy={Boolean(isComposing || coordinator.state.pending)} departureAnchor={()=>document.querySelector<HTMLElement>('[data-task-dispatch-anchor]') || document.querySelector<HTMLElement>('.studio-presence')} returnAnchor={()=>document.querySelector<HTMLElement>('[data-task-return-anchor]') || document.querySelector<HTMLElement>('.coordinator-message.assistant:last-of-type')} recentReportedReceiptIds={coordinator.snapshot?.recentReportedReceiptIds} onReadAll={readAllTaskMessages} onOpenAll={openHistory} onDismiss={dismissTaskReminder} onShelveAll={shelveAllReminders} shelving={coordinator.shelving} onOpen={id=>void openLinkedTask(id)} onStop={async(task,source)=>{const local=executionTasks.find(t=>t.id===task.id&&isExecutionRunning(t));if(local)await cancelExecution(source,local);else await coordinator.stopTask(task.taskId);}} onReport={ids=>coordinator.report(ids)} /> : null}
-          {fluidDesktop&&!hasActivity?<div className="fluid-panel-empty"><p>暂无任务</p><button type="button" onClick={()=>openSurface('things')}>查看所有任务 <ArrowUpRight size={12}/></button></div>:null}
+          {!hasActivity?<div className="fluid-panel-empty"><p>暂无提醒</p></div>:null}
                   </div>
         </section>
-        <section className="fluid-local-panel" data-open={fluidPanels.localOpen} aria-label="本机任务" aria-hidden={!fluidPanels.localOpen} inert={!fluidPanels.localOpen} {...fluidInteraction('local')}>
-          <header className="fluid-panel-heading"><h2>本机任务</h2><button type="button" aria-label="收起本机执行" onClick={()=>toggleFluidPanel('local')}><X size={15}/></button></header>
+        <section className="fluid-local-panel" data-open={fluidPanels.localOpen} aria-label="本机与更新" aria-hidden={!fluidPanels.localOpen} inert={!fluidPanels.localOpen} {...fluidInteraction('local')}>
+          <header className="fluid-panel-heading"><h2>本机与更新</h2><button type="button" aria-label="收起本机与更新" onClick={()=>toggleFluidPanel('local')}><X size={15}/></button></header>
           <div className="fluid-panel-content" data-fluid-panel-content="local">
           <div className="fluid-runtime-notices">{renderRuntimeNotices()}</div>
-          {showPreparation&&!executionBusy&&!preparingExecution&&!awaitingExecutionOperationId?renderDraftPreparation():fluidLocalTask||preparingExecution||awaitingExecutionOperationId?<ExecutionDisclosure idPrefix="fluid-local" stale={taskStatusUnavailable} readNotice={localFeedback(fluidLocalTask)} task={fluidLocalTask} events={fluidLocalTask?.activity??[]} preparing={preparingExecution||Boolean(awaitingExecutionOperationId)} expanded={true} onToggle={()=>toggleFluidPanel('local')} onStop={source=>void cancelExecution(source,preparingExecution||awaitingExecutionOperationId?null:fluidLocalTask)} onContinue={source=>void sendExecutionMessage(executionResumeInstruction,fluidLocalTask,source,true)} awaitingInput={Boolean(executionAppearance.waiting&&executionAppearance.waiting.id===fluidLocalTask?.id&&executionAppearance.waiting.round===(fluidLocalTask?.reportRound??0))} onEndWait={()=>{if(fluidLocalTask)executionAppearance.endWait(fluidLocalTask);}} actorRole={user.role} onReconciled={rememberReconciledExecution} localReadiness={localDevice.status==='confirmed'?localDevice.value:undefined} continuationDisabled={preparingExecution||executionBusy||!localDevice.canRequestExecution||!!executionIssue} onCheck={()=>{if(fluidLocalTask)void loadLatestExecution(fluidLocalTask.conversationId,fluidLocalTask.id,true);}}/>:<LocalTaskEmptyState unavailable={taskStatusUnavailable} canExecute={localDevice.canRequestExecution&&composeMode==='chat'&&!demo.enabled&&outputDestination!=='notion'&&currentModel?.kind==='chat'} onCompose={()=>{focusFluid('main');requestAnimationFrame(()=>featurePicker.input.current?.focus({preventScroll:true}));}} onSettings={()=>{setAccountSection('device');openSurface('account');}} onRetry={()=>void refreshExecutionTasks()}/>}
-          {runningExecutions.length>1?<p className="fluid-queue-note">另有 {runningExecutions.length-1} 个任务等待这台电脑处理</p>:null}
+          {showPreparation&&!executionBusy&&!preparingExecution&&!awaitingExecutionOperationId?renderDraftPreparation():
+            <div className="fluid-panel-empty local-task-empty">
+              {preparingExecution||awaitingExecutionOperationId?<><p role="status">正在准备本机执行…</p>
+                <button type="button" onClick={event=>void cancelExecution(event.currentTarget,null)}>停止准备</button></>:
+                taskStatusUnavailable?<><p>暂时无法核对本机进度</p><button type="button" onClick={()=>void refreshExecutionTasks()}>重新检查</button></>:
+                <p>{executionBusy?'本机正在处理，进度和结果都在原对话。':'在对话里点「本机执行」，就能让 ONE 帮你处理文件。'}</p>}
+              <div className="local-task-empty-actions">
+                {fluidLocalTask&&(isExecutionRunning(fluidLocalTask)||fluidLocalTask.requiresExecutionCheck||fluidLocalTask.resultDeliveryPending||executionNeedsReview(fluidLocalTask))?
+                  <button type="button" onClick={()=>void openLinkedTask(fluidLocalTask.conversationId,fluidLocalTask.id)}>回到对话</button>:null}
+                <button type="button" onClick={openLocalSettings}>{projectVisible&&projects.project?'项目文件夹':'本机设置'} <ArrowUpRight size={12}/></button>
+              </div>
+            </div>}
                   </div>
         </section>
       </>:null}
@@ -3589,9 +3720,9 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
         {visitedLayers.includes('features')||workLayer==='features'?<FluidWorkLayer title="Skills" open={!industryPage.open&&workLayer==='features'} className="fluid-work-layer-features" onClose={dismissWorkLayer}>{renderFeatures()}</FluidWorkLayer>:null}
         {visitedLayers.includes('avatars')||workLayer==='avatars'?<FluidWorkLayer title="分身" open={!industryPage.open&&workLayer==='avatars'} className="fluid-work-layer-avatars" onClose={dismissWorkLayer}><SharingPanel api={api} models={models} draftScope={{userId:user.id,workspaceId:user.access?.workspaceId??user.defaultWorkspaceId}}/></FluidWorkLayer>:null}
         {visitedLayers.includes('account')||workLayer==='account'?<FluidWorkLayer title="设置" open={!industryPage.open&&workLayer==='account'} className="fluid-work-layer-account" onClose={dismissWorkLayer}>{renderAccount()}</FluidWorkLayer>:null}
-        {workLayer==='things'?<FluidWorkLayer title="任务与成果" open={!industryPage.open} className="fluid-work-layer-things" onClose={dismissWorkLayer}>{renderThings()}</FluidWorkLayer>:null}
-        {workLayer==='history'?<FluidWorkLayer title={showArchived?'已归档记录':'任务记录'} open={!industryPage.open} className="fluid-work-layer-history" onClose={dismissWorkLayer}>{renderHistory()}</FluidWorkLayer>:null}
-        {workLayer==='admin'&&user.role==='admin'?<FluidWorkLayer title="管理" open={!industryPage.open} initialMaximized onClose={dismissWorkLayer}><AdminPanel actorId={user.id} refreshModels={refresh} onOpenSidebar={openHistory}/></FluidWorkLayer>:null}
+        {workLayer==='things'?<FluidWorkLayer title="对话" open={!industryPage.open} className="fluid-work-layer-things" onClose={dismissWorkLayer}>{renderThings()}</FluidWorkLayer>:null}
+        {workLayer==='history'?<FluidWorkLayer title={showArchived?'已归档记录':'历史对话'} open={!industryPage.open} className="fluid-work-layer-history" onClose={dismissWorkLayer}>{renderHistory()}</FluidWorkLayer>:null}
+        {workLayer==='admin'&&user.role==='admin'?<FluidWorkLayer title="管理" open={!industryPage.open} initialMaximized onClose={dismissWorkLayer}><AdminPanel actorId={user.id} refreshModels={refresh} onOpenSidebar={findConversation}/></FluidWorkLayer>:null}
         {workLayer==='company'&&user.access?.role==='company_admin'?<FluidWorkLayer title="公司管理" open={!industryPage.open} initialMaximized onClose={dismissWorkLayer}><CompanyPanel api={api}/></FluidWorkLayer>:null}
         {workLayer==='guide'?<FluidWorkLayer title="重新认识 ONE" open={!industryPage.open} className="fluid-work-layer-guide" onClose={dismissStory}>{renderStory()}</FluidWorkLayer>:null}
         {featureRuns.filter(run=>run.status==='pending').map(run=><FeatureRunMonitor key={run.operationId} api={api} operationId={run.operationId} enabled={viewedFeatureOperation!==run.operationId} onStatus={updateFeatureRun} onUnavailable={setFeatureRunIssue}/>) }

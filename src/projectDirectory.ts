@@ -3,6 +3,7 @@ import {executionReceiptPreview} from './executionReceiptPresentation';
 export type Project = {id:string;name:string;createdAt:string;pinned?:boolean};
 export type ProjectChat = {
   localMoveLocked?:boolean;
+  inAssistant?:boolean;
   projectModelLock?:'busy'|'specialized';
   id:string; modelId:string; title:string; createdAt:string; updatedAt:string; archived:boolean;
   folderId?:string; projectChat?:boolean; coordinatorMain?:boolean; codex?:boolean;
@@ -14,7 +15,7 @@ export type Directory = {projects:Project[];conversations:ProjectChat[];nextCurs
 export type ProjectEntry = Project & {legacyId?:string; chats:ProjectChat[]; recent:string};
 export function buildDirectory(data:Directory){
   const live = data.conversations.filter(c=>!c.archived&&!c.pastTopic);
-  const ordered = live.slice().sort((a,b)=>(b.lastUserAt||b.createdAt).localeCompare(a.lastUserAt||a.createdAt));
+  const ordered = live.filter(c=>!c.inAssistant).sort((a,b)=>(b.lastUserAt||b.createdAt).localeCompare(a.lastUserAt||a.createdAt));
   const recent = ordered.filter(c=>c.lastUserAt);
   const projects = new Map<string,ProjectEntry>();
   for(const folder of data.projects)projects.set(folder.id,{...folder,chats:[],recent:folder.createdAt});

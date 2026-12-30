@@ -20,5 +20,5 @@ test('resume copy distinguishes independent work, missing input and unfinished w
 });
 test('the companion remains passive and renders one recovery action without submitting work or stealing focus',()=>{
   let actions=0;const html=renderToStaticMarkup(createElement(PracticeResume,{initialView:practicePreviewView('result'),request:async()=>{actions++;throw Error('unexpected');},onResume:()=>{actions++;},onOpenTask:()=>{actions++;}}));
-  assert.equal(actions,0);assert.match(html,/继续体验/);assert.match(html,/查看任务/);assert.match(html,/正文做好了/);assert.doesNotMatch(html,/autofocus|<dialog|重新生成/);
+  assert.equal(actions,0);assert.match(html,/继续体验/);assert.match(html,/打开对话/);assert.match(html,/正文做好了/);assert.doesNotMatch(html,/autofocus|<dialog|重新生成/);
 });

@@ -66,7 +66,7 @@ export function WelcomeGuideCard({id,title,kind='web',showShareAction=false,comp
     }).catch(e=>{
       if(!active)return;
       requestShare.current=false;
-      setError(welcome&&e instanceof Error?e.message:`${options.label}暂时没打开，请重试或回到原任务查看文件。`);
+      setError(welcome&&e instanceof Error?e.message:`${options.label}暂时没打开，请重试或回到原对话查看文件。`);
     });
     return()=>{active=false;};
   },[open,id,request,refresh,kind]);
