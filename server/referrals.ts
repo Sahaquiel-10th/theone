@@ -83,10 +83,11 @@ const orderPattern=/^[A-Z0-9][A-Z0-9_-]{5,63}$/;
 const validCents=(x:unknown):x is number=>typeof x==='number'&&Number.isSafeInteger(x)&&x>0&&x<=10000000;
 export function recordSale(db:Database,buyerHash:string,p:Form,now:number,channel:Sale['channel']='shop'){
   const {orderNo,code,rateBps,unitCents,paidAt,status,refundCents,syncRevision}=p;
+  const maxUnits=channel==='shop'?999:100;
   check(syncRevision===undefined||typeof syncRevision==='number'&&Number.isSafeInteger(syncRevision)&&syncRevision>0&&syncRevision<=now+60000);
   check(typeof orderNo==='string'&&orderPattern.test(orderNo)&&typeof code==='string'&&
     typeof rateBps==='number'&&Number.isInteger(rateBps)&&rateBps>=0&&rateBps<=3000&&
-    Array.isArray(unitCents)&&unitCents.length>0&&unitCents.length<=100&&unitCents.every(validCents)&&
+    Array.isArray(unitCents)&&unitCents.length>0&&unitCents.length<=maxUnits&&unitCents.every(validCents)&&
     typeof paidAt==='string'&&Number.isFinite(Date.parse(paidAt))&&Date.parse(paidAt)<=now+60000&&
     (status==='paid'||status==='shipped'||status==='delivered'||status==='refunding'||status==='refunded'),
     '请核对订单号、付款时间和每件实收金额');

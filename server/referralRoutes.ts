@@ -105,7 +105,9 @@ export function installReferralRoutes(app:Express,admin:readonly RequestHandler[
   app.post('/api/referrals/wechat',async(req,res)=>{
     res.set('Cache-Control','private, no-store');
     try{
-      check(req.is('application/json')&&req.body&&JSON.stringify(req.body).length<=8192,'请求无效');
+      // A shop order can carry 999 unit amounts and 999 refund amounts (up to 8 digits each).
+      const limit=req.body?.action==='order'?20*1024:8192;
+      check(req.is('application/json')&&req.body&&JSON.stringify(req.body).length<=limit,'请求无效');
       res.json(await handle(req.body,req.get('X-ONE-Signature')));
     }catch(e){fail(res,e,true);}
   });

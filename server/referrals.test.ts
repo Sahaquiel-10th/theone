@@ -122,6 +122,48 @@ async function wechatGateway(t:import('node:test').TestContext,db:Database){
   return {post,signed,url};
 }
 
+test('signed shop orders accept 999 units with itemised refunds and keep the buyer, rate and last unit intact',async t=>{
+  const {db,order,sales,other}=base();
+  const {post,signed}=await wechatGateway(t,db);
+  const route='referrals/wechat';
+  const unitCents=Array(999).fill(39900);
+  const send=async(payload:object,openId?:string)=>{
+    const w=signed('order',{...order,unitCents,...payload},openId);
+    return (await post(route,w.body,w.headers)).status;
+  };
+  assert.equal(await send({unitCents:[...unitCents,39900]}),400);
+  assert.equal(await send({padding:'x'.repeat(20*1024)}),400);
+  assert.equal(db.referralBook!.orders.length,0);
+  assert.equal(await send({syncRevision:1}),200);
+  assert.equal(await send({syncRevision:2},'wx-user-other'),409);
+  assert.equal(await send({syncRevision:2,refundCents:[0]}),400);
+  releaseHardware(db,{orderNo:order.orderNo,orderOnly:true,confirm:true},now+901);
+  assert.equal(ownReport(db,sales,now+902).totalCents,999*1995);
+  const refundCents=Array(999).fill(39900);
+  refundCents[998]=0;
+  assert.equal(await send({syncRevision:2,refundCents}),200);
+  assert.equal(await send({syncRevision:2,refundCents}),200);
+  const report=salesReport(db,now+903,grants);
+  assert.equal(report.orders.length,1);
+  assert.equal(report.orders[0].units.length,999);
+  assert.equal(report.orders[0].units[997].netCents,0);
+  assert.equal(report.orders[0].units[998].item,999);
+  assert.equal(report.orders[0].units[998].netCents,39900);
+  assert.equal(ownReport(db,sales,now+903).totalCents,1995);
+  assert.equal(ownReport(db,other,now+903).totalCents,0);
+  assert.equal(await send({syncRevision:3,status:'refunded'}),200);
+  assert.equal(ownReport(db,sales,now+904).totalCents,0);
+  const oversized=signed('mine',{padding:'x'.repeat(8192)});
+  assert.equal((await post(route,oversized.body,oversized.headers)).status,400);
+});
+
+test('raising the shop limit leaves offline orders capped at 100 units',()=>{
+  const {db,order}=base();
+  const manual=(n:number)=>recordSale(db,subject('buyer'),{...order,unitCents:Array(n).fill(39900)},now+100,'manual');
+  assert.throws(()=>manual(101),/每件实收金额/);
+  assert.equal(manual(100).units.length,100);
+});
+
 test('signed WeChat device list only shows Keys belonging to the linked personal owner, without sales or order effects',async t=>{
   const {db,buyer,friend}=base();
   delete db.referralBook;
