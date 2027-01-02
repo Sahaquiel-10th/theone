@@ -18,7 +18,7 @@ import { pendingTaskResults, unreviewedTaskResults, appendTaskResultReport, ackn
 import { taskRecovery,type TaskRecovery } from '../src/taskRecovery.js';
 import {latestTaskResults, taskNoticeAttachments, localAttemptAt, pendingConversationTaskResults} from './taskResultInbox.js';
 import {ChatImageGatewayError} from './responsesImageGateway.js';
-import {canReanswer,feasibilityGuidance,feasibilityTokens,questionWorkflow} from './feasibilityReply.js';
+import {canReanswer,resolvedTextTimeout,feasibilityGuidance,feasibilityTokens,questionWorkflow} from './feasibilityReply.js';
 import {feasibilityQuestion,discussionOnly,freshDocumentReadRequested,notionWriteRequested,notionWriteDeclined,notionDestinationRequested,notionSaveExistingRequested,notionMissingSaveFeedback,coordinatorTaskIntent,existingTaskRecordReadRequested,coordinatorPositiveRequest,independentTaskRequested,independentTaskTitle} from './executionIntent.js';
 import {dispatchPlanSchema,validateDispatchPlan,isImageInstruction,parseTaskOutcome,taskOutcomeGuidance,type PlannedTask} from './dispatchPlan.js';
 import {routingCapabilities} from './capabilityCatalog.js';
@@ -74,6 +74,7 @@ import { runBilledModel } from "./modelBilling.js";
 import type {ScopedPublicSearch} from './webSearch.js';
 import {
   beginChatOperation,
+  ChatOperationError,
   acknowledgedNotionWorkflowResumeProof,
   completeChatOperation,
   failChatOperation,
@@ -320,6 +321,12 @@ function taskRecoveryView(db:Database,s:WorkScope,task:Conversation,jobs:ChatOpe
   if(modelDiagnostic.failure.code==='model_timeout'&&generic().kind==='retry'&&canReanswer(db,s,task,latest))
    return {kind:'retry',question:true,sourceJobId:latest.id,requestId:latest.requestId,
      message:'等待模型回复超时，未收到答案。这次没有扣电力，原问题已保留。'};
+  if(modelDiagnostic.failure.code==='model_timeout'){
+   const receipt={modelTimeout:true as const,sourceJobId:latest.id,requestId:latest.requestId};
+   if(generic().kind==='retry'&&resolvedTextTimeout(db,s,task,latest,'attachment'))
+    return {...receipt,kind:'retry',attachment:true,message:'这次没有收到完整回复，未扣电力。原附件已保留，无需重传。'};
+   return {...receipt,kind:'support',message:'等待模型回复超时。请先核对原对话中的结果，暂时不要重复提交。'};
+  }
   const canSupplement=modelDiagnostic.failure.code==='model_filtered'||modelDiagnostic.failure.code==='model_incomplete'&&modelDiagnostic.failure.outcome==='partial';
   return {kind:canSupplement?'input':'support',sourceJobId:latest.id,requestId:latest.requestId,message:modelDiagnostic.summary+modelDiagnostic.next};
  }
@@ -1169,9 +1176,14 @@ export class CoordinatorService {
     // leftover destination cannot make an explanation/status question execute.
     const existingAttempt=db.chatOperations?.find(o=>own(o,s)&&o.operationId===input.operationId);
     if(requestedLocalAction&&!existingAttempt)await checkLocal();
-    if (input.boundTaskId) taskOf(db, s, input.boundTaskId);
+    const routingChat=input.boundTaskId?taskOf(db,s,input.boundTaskId):undefined;
     const boundMaterialRun=input.boundTaskId?(db.chatOperations??[]).filter(op=>own(op,s)&&op.conversationId===input.boundTaskId&&op.workRun).at(-1)?.workRun:undefined;
     const materialDecisionRequired=Boolean(!answerOnly&&!requestedLocalAction&&input.boundTaskId&&needsBoundMaterialDecision({...s,taskId:input.boundTaskId,text:content,attachmentIds:attachments,run:boundMaterialRun}));
+    // Store.read() can return live objects. Keep the original binding across
+    // routing calls even when another tab changes the conversation in place.
+    const materialChat=materialDecisionRequired&&routingChat?.projectChat&&!routingChat.agentId&&!routingChat.notionDocument
+      ?{id:routingChat.id,folderId:routingChat.folderId,executorId:routingChat.executorProfileId??'general',modelId:projectReplyModel(routingChat)}
+      :undefined;
     for (const id of features) availableFeature(db, s, id);
     requireFeatureApproval(db,s,features.map(id=>{const f=availableFeature(db,s,id);return {id,name:f.version.values.name,releaseId:f.record.release!.id,version:f.version.version,multiplier:featureMultiplier(f.version.values)};}),input.featureApprovals);
     const cid = await this.main(s, config.model.id),
@@ -1392,6 +1404,27 @@ export class CoordinatorService {
           throw new OrchestrationInputError('所选知识来源与用户本轮授权或指定的资料范围冲突。这项任务尚未接到，请保留用户的来源限制，重新选择对应的授权知识卡片。');
         return selected;
       };
+      // New material needs a scope decision, not a new executor. Normalize
+      // only available, feature-free text profiles after capability resolution.
+      // Do not turn missing grants, specialized jobs or other tasks into a
+      // general chat, even if the model put the override in a workflow step.
+      const bindMaterialExecutor=(task:PlannedTask,fresh:Database)=>{
+        if(!materialChat||task.taskId!==materialChat.id||task.outputKind!=='text'||task.direct)return;
+        const chat=taskOf(fresh,s,materialChat.id);
+        const pinned=materialChat.executorId;
+        if(!chat.projectChat||chat.agentId||chat.notionDocument||chat.folderId!==materialChat.folderId||
+           (chat.executorProfileId??'general')!==pinned||projectReplyModel(chat)!==materialChat.modelId)
+          throw new ChatOperationError('CHAT_OPERATION_CONFLICT','这段对话已变化，请刷新后核对。');
+        const models=task.workflow?.steps.filter(step=>step.kind==='model'&&step.executorId)??[];
+        if(task.executorId===pinned&&models.every(step=>step.executorId===pinned))return;
+        const available=this.profiles(fresh,s,input.confirmedExternal===true);
+        const ordinary=(id:string)=>profiles.some(p=>p.id===id)&&available.some(p=>p.id===id)&&
+          (id==='general'||fresh.settings.executorProfiles?.find(p=>p.id===id)?.published?.featureIds.length===0);
+        if(!ordinary(pinned)||!ordinary(task.executorId)||models.some(step=>!ordinary(step.executorId!)))
+          throw new OrchestrationInputError('补充材料不能更换执行器或附加未授权功能。请沿用原任务的 executorId，文字步骤省略 executorId。');
+        task.executorId=pinned;
+        for(const step of models)delete step.executorId;
+      };
       // This ephemeral proof is issued by the validated handler only. Keeping
       // it out of model JSON preserves the local selection across alias
       // normalization without granting ordinary cloud instructions a mode.
@@ -1428,6 +1461,7 @@ export class CoordinatorService {
         }
         if(adaptive&&raw.taskId&&!inspectedTasks.has(raw.taskId)){const objectId=raw.taskId;throw new OrchestrationPrerequisiteError('继续已有任务前，请先用 read_task 读取同一 taskId，核对原目标、限制和已有结果；本轮尚未分派。',{tool:'read_task',objectId,isSatisfied:()=>inspectedTasks.has(objectId)});}
         const v=resolveDispatchCapabilities({...raw,outputKind:localForThisCall?'local_file':'text',dependsOn:[],featureIds:raw.featureIds??[]},routingCapabilities(fresh,s,{localAvailable:localToolAuthorized&&localReadinessCanStart(localReadiness),imageStorageAvailable:Boolean(this.deps.artifactDirectory),webSearchAvailable:publicSearchAllowed&&!!this.deps.webSearch&&config.values.tools.includes('web_search')}));
+        if(!localForThisCall)bindMaterialExecutor(v,fresh);
         if(precedingJobId&&(dispatchedTasks.length||v.taskId!==input.boundTaskId||localForThisCall||v.featureIds?.length||notionWriteRequested(v.instruction)))
           throw new OrchestrationInputError('这条简短补充只用于上条回复的文字调整。请沿用原 taskId，不另建任务、调用付费功能或写入文件。');
         if(localForThisCall)v.instruction=confirmedLocalInstruction(v.instruction);
@@ -1458,7 +1492,7 @@ export class CoordinatorService {
           confirmedExternal: Boolean(v.featureIds?.length)||input.confirmedExternal === true, featureApprovals: input.featureApprovals,
           originConversationId: cid, originMessageId: mid, attachmentIds: attachments,precedingJobId,
           proposalReplyId:proposalSelection?proposalReply?.jobId:undefined,
-          localExecution: localForThisCall, localExecutionBinding:localForThisCall&&localDevice?{...localDevice,targetName:localReadiness?.folder.targetName}:undefined,outputDestination: documentDestination, parentOperationId: input.operationId,budgetIncludesRouting:budgetIncludesRouting?true:undefined,includeCurrentMaterial:Boolean(adaptive&&!v.taskId&&!localForThisCall&&selectedFeatures.length)||Boolean(v.materialScope)||content.length>800||attachments.length>0||newTaskOnly,materialScope:v.materialScope,workflow:localForThisCall?undefined:v.workflow,notionArticleRead:v.taskId?undefined:inspectedInlineArticleRead,notionArticleConversationId:v.taskId?undefined:inspectedInlineArticle?.conversationId,notionArticleMessageId:v.taskId?undefined:inspectedInlineArticle?.messageId,notionArticleMessageDigest:v.taskId?undefined:inspectedInlineArticle?.messageDigest }, verifyKey);
+          localExecution: localForThisCall, localExecutionBinding:localForThisCall&&localDevice?{...localDevice,targetName:localReadiness?.folder.targetName}:undefined,outputDestination: documentDestination, parentOperationId: input.operationId,budgetIncludesRouting:budgetIncludesRouting?true:undefined,includeCurrentMaterial:Boolean(adaptive&&!v.taskId&&!localForThisCall&&selectedFeatures.length)||Boolean(v.materialScope)||content.length>800||attachments.length>0||newTaskOnly,materialScope:v.materialScope,workflow:localForThisCall?undefined:v.workflow,notionArticleRead:v.taskId?undefined:inspectedInlineArticleRead,notionArticleConversationId:v.taskId?undefined:inspectedInlineArticle?.conversationId,notionArticleMessageId:v.taskId?undefined:inspectedInlineArticle?.messageId,notionArticleMessageDigest:v.taskId?undefined:inspectedInlineArticle?.messageDigest }, verifyKey, materialChat?.modelId);
         await recordDelegatedPublicSearch(dispatched,childOperation);
         dispatchedTasks.push(dispatched); childOperations.push(childOperation);
         const childKnowledge=knowledgePolicy(fresh,s,v.instruction,selectedSources,v.knowledgeSourceIds?.length?'all':v.knowledge);
@@ -1658,6 +1692,7 @@ export class CoordinatorService {
           const feature=availableFeature(fresh,s,record.id);
           return feature.version.values.tools?.some(tool=>tool.id===t.direct!.tool)?record.id:undefined;
         }:undefined))};
+        for(const task of plan.tasks)bindMaterialExecutor(task,fresh);
         if(precedingJobId&&(dispatchedTasks.length||plan.tasks.length!==1||plan.tasks.some(t=>t.taskId!==input.boundTaskId||t.outputKind!=='text'||t.featureIds.length||notionWriteRequested(t.instruction))))
           throw new OrchestrationInputError('这条简短补充只用于上条回复的文字调整。请沿用原 taskId，不另建任务、调用付费功能或写入文件。');
         if(localFollowup)for(const task of plan.tasks)if(task.outputKind==='local_file')task.instruction=confirmedLocalInstruction(task.instruction);
@@ -1711,7 +1746,7 @@ export class CoordinatorService {
           if(isLocal)localRequested=true;
           const executorId=t.executorId==='direct'?'general':t.executorId==='local_special'||t.executorId==='image_generation'?resolveRoutingExecutorId(current,'logic'):t.executorId;
           const selectedSources=selectedTaskSources(t,fresh),selectedKnowledge=t.knowledgeSourceIds?.length?'all':t.knowledge;
-          const taskId=await this.enqueue(s,{operationId,parentOperationId:input.operationId,text:content,instruction:t.instruction,precedingJobId,title:t.title,taskId:t.taskId??undefined,executorId,modelId:input.modelId,selectedChatId:selectedChat?.id,explicitSkillIds:features,features:t.featureIds.length||adaptive&&plan.tasks.length>1?t.featureIds:features,requiredFeatureIds:t.featureIds,sources:selectedSources,budget:workerBudget,webSearch:webPermission,confirmedExternal:true,featureApprovals:input.featureApprovals,originConversationId:cid,originMessageId:mid,attachmentIds:attachments,localExecution:isLocal,localExecutionBinding:isLocal&&localDevice?{...localDevice,targetName:localReadiness?.folder.targetName}:undefined,outputDestination:documentDestination,dependsOnOperationIds:dependencies,expectedOutput:t.outputKind,knowledge:selectedKnowledge,requiredTools:t.requiredTools,directVisual:t.direct,budgetIncludesRouting:budgetIncludesRouting?true:undefined,includeCurrentMaterial:plan.tasks.length===1,materialScope:t.materialScope,workflow:isLocal?undefined:t.workflow,notionArticleRead:t.taskId?undefined:inspectedInlineArticleRead,notionArticleConversationId:t.taskId?undefined:inspectedInlineArticle?.conversationId,notionArticleMessageId:t.taskId?undefined:inspectedInlineArticle?.messageId,notionArticleMessageDigest:t.taskId?undefined:inspectedInlineArticle?.messageDigest},verifyKey);
+          const taskId=await this.enqueue(s,{operationId,parentOperationId:input.operationId,text:content,instruction:t.instruction,precedingJobId,title:t.title,taskId:t.taskId??undefined,executorId,modelId:input.modelId,selectedChatId:selectedChat?.id,explicitSkillIds:features,features:t.featureIds.length||adaptive&&plan.tasks.length>1?t.featureIds:features,requiredFeatureIds:t.featureIds,sources:selectedSources,budget:workerBudget,webSearch:webPermission,confirmedExternal:true,featureApprovals:input.featureApprovals,originConversationId:cid,originMessageId:mid,attachmentIds:attachments,localExecution:isLocal,localExecutionBinding:isLocal&&localDevice?{...localDevice,targetName:localReadiness?.folder.targetName}:undefined,outputDestination:documentDestination,dependsOnOperationIds:dependencies,expectedOutput:t.outputKind,knowledge:selectedKnowledge,requiredTools:t.requiredTools,directVisual:t.direct,budgetIncludesRouting:budgetIncludesRouting?true:undefined,includeCurrentMaterial:plan.tasks.length===1,materialScope:t.materialScope,workflow:isLocal?undefined:t.workflow,notionArticleRead:t.taskId?undefined:inspectedInlineArticleRead,notionArticleConversationId:t.taskId?undefined:inspectedInlineArticle?.conversationId,notionArticleMessageId:t.taskId?undefined:inspectedInlineArticle?.messageId,notionArticleMessageDigest:t.taskId?undefined:inspectedInlineArticle?.messageDigest},verifyKey,materialChat?.modelId);
           await recordDelegatedPublicSearch(taskId,operationId);
           const childKnowledge=knowledgePolicy(current,s,t.instruction,selectedSources,selectedKnowledge);
           if(!isLocal&&childKnowledge.required&&!childKnowledge.missing.length&&!mainKnowledge.missing.length&&mainKnowledge.sourceIds.every(id=>childKnowledge.sourceIds.includes(id)))delegatedKnowledge=true;
@@ -1924,6 +1959,7 @@ export class CoordinatorService {
       }
       messages.splice(1,0,{role:'system',content:'分派参数只写短执行摘要（建议800字以内）与必要步骤。当前用户原话及本次附件已由服务端保存，会按同账号、同消息精确交给执行模型；不要复制文章、剧本、代码或长材料进 instruction/workflow。用户改用、缩短或重新粘贴材料时 materialScope 填 current，只用本次材料；明确延用原附件则填 conversation。read_task 只是读取旧任务，不代表已把当前补充交给它；资料足够时仍须用同一 taskId 分派本轮最新要求。'});
       if(materialDecisionRequired){
+        if(materialChat)messages.splice(1,0,{role:'system',content:`本轮处理补充材料时，保留原对话的文字执行器 executorId=${JSON.stringify(materialChat.executorId)}。文字步骤省略 executorId，不因分析或写作切换执行器。`});
         (tool.structured!.schema as {required?:string[]}).required=[...new Set([...(tool.structured!.schema as {required?:string[]}).required??[],'materialScope'])];
         (batchTool.structured!.schema as typeof dispatchPlanSchema).properties.tasks.items.required.push('materialScope');
         messages.splice(1,0,{role:'system',content:'当前任务此前已选定一份材料，本次出现新附件或正文，需要你根据最新用户原话决定材料关系。只更新绑定的同一taskId；delegate_task(s)必须显式填写materialScope。current表示仅本次材料，conversation表示明确合并或沿用历史材料。材料长短只触发本次判断，不代表用户要求替换；不要因新内容更长或更短而自行决定，禁止省略scope后沿用旧材料。'});
@@ -2520,19 +2556,23 @@ export class CoordinatorService {
     // An explicit recovery allowance is a NEW authorization for only this
     // attempt. Never rewrite the immutable original batch or its siblings.
     const sheetRetry=recoverableSpreadsheet(db,s,source);
-    const {question:originalQuestion,word:originalWord}=taskRecoveryView(db,s,c,jobs,this.active);
-    if(job.directWord||!originalWord&&wordReplyRequested(original.content)&&workflowModelDiagnostic(job,{...s,operationId:source.id})?.failure.code==='model_timeout')
+    const {question:originalQuestion,word:originalWord,attachment:originalAttachment}=taskRecoveryView(db,s,c,jobs,this.active);
+    const timedOut=source.failure?.code==='model_timeout'||job.failureCode==='model_timeout'||/^model_http_(408|504)$/.test(job.failureCode??'')||
+      workflowModelDiagnostic(job,{...s,operationId:source.id})?.failure.code==='model_timeout';
+    if(timedOut&&!sheetRetry&&!originalAttachment&&(original.attachments?.length||job.inputSource?.attachmentIds?.length))
+      throw new CoordinatorError('原附件、结果或用量还未核对，暂时不能重新生成。请先查看原对话。',409);
+    if(job.directWord||!originalWord&&!originalAttachment&&wordReplyRequested(original.content)&&workflowModelDiagnostic(job,{...s,operationId:source.id})?.failure.code==='model_timeout')
       throw new CoordinatorError('原回复或处理记录还未核对，暂时不能导出 Word。请刷新后查看原会话。',409);
     if(!originalQuestion&&job.workflow?.spec.steps.length===1&&
        (job.feasibilityReply||c.projectChat&&!job.originConversationId&&!job.inputSource?.attachmentIds?.length&&feasibilityQuestion(original.content))&&
        (job.failureCode==='model_timeout'||/^model_http_(408|504)$/.test(job.failureCode??'')||
          workflowModelDiagnostic(job,{...s,operationId:source.id})?.failure.code==='model_timeout'))
       throw new CoordinatorError('原问题或处理记录还未核对，暂时不能重新回答，请刷新后检查。',409);
-    const wasSheetTimeout=job.inputSource?.attachmentIds?.length===1&&spreadsheetPlan(original.content)&&
+    const wasSheetTimeout=!originalAttachment&&job.inputSource?.attachmentIds?.length===1&&spreadsheetPlan(original.content)&&
       workflowModelDiagnostic(job,{...s,operationId:source.id})?.failure.code==='model_timeout';
     if((job.directSpreadsheet||wasSheetTimeout)&&(!sheetRetry||!taskRecoveryView(db,s,c,jobs,this.active).spreadsheet))
       throw new CoordinatorError('原表或处理范围已变化，请重新核对附件。',409);
-    await this.enqueue(s,{originalQuestion,originalWord,originalSheet:Boolean(sheetRetry),operationId,text:original.content,instruction:sheetRetry?original.content:job.instruction,title:c.title,taskId,executorId:c.executorProfileId||'general',explicitSkillIds:job.explicitSkillIds,features:job.skills.map(f=>f.id),requiredFeatureIds:job.contract?.requiredFeatureIds,sources:job.sources.map(s=>s.id),budget:recoveryBudget,webSearch:job.webSearch,confirmedExternal:true,featureApprovals,originConversationId:taskId,originMessageId:original.id,attachmentIds:original.attachments?.map(a=>a.id),outputDestination:job.notionTarget?'notion':'chat',parentOperationId:requestedBudget===undefined?(job.parentOperationId||source.operationId):operationId,dependsOnOperationIds:job.dependsOnOperationIds,expectedOutput:job.expectedOutput,requiredTools:job.contract?.requiredTools,directVisual:job.directVisual,includeCurrentMaterial:job.inputContentMode==='material',materialScope:job.materialScope,workflow:!originalWord&&!sheetRetry&&job.workflow?.spec.steps.every(step=>step.kind==='model')?job.workflow.spec:undefined,onboardingPractice:job.onboardingPractice,retrySourceJobId:source.id,retrySourceVersion:{state:job.state,updatedAt:source.updatedAt,taskUpdatedAt:c.updatedAt}},verifyKey);
+    await this.enqueue(s,{originalQuestion,originalWord,originalAttachment,originalSheet:Boolean(sheetRetry),operationId,text:original.content,instruction:sheetRetry?original.content:job.instruction,title:c.title,taskId,executorId:c.executorProfileId||'general',explicitSkillIds:job.explicitSkillIds,features:job.skills.map(f=>f.id),requiredFeatureIds:job.contract?.requiredFeatureIds,sources:job.sources.map(s=>s.id),budget:recoveryBudget,webSearch:job.webSearch,confirmedExternal:true,featureApprovals,originConversationId:taskId,originMessageId:original.id,attachmentIds:original.attachments?.map(a=>a.id),outputDestination:job.notionTarget?'notion':'chat',parentOperationId:requestedBudget===undefined?(job.parentOperationId||source.operationId):operationId,dependsOnOperationIds:job.dependsOnOperationIds,expectedOutput:job.expectedOutput,requiredTools:job.contract?.requiredTools,directVisual:job.directVisual,includeCurrentMaterial:job.inputContentMode==='material',materialScope:job.materialScope,workflow:!originalWord&&!sheetRetry&&job.workflow?.spec.steps.every(step=>step.kind==='model')?job.workflow.spec:undefined,onboardingPractice:job.onboardingPractice,retrySourceJobId:source.id,retrySourceVersion:{state:job.state,updatedAt:source.updatedAt,taskUpdatedAt:c.updatedAt}},verifyKey);
     return {taskId,status:'queued'};
   }
   /** An explicit practice click creates normal billed work and a main-chat receipt.
@@ -2698,6 +2738,7 @@ export class CoordinatorService {
       requiredFeatureIds?:string[];
       originalSheet?:boolean;
       originalQuestion?:true;
+      originalAttachment?:true;
       originalWord?:true;
       directVisual?:WorkRun['directVisual'];
       onboardingPractice?:WorkRun['onboardingPractice'];
@@ -2784,7 +2825,7 @@ export class CoordinatorService {
     const executorId = existing?.executorProfileId ?? input.executorId;
     if (existing && input.executorId !== executorId)
       throw new CoordinatorError("不能在补充时悄悄更换执行器");
-    const plain = executorId === 'general' && !agent && !notionTarget && (!input.retrySourceJobId || input.originalQuestion) && !input.onboardingPractice
+    const plain = executorId === 'general' && !agent && !notionTarget && (!input.retrySourceJobId || input.originalQuestion || input.originalAttachment) && !input.onboardingPractice
       && !input.localExecution && !input.directVisual && input.expectedOutput !== 'image'
       && !input.features.length && (directQuestion||!previous?.skills.length);
     // A selection in this chat only applies to a new ordinary turn. Neither
@@ -3019,6 +3060,17 @@ export class CoordinatorService {
       if(input.originalQuestion&&(!taskRecoveryView(d,s,task,jobs,this.active).question||
         jobs.at(-1)?.workRun?.instruction!==input.instruction||jobs.at(-1)?.workRun?.inputMessageId!==input.originMessageId))
         throw new CoordinatorError('原问题或调用记录已变化，请刷新后重新核对。',409);
+      if(input.originalAttachment){
+        const prior=jobs.at(-1)!.workRun!;
+        if(!taskRecoveryView(d,s,task,jobs,this.active).attachment||prior.inputMessageId!==input.originMessageId||
+           prior.instruction!==input.instruction||input.originConversationId!==task.id||input.text!==prior.instruction.trim()||
+           JSON.stringify(prior.inputSource?.attachmentIds)!==JSON.stringify(input.attachmentIds)||
+           attachmentPreparationDigest(prior.workflow?.spec)!==attachmentPreparationDigest(workflowSpec)||
+           attachmentPreparationDigest(prior.workflowModels)!==attachmentPreparationDigest(workflowModels)||
+           prior.modelId!==config.model.id||prior.executorVersion!==config.version||skills.length||requiredTools.length||
+           requiredFeatureIds.length||notionTarget||policy.required||directSpreadsheet||directWord||input.localExecution)
+          throw new CoordinatorError('原附件、模型或处理范围已变化，请刷新后重新核对。',409);
+      }
       if(input.originalSheet&&!taskRecoveryView(d,s,task,jobs,this.active).spreadsheet)throw new CoordinatorError('原表权限或处理记录已变化，请重新打开对话核对。',409);
       const recovery=taskRecovery(jobs.map(o=>({id:o.id,...o.workRun!,notionReceipt:publicNotionReceipt(o.workRun!.notionReceipt,false,o.id)})));
       if(recovery.kind!=='retry'&&!(recovery.kind==='review_notion'&&failedKnowledgeWritingWorkflow(jobs.at(-1)!.workRun!)&&!jobs.some(operation=>operation.workRun?.notionReceipt)))throw new CoordinatorError(recovery.message,409);
@@ -3216,7 +3268,7 @@ export class CoordinatorService {
           workflowModels:workflowSpec?workflowModels:undefined,
           runtimeContext:restore?.runtimeContext??(supplementDate?supplementTime:supplement?previous?.runtimeContext:undefined)??db.chatOperations?.find(o=>own(o,s)&&o.operationId===input.parentOperationId)?.runtimeContext??runtimeContext(db,s,op.createdAt),
           feasibilityReply:feasibilityReply?true:undefined,
-          steps:directSpreadsheet||directWord||input.originalQuestion?[]:[...(notionTarget&&notionRestore?notionRetryCheckpointPlan(notionRestore,{newWrite:newNotionRevision,scopeId:op.id}).steps:restore?.steps?structuredClone(restore.steps.filter(step=>step.tool!=='read_notion_document')):[]).filter(step=>step.namespace!==attachmentPreparationNamespace),...preparationSteps,...reusedReads,...repairControls],
+          steps:directSpreadsheet||directWord||input.originalQuestion||input.originalAttachment?[]:[...(notionTarget&&notionRestore?notionRetryCheckpointPlan(notionRestore,{newWrite:newNotionRevision,scopeId:op.id}).steps:restore?.steps?structuredClone(restore.steps.filter(step=>step.tool!=='read_notion_document')):[]).filter(step=>step.namespace!==attachmentPreparationNamespace),...preparationSteps,...reusedReads,...repairControls],
           notionReceipt:notionPlan?.notionReceipt,
           notionArticleSource:article?.source,
           retryOfOperationId:input.retrySourceJobId?db.chatOperations?.find(o=>own(o,s)&&o.id===input.retrySourceJobId)?.operationId:practiceParent?.operationId,
@@ -4026,8 +4078,9 @@ export class CoordinatorService {
         job.userReport=outcome.summary;
         const modelDiagnostic=workflowModelDiagnostic({...job,workflow:outcome.run,steps},binding);
         if(modelDiagnostic){responseFailure??=modelDiagnostic.failure;job.failureCode??=modelDiagnostic.failure.code;}
-        if(job.feasibilityReply&&modelDiagnostic?.failure.code==='model_timeout'&&outcome.outcome==='failed'&&!modelDiagnostic.returnedTextChars){
-          job.userReport='等待模型回复超时，未收到答案。原问题已保留，请在这条会话里查看处理选项。';
+        if((job.feasibilityReply||job.inputSource?.attachmentIds.length&&job.workflow?.spec.steps.length===1)&&modelDiagnostic?.failure.code==='model_timeout'&&outcome.outcome==='failed'&&!modelDiagnostic.returnedTextChars){
+          job.userReport=job.feasibilityReply?'等待模型回复超时，未收到答案。原问题已保留，请在这条会话里查看处理选项。'
+            :'已收到附件，但生成回复时超时，没拿到完整结果。请在原对话核对处理记录，无需重复上传。';
           outcome.summary=outcome.content=job.userReport;
         }
         job.toolRecovery=workflowToolRecoveryDiagnostic(job.workflow,steps,binding);

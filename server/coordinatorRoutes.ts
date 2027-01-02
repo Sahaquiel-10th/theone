@@ -358,10 +358,15 @@ export function installCoordinatorRoutes(
       }catch{accepted=undefined;failure={...failure,outcome:'unknown'};}
     }
     const changed=e instanceof ProjectModelChanged&&accepted===false;
+    // The HTTP request ID stays in the response header. For a recorded direct
+    // failure give the owner the ID that can be looked up in model usage.
+    const requestId=req.method==='POST'&&/^\/tasks\/[^/]+\/messages$/.test(req.path)
+      &&persisted&&ownedOperation?.status==='failed'&&/^(?:coord|work)_[a-f0-9]{20}$/.test(ownedOperation.requestId)
+      ?ownedOperation.requestId:res.locals.requestId;
     const body={error:adminValidation||changed||e instanceof WordSourceUnavailable?e.message:coordinatorRecoveryCopy(failure),failure,
       ...(changed?{code:'PROJECT_MODEL_CHANGED'}:{}),
       ...(accepted===false?{accepted:false,...(req.path==='/messages'?{historySaved}:{})}:{}),
-      ...(e instanceof CoordinatorInputTooLongError?{code:e.code,inputChars:e.inputChars,maxInputChars:e.maxInputChars}:{}),requestId:res.locals.requestId};
+      ...(e instanceof CoordinatorInputTooLongError?{code:e.code,inputChars:e.inputChars,maxInputChars:e.maxInputChars}:{}),requestId};
     if(e instanceof CoordinatorInputError||e instanceof CoordinatorInputTooLongError){res.status(e.status).json(body);return;}
     if(e instanceof ImageTaskConfigurationError){res.status(428).json(body);return;}
     if (e instanceof CoordinatorError || e instanceof CoordinatorLocalError || e instanceof ChatOperationError || e instanceof FeatureConfigError || e instanceof TaskResultInboxError) {

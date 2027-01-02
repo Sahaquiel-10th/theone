@@ -150,3 +150,25 @@ main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop="false"] .coord
   max-width: 88%;
 }
 .one-turn > .task-recovery > button { margin: 4px 6px 4px 0; font-size: 13px; }
+.task-recovery-guidance .recovery-request-id {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.recovery-request-id > span > span { user-select: all; }
+.task-recovery-guidance .recovery-request-id button {
+  background: transparent;
+  color: inherit;
+  border: 0;
+  padding: 4px;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+@media (max-width: 640px), (pointer: coarse) {
+  .task-recovery-guidance .recovery-request-id button { min-height: 40px; }
+}

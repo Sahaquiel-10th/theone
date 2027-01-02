@@ -536,7 +536,7 @@ export function useCoordinator(
       try{const saved=JSON.parse(localStorage.getItem(storageKey)||'null');if(saved?.operationId===operationId)localStorage.removeItem(storageKey);}catch{}
     };
     try{
-      const result=await coordinatorRequest<{status?:string;failure?:unknown;message?:{content?:string};operationId?:string}>(api,`/api/coordinator/tasks/${encodeURIComponent(id)}/messages`, {
+      const result=await coordinatorRequest<{status?:string;failure?:unknown;message?:{content?:string;requestId?:string};operationId?:string}>(api,`/api/coordinator/tasks/${encodeURIComponent(id)}/messages`, {
         method: "POST",
         body: JSON.stringify({ operationId, text, attachmentIds, featureApprovals, outputDestination, expectedProjectId, expectedModelId, ...(featureIds.length?{featureIds,confirmedExternal:true}:{}) }),
       });
@@ -545,7 +545,9 @@ export function useCoordinator(
       if(failure||result?.status==='failed'){
         const safeFailure=failure??{code:'invalid_receipt' as const,stage:'receipt' as const,outcome:'unknown' as const};
         const message=typeof result.message?.content==='string'&&failure?result.message.content:coordinatorRecoveryCopy(safeFailure);
-        throw new ApiError(message,undefined,409,'COORDINATOR_DIRECT_FAILED',false,safeFailure);
+        const id=result.message?.requestId;
+        const requestId=failure&&typeof id==='string'&&/^(?:coord|work)_[a-f0-9]{20}$/.test(id)?id:undefined;
+        throw new ApiError(requestId&&!message.includes(requestId)?`${message} · 编号 ${requestId}`:message,requestId,409,'COORDINATOR_DIRECT_FAILED',false,safeFailure);
       }
     }catch(e){
       if(!isCurrent())throw e;
@@ -553,7 +555,10 @@ export function useCoordinator(
         // A saved failed handoff is not a successful continuation of the old
         // task. Keep its concrete reply and the caller's draft; partial/unknown
         // outcomes retain the same ID so a click cannot buy a second execution.
-        if(e.failure.outcome==='not_started')forgetDirect();
+        // Routing can already have been billed when the worker failed to start.
+        // Replay the same receipt on an identical send, even after a refresh.
+        const failedHandoff=e.accepted!==false&&e.failure.stage==='tool'&&e.failure.code==='internal_error';
+        if(e.failure.outcome==='not_started'&&!failedHandoff)forgetDirect();
         submissionError.current=e.message;setError(e.message);
         void load(id,true).catch(()=>{});void refresh();
         throw e;

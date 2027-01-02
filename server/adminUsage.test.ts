@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { adminUsageSummaries, adminUserUsageDetail } from "./adminUsage.js";
+import { modelDeadlineSettings } from "./modelGateway.js";
 import type { Database } from "./types.js";
+import type { ChatOperation } from "./chatOperations.js";
 
 function database() {
   return {
@@ -92,6 +94,61 @@ test("daily usage uses the China reporting day independent of server timezone", 
   assert.equal(summary.today.calls, 1);
   assert.equal(summary.total.calls, 2);
   assert.equal(summary.activeDays7d, 2);
+});
+
+test("each admin call shows its own settlement and only the exact turn's reviewed failure facts", () => {
+  const db = database();
+  const usage = db.modelUsageRecords[0];
+  Object.assign(usage, {requestId: "coord-a", status: "success", activity: "coordinator"});
+  const failure = {stage: "tool", code: "internal_error", outcome: "not_started"} as const;
+  const op = {workspaceId: "wa", userId: "a", conversationId: "ca", requestId: "coord-a",
+    status: "completed", failure: {...failure, details: "private user request"}, knowledgeWarning: "private"};
+  const foreign = {...op, failure: {...failure, stage: "model"}, workRun: {failureCode: "model_http_504"}};
+  db.chatOperations = [op, {...foreign, workspaceId: "wb"}, {...foreign, userId: "b"},
+    {...foreign, conversationId: "cb"}, {...foreign, requestId: "other"}] as unknown as ChatOperation[];
+  const detail = () => adminUserUsageDetail(db, "a")!;
+  assert.deepEqual(detail().modelDeadlines, modelDeadlineSettings());
+  assert.deepEqual(detail().usage[0].turnFailure, failure);
+  assert.equal(detail().usage[0].turnTimeout, undefined);
+  assert.equal(detail().usage[0].status, "success");
+  assert.equal(detail().usage[0].chargedMicros, 100);
+  assert.equal(detail().usage[0].modelFailure, undefined);
+  assert.doesNotMatch(JSON.stringify(detail()), /private|knowledgeWarning|workRun/);
+  db.chatOperations.push(foreign as unknown as ChatOperation);
+  assert.equal(detail().usage[0].turnFailure, undefined, "ambiguous match");
+  assert.equal(detail().usage[0].turnTimeout, undefined);
+  db.chatOperations = [{...op, requestId: ""}] as unknown as ChatOperation[];
+  usage.requestId = "";
+  assert.equal(detail().usage[0].turnFailure, undefined, "missing request id");
+});
+
+test("legacy turn timeouts do not invent per-call causes or expose non-allowlisted values", () => {
+  const db = database();
+  const usage = db.modelUsageRecords[0];
+  Object.assign(usage, {requestId: "work-a", status: "failed", durationMs: 150500, chargedMicros: 0});
+  const failure = {stage: "model", code: "model_timeout", outcome: "failed"};
+  const workRun = {failureCode: "model_http_408", instruction: "private prompt", error: "private error"};
+  db.chatOperations = [{workspaceId: "wa", userId: "a", conversationId: "ca", requestId: "work-a",
+    failure, workRun}] as unknown as ChatOperation[];
+  const row = () => adminUserUsageDetail(db, "a")!.usage[0];
+  assert.equal(row().modelFailure, undefined);
+  assert.equal(row().turnTimeout, 408);
+  assert.deepEqual(row().turnFailure, failure);
+  workRun.failureCode = "model_http_504";
+  assert.equal(row().turnTimeout, 504);
+  usage.modelFailure = "local_deadline";
+  assert.equal(row().modelFailure, "local_deadline");
+  workRun.failureCode = "model_http_504 private";
+  Object.assign(usage, {modelFailure: "private detail"});
+  for (const field of ["stage", "outcome", "code"] as const) {
+    const original = failure[field];
+    failure[field] = "private detail";
+    assert.equal(row().turnFailure, undefined);
+    assert.equal(row().turnTimeout, undefined);
+    assert.equal(row().modelFailure, undefined);
+    assert.doesNotMatch(JSON.stringify(row()), /private/);
+    failure[field] = original;
+  }
 });
 
 test("usage history is server-paginated and period filtering keeps whole totals", () => {

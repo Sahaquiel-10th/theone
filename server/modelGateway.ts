@@ -65,8 +65,23 @@ export function outputTokenLimit(value?: number) {
   return value;
 }
 
-const requestTimeoutMs = numberEnv("MODEL_REQUEST_TIMEOUT_MS", 150000);
-const longTextRequestTimeoutMs = numberEnv("MODEL_REQUEST_TIMEOUT_MS", 300000);
+// Older installations copied 150000 into their persistent environment.
+// Give that template value the same split defaults as a fresh installation.
+// An explicit long-text value can still pin both deadlines to 150 seconds.
+const standardDefaultMs = 150_000;
+const configuredStandardMs = numberEnv("MODEL_REQUEST_TIMEOUT_MS", 0);
+const configuredLongTextMs = numberEnv("MODEL_LONG_TEXT_REQUEST_TIMEOUT_MS", 0);
+const requestTimeoutMs = configuredStandardMs || standardDefaultMs;
+const longTextRequestTimeoutMs = configuredLongTextMs ||
+  (requestTimeoutMs === standardDefaultMs ? 300_000 : requestTimeoutMs);
+
+export function modelDeadlineSettings() {
+  return {
+    standardMs: requestTimeoutMs,
+    longTextMs: longTextRequestTimeoutMs,
+    legacyDefault: configuredStandardMs === standardDefaultMs && !configuredLongTextMs,
+  };
+}
 
 function toolModelTimeoutMs(options: ToolModelOptions) {
   // callModelWithTools rejects all tool definitions and forced tools in text-only mode.
@@ -77,7 +92,7 @@ function toolModelTimeoutMs(options: ToolModelOptions) {
 }
 
 export class ModelRequestError extends Error {
-  constructor(readonly status:number, readonly reason:string) {
+  constructor(readonly status:number, readonly reason:string, readonly transportAborted = false) {
     super(`模型服务请求未成功（${status}）：${reason}`);
   }
 }
@@ -193,7 +208,7 @@ export async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs
   } catch (error) {
     if (expired) throw expired;
     if (error instanceof Error && error.name === "AbortError") {
-      throw new ModelRequestError(408, timeoutReason(timeoutMs));
+      throw new ModelRequestError(408, timeoutReason(timeoutMs), true);
     }
     throw new ModelRequestError(503,"无法连接模型服务，请稍后重试");
   } finally {

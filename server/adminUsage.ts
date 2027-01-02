@@ -1,4 +1,6 @@
-import type { Database, ModelUsageRecord } from "./types.js";
+import { modelCallFailures, type Database, type ModelUsageRecord } from "./types.js";
+import { modelDeadlineSettings } from "./modelGateway.js";
+import { parseCoordinatorFailure } from "../src/coordinatorRecovery.js";
 import { powerAccount } from "./powerBilling.js";
 import { publicUsageRecord, safeAdminAuditLog } from "./serializers.js";
 import {billingDiagnostics} from './billingDiagnostics.js';
@@ -62,10 +64,35 @@ export function adminUsageSummaries(db: Database, currentTime = Date.now()) {
 export type AdminUsageDetailOptions = { period?: "all" | "7d" | "30d"; offset?: number; limit?: number };
 
 export function adminUsageRecord(item: ModelUsageRecord) {
-  return { ...publicUsageRecord(item), costMicros: item.costMicros,
+  const modelFailure = (item.status === "failed" || item.status === "needs_review") &&
+    item.modelFailure && modelCallFailures.includes(item.modelFailure) ? item.modelFailure : undefined;
+  return { ...publicUsageRecord(item), modelFailure, costMicros: item.costMicros,
     costInputPowerPerMillionSnapshot: item.costInputPowerPerMillionSnapshot,
     costOutputPowerPerMillionSnapshot: item.costOutputPowerPerMillionSnapshot,
     costImagePowerPerCallSnapshot: item.costImagePowerPerCallSnapshot, reviewReason: item.reviewReason };
+}
+
+// A single turn may have several separately settled calls. Associate its
+// failure with the exact request only, never by time, model or nearby messages.
+function pageFailures(db: Database, workspaceId: string, userId: string, page: ModelUsageRecord[]) {
+  type Diagnostic = { turnFailure?: ReturnType<typeof parseCoordinatorFailure>; turnTimeout?: 408 | 504 };
+  const keyOf = (row: {conversationId?: string; requestId?: string}) =>
+    row.conversationId && row.requestId ? JSON.stringify([row.conversationId, row.requestId]) : '';
+  const keys = new Set(page.map(keyOf).filter(Boolean));
+  const matches = new Map<string, Diagnostic | undefined>();
+  for (const op of db.chatOperations ?? []) {
+    if (op.workspaceId !== workspaceId || op.userId !== userId) continue;
+    const key = keyOf(op);
+    if (!keys.has(key)) continue;
+    // Duplicate or incomplete history does not identify an unambiguous turn.
+    if (matches.has(key)) { matches.set(key, undefined); continue; }
+    const code = op.workRun?.failureCode;
+    matches.set(key, {
+      turnFailure: parseCoordinatorFailure(op.failure),
+      turnTimeout: code === 'model_http_408' ? 408 : code === 'model_http_504' ? 504 : undefined,
+    });
+  }
+  return (row: ModelUsageRecord) => matches.get(keyOf(row));
 }
 
 export function adminUserUsageDetail(db: Database, userId: string, options: AdminUsageDetailOptions = {}, currentTime = Date.now()) {
@@ -81,9 +108,11 @@ export function adminUserUsageDetail(db: Database, userId: string, options: Admi
   const matchingUsage = db.modelUsageRecords
     .filter((item) => item.workspaceId === workspaceId && item.userId === user.id && withinPeriod(item.createdAt))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
-  const usage = matchingUsage.slice(offset, offset + limit)
-    .map((item) => ({
+  const page = matchingUsage.slice(offset, offset + limit);
+  const failureFor = pageFailures(db, workspaceId, user.id, page);
+  const usage = page.map((item) => ({
       ...adminUsageRecord(item),
+      ...failureFor(item),
       username: user.username,
       modelName: db.models.find((model) => model.id === item.modelId)?.name || "已删除模型"
     }));
@@ -92,6 +121,7 @@ export function adminUserUsageDetail(db: Database, userId: string, options: Admi
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
   const activity = matchingActivity.slice(0, 100).map(safeAdminAuditLog);
   return { user: { id: user.id, username: user.username, enabled: user.enabled, workspaceId }, usage, activity,
+    modelDeadlines: modelDeadlineSettings(),
     diagnostics:billingDiagnostics(db,{workspaceId,userId:user.id},matchingUsage),
     period, pagination: { offset, limit, total: matchingUsage.length, hasMore: offset + usage.length < matchingUsage.length }, activityTotal: matchingActivity.length };
 }

@@ -1,15 +1,84 @@
 import test from 'node:test';
+import {registerHooks} from 'node:module';
 import assert from 'node:assert/strict';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {ConversationTurns,type ConversationTurn} from './ConversationTurn';
+import {ConversationTurns,indexConversationTurns,type ConversationTurn} from './ConversationTurn';
+import {ConversationReply} from './ConversationReply';
+import {TaskRecoveryGuidance} from './TaskRecoveryGuidance';
+import {matchesTimeoutReceipt,timeoutReceipt} from './taskMessagePresentation';
+import type {ConversationRunTurn} from '../server/conversationTurns';
 import {CoordinatorConversation} from './preview/CoordinatorConversation';
 import type {Message} from './preview/dispatchPreviewState';
+
+const css=registerHooks({load(url,context,next){
+ return url.endsWith('.css')?{format:'module',source:'',shortCircuit:true}:next(url,context);
+}});
+const {ThingsPanel}=await import('./ThingsPanel');
+css.deregister();
 
 const question:Message={id:'q',role:'user',text:'先看资料，再写一封邮件'};
 const base:ConversationTurn={id:'job',inputMessageId:'q',taskId:'doc',state:'running'};
 const render=(turn:Partial<ConversationTurn>)=>renderToStaticMarkup(createElement(ConversationTurns,{turns:[{...base,...turn}]}));
 const chat=(messages:Message[],turns:ConversationTurn[])=>renderToStaticMarkup(createElement(CoordinatorConversation,{messages,tasks:[],turns,pending:false,onOpen:()=>{}}));
+
+test('only an anchored failed timeout and its exact report can share a disclosure',()=>{
+ const latest={id:'job',resultMessageId:'answer',state:'failed',resultOutcome:'failed',userReport:'卡在“整理完整成果”：等待模型回复超时。'};
+ const recovery={kind:'retry' as const,modelTimeout:true as const,attachment:true as const,sourceJobId:'job',requestId:'work_123',message:'没有收到完整回复。'};
+ const receipt=timeoutReceipt(latest,recovery);
+ const turn={...base,state:'failed',timeoutReceipt:receipt,actions:'查看本次处理记录'};
+ const {timeouts}=indexConversationTurns([question],[turn]);
+ const message={id:'answer',requestId:'work_123',role:'assistant',finishReason:'stop',content:latest.userReport};
+ assert.equal(matchesTimeoutReceipt(message,timeouts.get('answer')),true);
+ for(const extra of [{role:'user'},{id:'other'},{requestId:'work_other'},{requestId:undefined},{finishReason:'length'},
+  {rejectedSubmission:{}},{content:latest.userReport+'\n已返回的正文'}]){
+   assert.equal(matchesTimeoutReceipt({...message,...extra},receipt),false);
+ }
+ for(const extra of [{state:'running'},{state:'completed'},{resultOutcome:'partial'},{resultMessageId:undefined},{userReport:''},{id:'earlier-job'}]){
+   assert.equal(timeoutReceipt({...latest,...extra},recovery),undefined);
+ }
+ assert.equal(timeoutReceipt(latest,{...recovery,modelTimeout:undefined}),undefined);
+ assert.equal(timeoutReceipt(latest,{...recovery,kind:'review_notion'}),undefined);
+ assert.equal(indexConversationTurns([], [turn]).timeouts.size,0);
+ assert.equal(indexConversationTurns([question],[{...turn,actions:null}]).timeouts.size,0);
+});
+
+test('the main chat folds only the redundant failure text and preserves source warnings, reply actions and partial content',()=>{
+ const run:ConversationRunTurn={taskId:'task',originMessageId:'q',topicId:'',jobId:'job',inputMessageId:'input',operationId:'operation',
+  title:'写摘要',updatedAt:'2026-12-30',state:'failed',canStop:false,resultOutcome:'failed',resultMessageId:'answer',userReport:'原始超时记录',
+  recovery:{kind:'support',sourceJobId:'job',modelTimeout:true,requestId:'work_123',message:'超时'},
+  resultMessage:{id:'answer',role:'assistant',requestId:'work_123',finishReason:'stop',content:'原始超时记录',createdAt:'2026-12-30',attachmentWarning:'已按问题选取相关片段'}};
+ const reply=(patch:Partial<ConversationRunTurn>)=>renderToStaticMarkup(createElement(ConversationReply,{run:{...run,...patch},controls:()=>'反馈'}));
+ const html=reply({});
+ assert.match(html,/<details><summary>查看本次处理记录<\/summary><p>原始超时记录<\/p><\/details>/);
+ assert.match(html,/已按问题选取相关片段.*反馈/);
+ for(const patch of [{resultOutcome:'partial' as const},{recovery:undefined},{local:true as const},
+  {resultMessage:{...run.resultMessage!,content:'已写出的正文'}}]){
+  assert.doesNotMatch(reply(patch),/查看本次处理记录/);
+  assert.match(reply(patch),/原始超时记录|已写出的正文/);
+ }
+});
+
+test('project chat keeps the exact original report once, with files and attachment warnings still visible',()=>{
+ const latest={id:'job',resultMessageId:'answer',state:'failed',resultOutcome:'failed',userReport:'原始超时记录'};
+ const recovery={kind:'retry' as const,modelTimeout:true as const,attachment:true as const,sourceJobId:'job',requestId:'work_123',message:'没有收到完整回复。'};
+ const turn={...base,state:'failed',timeoutReceipt:timeoutReceipt(latest,recovery),actions:createElement('section',{},
+  createElement(TaskRecoveryGuidance,{recovery}),
+  createElement('details',{},createElement('summary',{},'查看本次处理记录'),latest.userReport))};
+ const answer={id:'answer',role:'assistant',content:latest.userReport,requestId:'work_123',finishReason:'stop'};
+ const renderProject=(message:typeof answer&{attachmentWarning?:string;attachments?:{id:string;originalName:string}[]})=>
+  renderToStaticMarkup(createElement(ThingsPanel,{items:[{id:'doc',title:'资料',updatedAt:'2026-12-31',messages:[
+   {id:'q',role:'user',content:'整理资料'},message]}],selectedId:'doc',inline:{blocked:false,localLabel:'本机执行'},
+   drafts:{doc:'未发出的草稿'},turns:[turn],onSelect:()=>{},onSend:()=>assert.fail(),onDraftChange:()=>{},onWorkbench:()=>{},onMore:()=>{},hasMore:false,loadingMore:false}));
+ const html=renderProject(answer);
+ assert.equal(html.match(/原始超时记录/g)?.length,1);
+ assert.match(html,/没有收到完整回复.*查看本次处理记录.*原始超时记录.*未发出的草稿/);
+ assert.doesNotMatch(html,/<article class="assistant"/);
+ const withFile=renderProject({...answer,attachmentWarning:'部分内容未读取',attachments:[{id:'file',originalName:'已返回的文件.pdf'}]});
+ assert.match(withFile,/已返回的文件.pdf.*部分内容未读取/);
+ assert.equal(withFile.match(/原始超时记录/g)?.length,1);
+ assert.match(renderProject({...answer,content:'付费模型返回的部分内容'}),/付费模型返回的部分内容/);
+});
 
 test('live state and stop remain available without a workflow, and terminal status needs actual delivery',()=>{
  const onStop=async()=>{};

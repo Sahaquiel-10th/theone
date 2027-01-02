@@ -1,3 +1,5 @@
+import {projectReplyModel} from './chatModelPreference.js';
+import {selectConversationAttachments} from './conversationAttachments.js';
 import {feasibilityQuestion} from './executionIntent.js';
 import {resolveTaskMaterialLineage} from './taskMaterialLineage.js';
 import {resolveTaskInputSource} from './taskInputSource.js';
@@ -24,7 +26,7 @@ export function canReanswer(db:Database,scope:Scope,chat:Conversation,op:ChatOpe
   return resolvedTextTimeout(db,scope,chat,op,'question');
 }
 
-export function resolvedTextTimeout(db:Database,scope:Scope,chat:Conversation,op:ChatOperation,kind:'question'|'word'):boolean {
+export function resolvedTextTimeout(db:Database,scope:Scope,chat:Conversation,op:ChatOperation,kind:'question'|'word'|'attachment'):boolean {
   const run=op.workRun,workflow=run?.workflow;
   if(!run?.inputSource||!owned(chat,scope)||!owned(op,scope)||!chat.projectChat||chat.agentId||chat.notionDocument||
       op.conversationId!==chat.id||op.status!=='completed'||op.executionCancelled||
@@ -54,6 +56,25 @@ export function resolvedTextTimeout(db:Database,scope:Scope,chat:Conversation,op
   try {
     if(kind==='word')resolveTaskMaterialLineage(db,scope,chat.id,run);
     const original=resolveTaskInputSource(db,scope,run.inputSource,{taskId:chat.id,inputMessageId:run.inputMessageId});
+    if(kind==='attachment'){
+      // A first, standalone, tool-free draft. No later turn, earlier materials,
+      // paid preparation, delegated child or generated file may be replayed.
+      const ids=original.reference.attachmentIds,selection=resolveTaskMaterialLineage(db,scope,chat.id,run);
+      if(!ids.length||ids.length>5||original.reference.origin||original.content!==run.instruction.trim()||
+        run.parentOperationId||run.originMessageId||run.expectedOutput&&run.expectedOutput!=='text'||
+        step.historyCount!==0||selection?.length!==1||selection[0].reference.inputMessageId!==run.inputMessageId||
+        chat.messages.at(-1)?.id!==run.resultMessageId||chat.messages.at(-2)?.id!==run.inputMessageId||
+        chat.executorProfileId!=='general'||projectReplyModel(chat)!==run.modelId||
+        run.workflowModels?.draft?.modelId!==run.modelId||run.workflowModels.draft.executorId!==run.executorId||
+        run.workflowModels.draft.executorVersion!==run.executorVersion||
+        op.failure?.code!=='model_timeout'||op.failure.stage!=='model'||op.failure.outcome!=='failed'||
+        attempts[0].version!==1||![1,2].includes(attempts[0].attempt)||attempts[0].retryReason||
+        !/^[a-f0-9]{64}$/.test(attempts[0].digest)||shown.content!==run.userReport||shown.finishReason!=='stop')return false;
+      const files=selectConversationAttachments(db,{...scope,conversationId:chat.id},ids,{maxFiles:5,maxImages:5}).current;
+      const displayed=chat.messages.at(-2)?.attachments;
+      return files.every((file,i)=>file.conversationId===chat.id&&file.messageId===run.inputMessageId&&file.status==='ready'&&
+        !file.officeArtifact&&file.size===displayed?.[i]?.size&&file.kind===displayed[i].kind&&file.originalName===displayed[i].originalName);
+    }
     return !original.reference.attachmentIds.length&&original.content===run.instruction.trim()&&(kind==='word'||feasibilityQuestion(original.content))
       &&(!original.reference.origin||run.feasibilityReply===true&&original.reference.origin.conversationId===chat.id);
   } catch {return false;}

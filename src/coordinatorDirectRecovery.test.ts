@@ -105,3 +105,21 @@ test('a confirmed direct acknowledgement does not wait for a slow detail refresh
  await f.call('task','continue current work',[],'chat');
  assert.equal(f.writes,1);assert.equal(f.context.directReceipts.current.size,0);assert.equal(f.values.size,0);assert.equal(f.error,'');
 });
+
+test('an internal tool failure after routing keeps its lookup ID and deduplicates identical file submissions',async()=>{
+ const failure:CoordinatorFailure={code:'internal_error',stage:'tool',outcome:'not_started'},requestId='coord_0123456789abcdefabcd';
+ for(const response of [
+  {status:'failed',failure,message:{content:'调用功能失败',requestId}},
+  new ApiError('调用功能失败 · 编号 '+requestId,requestId,500,undefined,false,failure),
+ ]){
+  const f=fixture(response);
+  const send=()=>assert.rejects(f.call('task','处理附件',['a','b','c'],'chat'),e=>e instanceof ApiError&&e.requestId===requestId);
+  await send();
+  const saved=[...f.context.directReceipts.current.values()][0];
+  assert.ok(saved);assert.equal(f.values.size,1);
+  f.context.directReceipts.current.clear();
+  await send();
+  assert.equal([...f.context.directReceipts.current.values()][0],saved);
+  assert.equal(f.error,'调用功能失败 · 编号 '+requestId);
+ }
+});

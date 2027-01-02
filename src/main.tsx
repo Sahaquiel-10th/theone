@@ -105,8 +105,9 @@ import {claimInitialTaskLink,settleInitialTaskLink,coordinatorTaskConversation,m
 import { ConversationHistoryRow, TaskLinkDialog } from './ConversationHistoryRow';
 import {TaskWorkflowProgress} from './TaskWorkflowProgress';
 import {TaskAvailableResults} from './TaskAvailableResults';
-import {TaskRecoveryGuidance} from './TaskRecoveryGuidance';
-import {recoveryGuidance} from './recoveryGuidance';
+import {CheckTimeoutResult,TaskRecoveryGuidance} from './TaskRecoveryGuidance';
+import {recoveryGuidance,retryAttachmentLabel,timeoutGuidance} from './recoveryGuidance';
+import {timeoutReceipt} from './taskMessagePresentation';
 import {FeatureShelf,type FeatureChoice} from './preview/FeatureShelf';
 import {KnowledgeConnections} from './KnowledgeConnections';
 import {rememberKnowledgeTask,takeKnowledgeTask,reviewedTaskSource,type ReviewedSource,type KnowledgeConnection} from './knowledgeConnectionState';
@@ -427,7 +428,11 @@ type Agent = {
 
 type PowerLedgerEntry = { id: string; type: "gift" | "recharge" | "usage" | "adjustment" | "refund"; amountMicros: number; balanceAfterMicros: number; title: string; createdAt: string; username?: string };
 type RechargeOrder = { id: string; userId: string; requestedMicros: number; amountCny: number; status: "pending" | "paid" | "cancelled"; createdAt: string; username?: string; payment?: { channel: string; expiresAt?: string } };
-type UsageRecord = { cacheUsage?: { read: number; write: number; write5m: number; write1h: number }; cachePricesSnapshot?: { read: number; write: number; write1h: number }; id: string; userId: string; modelId: string; inputTokens: number; outputTokens: number; totalTokens: number; chargedMicros?: number; costMicros?: number; requestId?: string; createdAt: string; username?: string; modelName?: string; source?: "provider" | "estimated" | "unknown" | "fixed"; status?: "pending" | "success" | "failed" | "needs_review" | "waived"; activity?: "attachment_summary" | "chat" | "execution_compile" | "local_agent"; durationMs?: number };
+type UsageRecord = { cacheUsage?: { read: number; write: number; write5m: number; write1h: number }; cachePricesSnapshot?: { read: number; write: number; write1h: number }; id: string; userId: string; modelId: string; inputTokens: number; outputTokens: number; totalTokens: number; chargedMicros?: number; costMicros?: number; requestId?: string; createdAt: string; username?: string; modelName?: string; source?: "provider" | "estimated" | "unknown" | "fixed"; status?: "pending" | "success" | "failed" | "needs_review" | "waived"; activity?: string; durationMs?: number;
+  modelFailure?: import('../server/types').ModelUsageRecord['modelFailure'];
+  turnFailure?: import('./coordinatorRecovery').CoordinatorFailure;
+  turnTimeout?: 408 | 504;
+};
 type UsageTotals = { calls: number; inputTokens: number; outputTokens: number; chargedMicros: number; costMicros: number; unknownCostCalls?: number; reviewCalls?: number; failedCalls?: number };
 type UserUsageSummary = {
   userId: string; workspaceId: string; username: string; role?: Role; enabled: boolean; balanceMicros: number; reservedMicros?: number;
@@ -435,7 +440,7 @@ type UserUsageSummary = {
   knowledgeRecallCount: number; executionCount: number; activeKeyCount: number; activeDays7d?: number; lastUsedAt?: string;
 };
 type UsageActivity = { id: string; action: string; targetType: string; requestId?: string; createdAt: string; disconnectReason?: string };
-type UserUsageDetail = { diagnostics?:ReturnType<typeof import('../server/billingDiagnostics').billingDiagnostics>; user: { id: string; username: string; enabled: boolean }; usage: UsageRecord[]; activity: UsageActivity[]; pagination: { offset: number; limit: number; total: number; hasMore: boolean }; activityTotal: number; period: string };
+type UserUsageDetail = { modelDeadlines?: ReturnType<typeof import('../server/modelGateway').modelDeadlineSettings>; diagnostics?:ReturnType<typeof import('../server/billingDiagnostics').billingDiagnostics>; user: { id: string; username: string; enabled: boolean }; usage: UsageRecord[]; activity: UsageActivity[]; pagination: { offset: number; limit: number; total: number; hasMore: boolean }; activityTotal: number; period: string };
 type AuditItem = UsageActivity & { actorName?: string };
 type ContextTraceSummary = { id: string; workspaceId: string; userId: string; username: string; conversationId: string; conversationTitle: string; modelName: string; requestId?: string; query: string; responsePreview: string; executionStepCount?: number; createdAt: string };
 type ContextTraceDetail = ContextTraceSummary & { assistantMessageId: string; modelId: string; sections: { key: string; title: string; content: string }[]; executionSteps?: { step: number; tool: string; status: string; query?: string; resultPreview: string; durationMs: number }[] };
@@ -1559,18 +1564,22 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
     const latest=taskRetryScope(detail?.jobs||[],conversation?.messages.filter(m=>m.role==='user').at(-1)?.content);
     const title=conversation?.title||task?.title||'当前任务';
     const retrying=coordinator.retryingTasks.includes(id);
-    const actionLabel=recovery?.word?'用上一条回复导出 Word':recovery?.question?'重新回答这个问题':recovery?.spreadsheet?'用原表重新处理':recovery?.welcomeStep?'继续制作使用说明':recovery?.kind==='review_image'?'重新生成图片':recovery?.kind==='resume'?'开始处理最新要求':lastJob?.progress?.completed.length?'继续未完成的部分':'重新处理最新要求';
+    const timeout=recovery&&timeoutGuidance(recovery);
+    const retryAttachment=timeout&&recovery.kind==='retry'&&recovery.attachment;
+    const actionLabel=retryAttachment?retryAttachmentLabel:recovery?.word?'用上一条回复导出 Word':recovery?.question?'重新回答这个问题':recovery?.spreadsheet?'用原表重新处理':recovery?.welcomeStep?'继续制作使用说明':recovery?.kind==='review_image'?'重新生成图片':recovery?.kind==='resume'?'开始处理最新要求':lastJob?.progress?.completed.length?'继续未完成的部分':'重新处理最新要求';
     return <section className="task-recovery" role="status">
-      <strong>{lastJob?.dependencyBlocked?'等待关联任务完成':recovery?.word?'Word 还没有生成':recovery?.question?'回答超时':checked?'等待你确认继续':recovery?.kind==='connection'?'连接恢复后可以继续':recovery?.kind==='input'?'需要你补充资料':recovery?.kind==='support'?'这一步遇到内部问题':'任务尚未完成'}</strong>
+      <strong>{lastJob?.dependencyBlocked?'等待关联任务完成':timeout?'回复超时':recovery?.word?'Word 还没有生成':recovery?.question?'回答超时':checked?'等待你确认继续':recovery?.kind==='connection'?'连接恢复后可以继续':recovery?.kind==='input'?'需要你补充资料':recovery?.kind==='support'?'这一步遇到内部问题':'任务尚未完成'}</strong>
       {needsLocalSetup?<p>原要求和附件已保留，电脑还没开始操作。确认准备好后，再继续这件事。</p>:checked?connectionNextStep(checked):recovery?<TaskRecoveryGuidance recovery={recovery} workflow={lastJob?.workflow}/>:<p>{lastJob?.userReport||error||'正在检查任务状态…'}</p>}
       {recovery?.kind==='connection'?<><button type="button" onClick={()=>openTaskConnections(id)}>{checked?'查看其他连接':'检查资料连接'}</button><button type="button" disabled={connectionResuming.includes(id)} onClick={()=>void continueFromRecovery(id)}>{connectionResuming.includes(id)?'正在检查连接…':'继续这件事'}</button></>:recovery?.kind==='input'?<button type="button" onClick={()=>focusTaskSupplement(id)}>补充所需资料</button>:null}
       {recovery&&(lastJob?.userReport||error)?<details><summary>查看本次处理记录</summary>{lastJob?.userReport?<p>{lastJob.userReport}</p>:null}{error&&error!==lastJob?.userReport?<p>{error}</p>:null}</details>:null}
       {lastJob?.dependencyBlocked?lastJob.waitingFor?.map(parent=><button type="button" key={parent.taskId} onClick={()=>void selectThing(parent.taskId)}>看看「{parent.title}」</button>):null}
       {recovery&&['retry','resume'].includes(recovery.kind)?<details><summary>查看继续处理的要求</summary><p>{latest}</p></details>:null}
+      {timeout?<CheckTimeoutResult key={lastJob?.id} onCheck={()=>coordinator.load(id,true)} disabled={retrying}/>:null}
       {needsLocalSetup?<LocalPreparation key={lastJob.id} api={localApi} disabled={retrying||preparingExecution||executionBusy||!!executionIssue}
         onReady={()=>void coordinator.retryTask(id,undefined,lastJob.id).then(()=>refresh()).catch(e=>setError(e.message))}
         onSettings={openLocalSettings} readyLabel={retrying?'正在恢复…':'继续这件事'}/>:recovery&&['retry','resume','review_image'].includes(recovery.kind)?<button type="button" disabled={retrying} onClick={()=>{
         const price=detail?.jobs.at(-1)?.retryPower;
+        if(retryAttachment&&!confirm('使用原附件和原要求重新生成一次，可能按实际用量扣除电力。确认继续吗？'))return;
         if(recovery.kind==='review_image'&&!(typeof price==='number'&&(price>0||price===0&&recovery.welcomeStep==='page'))){setError('这次图片价格还没确认，请稍后刷新任务再试。');return;}
         void coordinator.retryTask(id,undefined,lastJob?.id).then(()=>refresh()).catch(e=>setError(e.message));
       }}>{retrying?'正在恢复…':actionLabel}</button>:null}
@@ -2979,7 +2988,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
       {retry&&!localSetup&&!hasLocal?<button type="button" disabled={retrying} onClick={()=>{
         if(!confirm('继续处理会按实际用量扣除电力。已有结果会保留，确认继续吗？'))return;
         void coordinator.retryTask(id,undefined,jobId).catch(e=>setError(e.message));
-      }}>{retrying?'正在恢复…':run.progress?.completed.length?'继续未完成的部分':'重新尝试'}</button>:null}
+      }}>{retrying?'正在恢复…':recovery.kind==='retry'&&recovery.attachment?retryAttachmentLabel:run.progress?.completed.length?'继续未完成的部分':'重新尝试'}</button>:null}
       {canBind&&supplement?<button type="button" disabled={!!coordinator.state.pending} onClick={()=>focusTaskSupplement(id)}>补充所需资料</button>:null}
       {missing||showReview||localSetup||!current&&recovery?.kind==='input'?<button type="button" onClick={()=>void openLinkedTask(id)}>{localSetup?'核对本机设置':'查看原记录'}</button>:null}
     </div>;
@@ -3269,6 +3278,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
         phase:job.dependencyBlocked?'正在等前面的结果':undefined,workflow:job.workflow,progress:job.progress,
         delivered:!!(attached&&thingExecutionTask?.finalResponse)||!!job.resultMessageId&&detail?.conversation.messages.some(m=>m.id===job.resultMessageId&&m.role==='assistant'),
         actions:!localNotice&&job===last&&(!projectTask?.running||job.dependencyBlocked)?pauseNotice:null,
+        timeoutReceipt:job===last&&!attached&&!job.dependencyBlocked?timeoutReceipt(job,detail?.recovery):undefined,
         execution:attached?localContent:null,
         result:job.availableResults?.length?<TaskAvailableResults results={job.availableResults}/>:null,
         onStop:!attached&&job.canStop?()=>coordinator.stopJob(thingId,job.id,job.inputMessageId):undefined};
@@ -4304,6 +4314,10 @@ function usageActionLabel({action,disconnectReason}: UsageActivity) {
 }
 
 function usageActivityLabel(activity?: UsageRecord["activity"]) {
+  if (activity === "coordinator") return "对话分派";
+  if (activity === "task_worker") return "任务生成";
+  if (activity === "task_feature") return "功能执行";
+  if (activity === "task_report") return "任务进度汇报";
   return activity === "attachment_summary" ? "附件分段总结" : activity === "execution_compile" ? "整理执行指令" : activity === "local_agent" ? "本机执行" : "AI 问答";
 }
 
@@ -4332,6 +4346,33 @@ function UsageReconcileForm({ userId, usage, onResolved }: { userId: string; usa
     finally { setBusy(false); }
   }
   return <details className="usage-reconcile"><summary>核对这次调用</summary><p className="hint">按请求编号核对中转站账单。无法确认可暂存；免扣不代表上游免费。</p><div className="ops-list-toolbar"><label>普通输入 Token（不含缓存）<input type="number" min="0" step="1" value={inputTokens} onChange={(event) => setInputTokens(event.target.value)} /></label><label>实际输出 Token<input type="number" min="0" step="1" value={outputTokens} onChange={(event) => setOutputTokens(event.target.value)} /></label><button className="primary" type="button" disabled={busy || inputTokens === "" || outputTokens === "" || !Number.isSafeInteger(Number(inputTokens)) || Number(inputTokens) < 0 || !Number.isSafeInteger(Number(outputTokens)) || Number(outputTokens) < 0} onClick={() => void resolve("provider_usage")}>按实际用量结算</button><button className="secondary" type="button" disabled={busy} onClick={() => void resolve("waive")}>免扣并释放预占</button></div><details><summary>缓存用量（Token）</summary><div className="pricing-field-grid">{(["read", "write", "write5m", "write1h"] as const).map(key => <label key={key}>{({read:"缓存读取",write:"写入总量",write5m:"其中 5 分钟写入",write1h:"其中 1 小时写入"})[key]}<input type="number" min="0" step="1" value={cacheUsage[key]} onChange={e => setCacheUsage({ ...cacheUsage, [key]: Number(e.target.value) })} /></label>)}</div></details>{usage.cacheUsage && !usage.cachePricesSnapshot ? <p className="hint">该次调用缺少缓存价格快照，请免扣释放预占；先配置缓存价再继续调用。</p> : null}{error ? <div className="error">{error}</div> : null}</details>;
+}
+
+const modelFailureLabels: Record<NonNullable<UsageRecord["modelFailure"]>, string> = {
+  local_deadline: "达到 ONE 等待上限", response_aborted: "响应中断，来源未确认",
+  upstream_408: "上游请求超时（408）", upstream_504: "上游网关超时（504）",
+  rate_limited: "模型调用受限", unavailable: "模型服务暂不可用",
+  request_rejected: "模型拒绝请求", invalid_response: "模型回复格式异常",
+};
+
+function UsageFailureDetails({usage}: {usage: UsageRecord}) {
+  const {modelFailure, turnFailure, turnTimeout} = usage;
+  const phase = turnFailure && {
+    accepting: "接收要求", planning: "安排任务", model: "模型回复", tool: "调用功能",
+    billing: "核对用量", saving: "保存结果", receipt: "核对处理结果",
+  }[turnFailure.stage];
+  const outcome = turnFailure && {
+    not_started: "未完成，执行未开始", failed: "未完成", partial: "部分完成", unknown: "结果待确认",
+  }[turnFailure.outcome];
+  const timeout = turnTimeout === 408 ? "超时（408，来源未记录）" :
+    turnTimeout === 504 ? "上游超时（504）" : turnFailure?.code === "model_timeout" ? "超时，来源未记录" : "";
+  const subject = usage.activity === "coordinator" ? "该轮分派" : "该轮任务";
+  return <>
+    {modelFailure && <small>{modelFailureLabels[modelFailure]}</small>}
+    {turnFailure || turnTimeout ? <small>{subject}{outcome ?? "未完成"} · {phase ?? "模型回复"}
+      {!modelFailure && timeout ? ` · ${timeout}` : turnFailure?.code === "internal_error" ? " · 内部问题" : ""}
+    </small> : null}
+  </>;
 }
 
 function AdminUsage({ summaries, reload, reviewOnly }: { summaries: UserUsageSummary[]; reload: () => Promise<void>; reviewOnly: boolean }) {
@@ -4394,9 +4435,15 @@ function AdminUsage({ summaries, reload, reviewOnly }: { summaries: UserUsageSum
             {currentDetail.diagnostics?<section className="usage-detail-section" aria-label="消耗重点"><h4>消耗重点 · 当前时间范围</h4><p>实际消耗 {power(currentDetail.diagnostics.chargedMicros,6)} 电力，其中缓存写入约 {power(currentDetail.diagnostics.cacheWriteMicros,6)}，缓存读取约 {power(currentDetail.diagnostics.cacheReadMicros,6)}。</p><p className="hint">缓存费用已包含在总消耗中，按售价快照归因，不是额外扣费或供应商账单。高消耗不等于全部浪费；未采集上下文大小的历史记录显示“—”。</p><div className="mini-ledger">{currentDetail.diagnostics.topRequests.slice(0,5).map(r=><div key={r.requestId}><span>{r.requestId}<small>{r.calls} 次调用 · {r.state==='failed'?'未完成':r.state==='completed'?'本轮已返回':r.state==='pending'?'进行中':'需结合任务核对'} · 输入合计 {r.profiledCalls?`${Math.round(r.inputBytes/1024)} KB（${r.profiledCalls}/${r.calls} 次有记录）`:'—'}</small></span><b>{power(r.chargedMicros,6)} 电力</b></div>)}</div></section>:null}
             <details className="usage-detail-section" open>
               <summary>逐次模型调用（共 {currentDetail.pagination.total} 次）</summary>
+              {currentDetail.modelDeadlines && <p className="hint">
+                当前模型等待上限 · 普通 {currentDetail.modelDeadlines.standardMs / 1000} 秒 · 长文本 {currentDetail.modelDeadlines.longTextMs / 1000} 秒
+                {currentDetail.modelDeadlines.legacyDefault ? " · 已兼容旧版 150 秒配置" : ""}
+              </p>}
               {currentDetail.usage.length ? <div className="ops-table"><div className="ops-table-head"><span>用途 / 模型 / 状态</span><span>消耗明细（电力）</span><span>消耗 / 上游成本（电力）</span><span>时间 / 耗时 / 请求</span></div>{currentDetail.usage.map((usage) => {
                 const costUnknown = usage.costMicros === undefined;
-                return <React.Fragment key={usage.id}><div className="ops-table-row"><span><strong>{usageActivityLabel(usage.activity)}</strong><small>{usage.modelName || "模型已移除"}</small><small className={costUnknown ? "usage-review-status" : ""}>{usageStatusLabel(usage)}</small></span><span><CacheUsageDetails row={usage} /></span><span>{power(usage.chargedMicros, 6)} / {costUnknown ? "待核对" : power(usage.costMicros, 6)}</span><span>{dateTime(usage.createdAt)}{usage.durationMs !== undefined ? <small>耗时 {(usage.durationMs / 1000).toFixed(1)} 秒</small> : null}<small>{usage.requestId || "-"}</small></span></div>{usage.status === "needs_review" ? <UsageReconcileForm userId={item.userId} usage={usage} onResolved={() => { setRetry((value) => value + 1); void reload(); }} /> : null}</React.Fragment>;
+                return <React.Fragment key={usage.id}><div className="ops-table-row"><span><strong>{usageActivityLabel(usage.activity)}</strong><small>{usage.modelName || "模型已移除"}</small><small className={costUnknown ? "usage-review-status" : ""}>{usageStatusLabel(usage)}</small>
+                  <UsageFailureDetails usage={usage} />
+                </span><span><CacheUsageDetails row={usage} /></span><span>{power(usage.chargedMicros, 6)} / {costUnknown ? "待核对" : power(usage.costMicros, 6)}</span><span>{dateTime(usage.createdAt)}{usage.durationMs !== undefined ? <small>耗时 {(usage.durationMs / 1000).toFixed(1)} 秒</small> : null}<small>{usage.requestId || "-"}</small></span></div>{usage.status === "needs_review" ? <UsageReconcileForm userId={item.userId} usage={usage} onResolved={() => { setRetry((value) => value + 1); void reload(); }} /> : null}</React.Fragment>;
               })}</div> : <div className="empty-state compact">该时间范围内没有模型调用</div>}
               {currentDetail.pagination.total > currentDetail.pagination.limit ? <div className="ops-pagination"><button className="secondary" type="button" disabled={offset === 0} onClick={() => { setDetail(null); setOffset(Math.max(0, offset - 20)); }}><ChevronLeft size={14} />上一页</button><span>第 {Math.floor(offset / 20) + 1} / {Math.ceil(currentDetail.pagination.total / 20)} 页</span><button className="secondary" type="button" disabled={!currentDetail.pagination.hasMore} onClick={() => { setDetail(null); setOffset(offset + 20); }}>下一页<ChevronRight size={14} /></button></div> : null}
             </details>

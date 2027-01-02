@@ -819,3 +819,73 @@ test('only a fully mapped assistant branch folds, and no foreign origin can hide
   branch.messages.push({id:'independent',role:'user',content:'另一个问题',createdAt:'2026-01-02'});
   assert.equal(await folded('?messages=1'),undefined);
 });
+
+async function timedOutAttachments(t:TestContext) {
+  const f=await workerFixture(t,'adaptive',1);
+  const {db,id,key,service}=f;
+  const attachmentIds=['file_input_one','file_input_two','file_input_three'];
+  db.attachments.push(...attachmentIds.map((file,i)=>({...scope,id:file,status:'ready' as const,createdAt:'2026-12-31',
+    originalName:file+'.txt',kind:'text' as const,mimeType:'text/plain',storagePath:'unused',size:20,extractedText:'ORIGINAL_FILE_'+i})));
+  await service.direct(scope,id,{operationId:'attachment_timeout_first_submission',text:'请对比三份材料，给出文字结论。',attachmentIds},key);
+  const op=db.chatOperations!.find(row=>row.conversationId===id&&row.workRun)!;
+  await service.resume(scope,key);
+  for(let i=0;i<300&&op.workRun!.state!=='failed';i++)await new Promise(r=>setTimeout(r,10));
+  assert.equal(op.workRun!.state,'failed');
+  assert.equal(op.failure?.code,'model_timeout');
+  assert.equal(f.calls.length,1);
+  return {...f,op,files:db.attachments,task:db.conversations.find(c=>c.id===id)!,attachmentIds};
+}
+
+test('a verified three-file timeout permits one explicit new text generation, without re-upload, rerouting or replay',async t=>{
+  const {service,id,db,key,op,task,attachmentIds,calls,waitForRound}=await timedOutAttachments(t);
+  const detail=await service.task(scope,id);
+  assert.equal(detail.recovery.kind,'retry',detail.recovery.message);
+  assert.ok('attachment' in detail.recovery&&detail.recovery.attachment&&detail.recovery.modelTimeout);
+  assert.equal(detail.recovery.requestId,op.requestId);
+  assert.match(detail.recovery.message,/未扣电力/);
+  assert.equal(db.modelUsageRecords[0].chargedMicros,0);
+  await service.resume(scope,key);
+  assert.equal(calls.length,1);
+  for(const other of [teammate,otherWorkspace])await assert.rejects(service.retryLatest(other,id,op.id,[],key),{status:404});
+  await assert.rejects(service.retryLatest(scope,id,op.id,[],async()=>{throw Error('offline');}),/offline/);
+  const first=structuredClone(op.workRun),oldMessages=structuredClone(task.messages);
+  await service.retryLatest(scope,id,op.id,[],key);
+  await service.retryLatest(scope,id,op.id,[],key);
+  await waitForRound(2);
+  assert.deepEqual(op.workRun,first);
+  assert.deepEqual(task.messages.slice(0,2),oldMessages);
+  assert.equal(calls.length,2);
+  assert.equal(calls[1].model,calls[0].model);assert.equal(calls[1].tools,0);
+  assert.equal(calls[1].options?.longTextGeneration,true);
+  for(let i=0;i<3;i++)assert.equal(calls[1].messages.split('ORIGINAL_FILE_'+i).length,2);
+  assert.doesNotMatch(calls[1].messages,/生成回复时超时|内部问题/);
+  assert.equal(db.attachments.length,3);assert.deepEqual(task.messages.at(-2)?.attachments?.map(a=>a.id),attachmentIds);
+  assert.equal(db.modelUsageRecords.length,2);assert.equal(db.modelUsageRecords[1].status,'success');
+  assert.notEqual(db.modelUsageRecords[1].requestId,op.requestId);
+});
+
+test('both the recovery card and the retry endpoint reject stale, unverified or charged attachment attempts',async t=>{
+  const {service,id,db,key,op,files,task,calls}=await timedOutAttachments(t);
+  const job=op.workRun!,bill=db.modelUsageRecords[0];
+  const blocked=async()=>{
+    const view=await service.task(scope,id);
+    assert.ok(!('attachment' in view.recovery&&view.recovery.attachment));
+    await assert.rejects(service.retryLatest(scope,id,op.id,[],key));
+    assert.equal(calls.length,1);
+  };
+  bill.status='needs_review';await blocked();bill.status='failed';
+  bill.chargedMicros=300;await blocked();bill.chargedMicros=0;
+  bill.reservedMicros=1;await blocked();bill.reservedMicros=0;
+  files[0].workspaceId='wb';await blocked();files[0].workspaceId=scope.workspaceId;
+  files[1].userId='bob';await blocked();files[1].userId=scope.userId;
+  files[1].conversationId='another';await blocked();files[1].conversationId=id;
+  files[2].status='failed';await blocked();files[2].status='ready';
+  const row=db.messages.find(m=>m.id===job.inputMessageId)!;
+  row.content+='changed';await blocked();row.content=job.instruction;
+  const saved=task.projectReplyModelId; task.projectReplyModelId='alpha';await blocked();task.projectReplyModelId=saved;
+  job.steps![0].operation!.execution='unknown';await blocked();job.steps![0].operation!.execution='failed';
+  task.workPauseReason='user_stopped';await blocked();task.workPauseReason='failed';
+  task.messages.push({role:'assistant',content:'late result',createdAt:'now'});await blocked();task.messages.pop();
+  assert.equal(db.chatOperations!.filter(o=>o.workRun).length,1);
+  assert.equal((await service.task(scope,id)).recovery.kind,'retry');
+});

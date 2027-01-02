@@ -1,7 +1,7 @@
 import { modelDisplayName } from './modelDisplay.js';
 import type { Store } from "./db.js";
 import type { CacheUsage, Database, ModelConfig, ModelUsageRecord } from "./types.js";
-import { outputTokenLimit } from "./modelGateway.js";
+import { ModelDeadlineError, ModelRequestError, ModelResponseError, outputTokenLimit } from "./modelGateway.js";
 import { calculateModelPower, contextPricedModel, chargePower, estimateTokenCeiling, MICROS_PER_POWER, powerAccount, releasePower, reservePower } from "./powerBilling.js";
 import { uid } from "./security.js";
 import { effectiveModel } from "./modelPricing.js";
@@ -134,6 +134,19 @@ export function settleBillingRecord(db: Database, scope: BillingScope, usage: Mo
   return row;
 }
 
+// Record only known gateway outcomes, never an exception string or response body.
+function modelCallFailure(error: unknown): ModelUsageRecord['modelFailure'] {
+  if (error instanceof ModelDeadlineError) return 'local_deadline';
+  if (error instanceof ModelResponseError) return 'invalid_response';
+  if (!(error instanceof ModelRequestError)) return;
+  // The transport also uses 408 for an aborted fetch without an HTTP response.
+  if (error.status === 408) return error.transportAborted ? 'response_aborted' : 'upstream_408';
+  if (error.status === 504) return 'upstream_504';
+  if (error.status === 429) return 'rate_limited';
+  if (error.status >= 500) return 'unavailable';
+  if (error.status >= 400) return 'request_rejected';
+}
+
 export async function runBilledModel<T extends { usage?: ModelUsage; finishReason?: import("./modelGateway.js").ModelFinishReason }>(store: Store, params: BillingParams, call: (modelSnapshot: ModelConfig) => Promise<T>): Promise<T> {
   const model = params.featurePrice ? featurePricedModel(params.model, params.featurePrice.multiplier) : effectiveModel(params.model);
   const amountMicros = modelReservationMicros(model, params.input, params.maxOutputTokens);
@@ -187,6 +200,7 @@ export async function runBilledModel<T extends { usage?: ModelUsage; finishReaso
   let result: T;
   try { result = await call(model); }
   catch (error) {
+    const modelFailure = modelCallFailure(error);
     try {
       await store.mutate((db) => {
         const failed = scopedRecord(db, scope);
@@ -194,6 +208,7 @@ export async function runBilledModel<T extends { usage?: ModelUsage; finishReaso
         if(failed.commercial){releaseCommerce(db,failed);failed.commercial.status='released';}
         else if(!failed.sponsorship) releasePower(db, { ...params, amountMicros: failed.reservedMicros ?? 0, holdId:failed.id });
         failed.status = "failed"; failed.reservedMicros = 0; failed.chargedMicros = 0;
+        if (modelFailure) failed.modelFailure = modelFailure;
         failed.durationMs = Date.now() - startedAt; failed.completedAt = new Date().toISOString();
         failed.reviewReason = "upstream_failed_cost_unknown";
       });
@@ -204,6 +219,7 @@ export async function runBilledModel<T extends { usage?: ModelUsage; finishReaso
         const failed = scopedRecord(db, scope);
         if (failed.status !== "pending") return;
         failed.status = "needs_review";
+        if (modelFailure) failed.modelFailure = modelFailure;
         failed.reviewReason = "failure_release_storage_failed";
         failed.durationMs = Date.now() - startedAt;
         failed.completedAt = new Date().toISOString();

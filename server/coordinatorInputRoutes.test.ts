@@ -76,3 +76,17 @@ test('topic HTTP switch is scoped and idempotent, stale tabs never append refusa
  assert.equal(conflict.status,409);assert.equal((await conflict.json()).code,'TOPIC_BUSY');
  assert.equal(f.db.messages.length,1);assert.equal(f.calls,0);assert.equal(f.db.powerLedger.length,0);
 });
+
+test('only an owned failed direct receipt exposes the usage ID instead of the HTTP transport ID',async t=>{
+ const f=await fixture(t),requestId='coord_0123456789abcdefabcd';
+ const failure={code:'internal_error',stage:'tool',outcome:'not_started'};
+ for(const [i,scope] of [owner,{...owner,userId:'ub'},{...owner,workspaceId:'wb'}].entries()){
+  const input=payload('direct_failure_receipt_'+i);
+  f.db.chatOperations!.push({...scope,id:'op_'+i,operationId:input.operationId,requestId,status:'failed',failure} as ChatOperation);
+  const response=await f.post('/tasks/owned-task/messages',input),body=await response.json();
+  assert.equal(body.requestId,i===0?requestId:'req_input_test');
+  if(i===0)assert.deepEqual(body.failure,failure);
+  else assert.doesNotMatch(JSON.stringify(body),/coord_|internal_error/);
+ }
+ assert.equal(f.calls,0);
+});

@@ -27,6 +27,7 @@ export function workflowModelDiagnostic(run:Pick<WorkRun,'workflow'|'steps'|'sta
  if(!failure||failure.stage!=='model')return;
  const summary=unexpectedTools?'模型返回了操作指令，这一步还没有交付正文。':coordinatorRecoveryCopy(failure);
  const next=unexpectedTools?'喵，这一步已停下，需要 ONE 检查模型连接。已取得的资料会保留，你暂时不用补材料。'
+  :failure.code==='model_timeout'?'请先在原对话核对已有结果，避免重复提交。'
   :failure.code==='model_filtered'?'可以调整这一步的写作要求后继续，已有资料会保留。'
   :failure.code==='model_incomplete'&&failure.outcome==='partial'?'可以先看已返回的正文，再从结尾接着写。'
   :'这一步已停下，已有资料会保留。请联系 ONE 检查模型连接。';

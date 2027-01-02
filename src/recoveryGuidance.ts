@@ -5,6 +5,12 @@ import type {TaskRecovery} from './taskRecovery';
  * work, and it never treats a returned document as a completed whole task. */
 export type RecoveryGuidance={completed:string[];step?:string;reason:string;automatic:boolean;statusLabel:string;next:string;actionLabel?:string};
 const clean=(value:unknown,max:number)=>typeof value==='string'?value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g,'').trim().slice(0,max):'';
+export const retryAttachmentLabel='用原附件重新生成';
+export function timeoutGuidance(recovery:TaskRecovery){
+ if(!recovery.modelTimeout)return;
+ if(recovery.kind==='retry'&&recovery.attachment)return (clean(recovery.message,1600)||'没有收到完整回复。原附件已保留。')+'重新生成可能消耗电力。';
+ if(recovery.kind==='support')return '没有收到完整回复。请先核对已有结果，暂时不要重复提交。若仍无结果，请联系管理员核查。';
+}
 export function recoveryGuidance(input:{recovery:TaskRecovery;workflow?:TaskWorkflowView}):RecoveryGuidance {
  const view=taskWorkflowView(input.workflow),kind=input.recovery.kind;
  const current=view?.steps.find(step=>['running','needs_input','failed'].includes(step.state))??view?.steps.find(step=>step.state==='waiting'&&step.waitingFor==='result');
@@ -23,6 +29,8 @@ export function recoveryGuidance(input:{recovery:TaskRecovery;workflow?:TaskWork
  const savedNotion=input.recovery.writeAcknowledged===true&&(kind==='review_notion'||kind==='reconciling');
  const completed=view?.steps.filter(step=>step.state==='completed').map(step=>step.title)??[];
  if(savedNotion&&!completed.includes('保存到 Notion'))completed.push('保存到 Notion');
+ const timeout=timeoutGuidance(input.recovery);
+ if(timeout)return {completed,step:current?.title,statusLabel:'回复超时',reason:timeout,automatic:false,next:''};
  const statusLabel=automatic?'ONE 正在自动恢复':kind==='connection'?'连接恢复后可继续':kind==='input'?'需要你补充资料':kind==='support'?'内部问题，已停止':kind==='review_notion'?(savedNotion?'正文待核对':'保存结果待核对'):kind==='review_local'?'原电脑结果待核对':'本轮已暂停';
  return {completed,step:savedNotion?'核对 Notion 正文':current?.title,statusLabel,
   reason:clean(input.recovery.message,1600),automatic,

@@ -4,7 +4,7 @@ import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import {useFollowLatest} from './useFollowLatest';
 import { MessageMarkdown, ImagePreview, hasInlineImage } from "./MessageMarkdown";
 import { TaskReadAllButton } from './TaskReadAllButton';
-import { remainingResultAttachments } from './taskMessagePresentation';
+import { matchesTimeoutReceipt, remainingResultAttachments } from './taskMessagePresentation';
 import "./things-panel.css";
 import "./personal-methods.css";
 import {MethodDraftContext,MethodsButton,useResultMethods} from './PersonalMethods';
@@ -25,7 +25,7 @@ type Thing = {
   title: string;
   updatedAt: string;
   archived?: boolean;
-  messages: (MessageSourceDetails & { id?: string; role: string; content: string; originalContent?: string; handoffInstruction?: string; imageUrl?: string; attachments?: MessageAttachment[] })[];
+  messages: (MessageSourceDetails & { id?: string; role: string; content: string; requestId?:string; finishReason?:string; originalContent?: string; handoffInstruction?: string; imageUrl?: string; attachments?: MessageAttachment[] })[];
   messagesLoaded?: boolean;
   taskState?: 'active' | 'review' | 'ended' | 'history';
   outcome?: string;
@@ -103,7 +103,7 @@ export function ThingsPanel({
   const category=selectedCategory||'active';
   const [page, setPage] = useState(1);
   const selected = items.find((item) => item.id === selectedId && !item.archived);
-  const {byInput}=indexConversationTurns(selected?.messages??[],turns);
+  const {byInput,timeouts}=indexConversationTurns(selected?.messages??[],turns);
   // Opening a task from chat should reveal its category, not an unrelated empty tab.
   useEffect(() => { if(selected){setCategory(selected.taskState || 'history');setPage(1);setQuery('');} }, [selected?.id,selected?.taskState]);
   // Wait for the first page once. A refresh must not override an explicit tab choice.
@@ -230,13 +230,20 @@ export function ThingsPanel({
               ) : selected.messages.length ? (
                 selected.messages.map((message, index) => {
                   const proposal=message.role==='assistant'&&message.id?renderLocalProposal?.(message.id):null;
+                  // The panel's disclosure already contains the original text.
+                  // Keep every other part of the message, including warnings.
+                  const duplicate=message.id&&matchesTimeoutReceipt(message,timeouts.get(message.id));
+                  const method=message.role==='assistant'&&message.id?methods.render(message.id):null;
+                  if(duplicate&&message.id&&!proposal&&!method&&!message.attachments?.length&&!message.imageUrl&&!message.sources?.length&&
+                    !message.knowledgeDiagnostics&&!message.attachmentWarning&&!message.handoffInstruction&&
+                    !wordReplyIds?.includes(message.id))return null;
                   // A verified delivery replaces the plain-text fallback on this device.
                   const checkedCard=proposal&&message.id?.startsWith('execution_proposal_');
                   return (
                   <Fragment key={message.id || index}>
                   <article className={message.role}>
                     <small>{message.role === "user" ? "你" : "ONE"}</small>
-                    {checkedCard?null:message.role === "assistant" ? (
+                    {checkedCard||duplicate?null:message.role === "assistant" ? (
                       <div className="markdown-body things-assistant-markdown"><MessageMarkdown privateImagesOnly codeTools receiptId={message.id}>{message.content}</MessageMarkdown></div>
                     ) : (
                       <p>{message.originalContent??message.content}</p>
@@ -248,7 +255,7 @@ export function ThingsPanel({
                     {message.role==='assistant'&&message.id?<>
                       {proposal}
                       {wordReplyIds?.includes(message.id)&&<WordReplyDownload taskId={selected.id} messageId={message.id}/>}
-                      {methods.render(message.id)}
+                      {method}
                     </>:null}
                   </article>
                   {message.role==='user'&&message.id?<ConversationTurns turns={byInput.get(message.id)}/>:null}

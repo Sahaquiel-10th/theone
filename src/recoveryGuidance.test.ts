@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {recoveryGuidance} from './recoveryGuidance';
-import {TaskRecoveryGuidance} from './TaskRecoveryGuidance';
+import {CheckTimeoutResult,TaskRecoveryGuidance} from './TaskRecoveryGuidance';
 import type {TaskWorkflowView} from './taskWorkflowView';
 import {taskRecovery} from './taskRecovery';
 
@@ -11,6 +11,28 @@ const workflow:TaskWorkflowView={version:1,phase:'failed',steps:[
  {id:'draft',title:'写好文章',state:'completed',resultAvailable:true},
  {id:'save',title:'保存并核对',state:'failed'},
 ]};
+test('a confirmed timeout names the step once, offers read-back and exposes only a safe copyable reference',()=>{
+ const recovery={kind:'support' as const,message:'请联系 ONE 检查模型连接。',requestId:'work_123',modelTimeout:true as const};
+ const html=renderToStaticMarkup(createElement(TaskRecoveryGuidance,{workflow,recovery,compact:true}));
+ assert.match(html,/已完成.*写好文章.*停在.*保存并核对/);
+ assert.match(html,/回复超时.*没有收到完整回复.*核对已有结果.*work_123.*复制编号/);
+ assert.doesNotMatch(html,/检查模型连接|内部问题|自动恢复|未扣|消耗电力|重新生成|下一步/);
+ let reads=0;
+ const check=renderToStaticMarkup(createElement(CheckTimeoutResult,{onCheck:async()=>{reads++;},disabled:false}));
+ assert.match(check,/type="button".*核对已有结果/);
+ assert.equal(reads,0);
+ const unsafe=renderToStaticMarkup(createElement(TaskRecoveryGuidance,{recovery:{...recovery,requestId:'https://secret.invalid'}}));
+ assert.doesNotMatch(unsafe,/secret|复制编号/);
+});
+
+test('only the approved attachment retry explains use of the original file and possible new charges',()=>{
+ const recovery={kind:'retry' as const,attachment:true as const,modelTimeout:true as const,sourceJobId:'job',requestId:'work_123',message:'未收到完整回复。原附件已保留，无需重新上传。'};
+ const html=renderToStaticMarkup(createElement(TaskRecoveryGuidance,{recovery}));
+ assert.match(html,/原附件.*无需重新上传.*重新生成可能消耗电力.*work_123/);
+ assert.doesNotMatch(html,/自动恢复|没有扣|未扣|检查模型连接/);
+ assert.match(recoveryGuidance({recovery:{...recovery,message:'上次未扣电力。'}}).reason,/上次未扣电力。重新生成可能消耗电力/);
+ assert.doesNotMatch(recoveryGuidance({recovery:{...recovery,kind:'support'}}).reason,/原附件|消耗电力/);
+});
 test('a confirmed write is completed while its remaining stage is named body verification',()=>{
  const recovery={kind:'review_notion' as const,message:'已存入 Notion，但正文核对仍有差异。',writeAcknowledged:true};
  const guide=recoveryGuidance({workflow,recovery});

@@ -3,6 +3,7 @@ import {ChevronRight,Square} from 'lucide-react';
 import {runPhase} from './conversationRuns';
 import {WorkflowSteps} from './TaskWorkflowProgress';
 import {taskWorkflowView,type TaskWorkflowView} from './taskWorkflowView';
+import type {timeoutReceipt} from './taskMessagePresentation';
 
 /** One execution associated with a specific user message. The caller provides
  * public phase/tool labels, never raw model output or invocation arguments. */
@@ -13,6 +14,7 @@ export type ConversationTurn = {
   reportMessageId?:string;
   previousReportMessageIds?:string[];
   handoffMessageId?:string;
+  timeoutReceipt?:ReturnType<typeof timeoutReceipt>;
   title?:string;
   state:string;
   workflow?:TaskWorkflowView;
@@ -34,12 +36,14 @@ export type ConversationTurn = {
 export function indexConversationTurns(messages:{id?:string;role:string;kind?:string}[],turns:ConversationTurn[]){
   const inputs=new Set(messages.filter(m=>m.role==='user'&&m.kind!=='topic').map(m=>m.id));
   const handoffs=new Set<string>(),reports=new Map<string,ConversationTurn[]>();
+  const timeouts=new Map<string,NonNullable<ConversationTurn['timeoutReceipt']>>();
   const byInput=new Map<string,ConversationTurn[]>(),replaced=new Map<string,Set<string>>();
   for(const turn of turns){
     if(!turn.inputMessageId||!inputs.has(turn.inputMessageId))continue;
     const group=byInput.get(turn.inputMessageId)??[];
     group.push(turn);
     byInput.set(turn.inputMessageId,group);
+    if(turn.state==='failed'&&turn.actions&&turn.timeoutReceipt)timeouts.set(turn.timeoutReceipt.id,turn.timeoutReceipt);
     if(!turn.taskId)continue;
     if(turn.handoffMessageId)handoffs.add(turn.handoffMessageId);
     if(turn.reportMessageId&&turn.delivered&&turn.result){
@@ -54,7 +58,7 @@ export function indexConversationTurns(messages:{id?:string;role:string;kind?:st
       replaced.set(messageId,branches);
     }
   }
-  return {byInput,replaced,handoffs,reports};
+  return {byInput,replaced,handoffs,reports,timeouts};
 }
 
 type View=ReturnType<typeof taskWorkflowView>;

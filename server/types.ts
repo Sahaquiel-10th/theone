@@ -125,7 +125,13 @@ export type ExecutionTraceStep = {
   resultPreview: string; durationMs: number;
 };
 
+/** Reviewed, content-free call outcomes. Independent of how the whole turn ended. */
+export const modelCallFailures = [
+  'local_deadline', 'response_aborted', 'upstream_408', 'upstream_504', 'rate_limited',
+  'unavailable', 'request_rejected', 'invalid_response',
+] as const;
 export type ModelUsageRecord = {
+  modelFailure?: typeof modelCallFailures[number];
   /** Server-created local execution identity. Not a price or an authorization. */
   localExecution?: {taskId:string;round:number};
   inputProfile?: import('./oneContext.js').InputProfile;

@@ -309,29 +309,46 @@ test("malformed or contradictory cache counters cannot enter billing", () => {
 test("only explicitly long text-only replies get extra time on either protocol, including the response body", async t => {
   // Exercise startup configuration in isolated module instances without a real network call or a five-minute sleep.
   const previous = process.env.MODEL_REQUEST_TIMEOUT_MS;
-  const load = async (limit?: number): Promise<typeof import('./modelGateway.js')> => {
+  const previousLong = process.env.MODEL_LONG_TEXT_REQUEST_TIMEOUT_MS;
+  const load = async (limit?: number, longLimit?: number): Promise<typeof import('./modelGateway.js')> => {
     try {
       if (limit === undefined) delete process.env.MODEL_REQUEST_TIMEOUT_MS;
       else process.env.MODEL_REQUEST_TIMEOUT_MS = String(limit);
-      return await import(`./modelGateway.js?deadline=${limit}`);
+      if (longLimit === undefined) delete process.env.MODEL_LONG_TEXT_REQUEST_TIMEOUT_MS;
+      else process.env.MODEL_LONG_TEXT_REQUEST_TIMEOUT_MS = String(longLimit);
+      return await import(`./modelGateway.js?deadline=${limit}&long=${longLimit}`);
     } finally {
       if (previous === undefined) delete process.env.MODEL_REQUEST_TIMEOUT_MS;
       else process.env.MODEL_REQUEST_TIMEOUT_MS = previous;
+      if (previousLong === undefined) delete process.env.MODEL_LONG_TEXT_REQUEST_TIMEOUT_MS;
+      else process.env.MODEL_LONG_TEXT_REQUEST_TIMEOUT_MS = previousLong;
     }
   };
   const defaults = await load(), shorter = await load(45_000), longer = await load(420_000);
+  const legacy = await load(150_000), pinned = await load(150_000, 150_000), split = await load(45_000, 210_000);
+  assert.deepEqual(defaults.modelDeadlineSettings(), {standardMs: 150_000, longTextMs: 300_000, legacyDefault: false});
+  assert.deepEqual(legacy.modelDeadlineSettings(), {standardMs: 150_000, longTextMs: 300_000, legacyDefault: true});
+  assert.deepEqual(pinned.modelDeadlineSettings(), {standardMs: 150_000, longTextMs: 150_000, legacyDefault: false});
+  assert.deepEqual(split.modelDeadlineSettings(), {standardMs: 45_000, longTextMs: 210_000, legacyDefault: false});
   const long = { textOnly: true, longTextGeneration: true };
   const tool = { type: 'function' as const, function: { name: 'read_fixture', description: 'test', parameters: { type: 'object' } } };
   t.mock.method(console, 'log', () => {});
   t.mock.method(console, 'error', () => {});
   t.mock.timers.enable({apis:['setTimeout']});
   let deadline: AbortSignal;
+  let completeBody: (payload: object) => void;
   t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
     assert.equal('longTextGeneration' in JSON.parse(String(init.body)), false);
     deadline = init.signal!;
     return new Response(new ReadableStream({
       // The body deliberately stalls after headers without observing the fetch signal.
-      start(controller) { controller.enqueue(new TextEncoder().encode('{')); }
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{'));
+        completeBody = payload => {
+          controller.enqueue(new TextEncoder().encode(JSON.stringify(payload).slice(1)));
+          controller.close();
+        };
+      }
     }));
   });
   for (const protocol of ['openai', 'anthropic'] as const) {
@@ -359,6 +376,23 @@ test("only explicitly long text-only replies get extra time on either protocol, 
     await check(defaults, {...long, timeoutMs: 500}, 500);
     await check(shorter, long, 45_000);
     await check(longer, long, 420_000);
+    await check(legacy, long, 300_000);
+    await check(legacy, {textOnly: true}, 150_000);
+    await check(legacy, {longTextGeneration: true}, 150_000, [tool]);
+    await check(pinned, long, 150_000);
+    await check(split, long, 210_000);
+    await check(split, {textOnly: true}, 45_000);
+
+    const result = legacy.callModelWithTools(model, [{role: 'user', content: '合并三份附件'}], [], 'old-template', long);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    t.mock.timers.tick(150_500);
+    assert.equal(deadline!.aborted, false);
+    completeBody!(protocol === 'openai'
+      ? {choices: [{message: {content: '完整答复'}, finish_reason: 'stop'}]}
+      : {content: [{type: 'text', text: '完整答复'}], stop_reason: 'end_turn'});
+    const answer = await result;
+    assert.equal(answer.content, '完整答复');
+    assert.equal(answer.finishReason, 'stop');
   }
 });
 

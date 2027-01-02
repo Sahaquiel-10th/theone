@@ -4,6 +4,7 @@ import type { Database, ModelConfig } from "./types.js";
 import type { Store } from "./db.js";
 import { affordableDocumentOutput, modelReservationMicros, reconcileInterruptedBilling, resolveBillingReview, runBilledModel, settleBillingRecord,ModelBillingError } from "./modelBilling.js";
 import { publicUsageRecord } from "./serializers.js";
+import { fetchWithTimeout, ModelDeadlineError, ModelRequestError, ModelResponseError } from "./modelGateway.js";
 
 test('document allowance fits existing budget headroom instead of reserving an unaffordable maximum',()=>{
  const f=fixture(),input={messages:[{role:'user',content:'合成长文'}]};
@@ -51,6 +52,31 @@ function fixture() {
   return { store, params, model, db: () => db };
 }
 const usage = { inputTokens: 10, outputTokens: 5, totalTokens: 15, source: "provider" };
+
+test("failed calls keep a reviewed gateway cause without changing the hold, debit or public record", async t => {
+  t.mock.method(globalThis, "fetch", async () => { throw new DOMException("private", "AbortError"); });
+  const aborted = await fetchWithTimeout("https://test.invalid", {}, 150_000).catch(error => error);
+  assert.ok(aborted instanceof ModelRequestError && aborted.transportAborted);
+  for (const [error, expected] of [
+    [new ModelDeadlineError(150_000), "local_deadline"], [aborted, "response_aborted"],
+    [new ModelRequestError(408, "private"), "upstream_408"], [new ModelRequestError(504, "private"), "upstream_504"],
+    [new ModelRequestError(429, "private"), "rate_limited"], [new ModelRequestError(503, "private"), "unavailable"],
+    [new ModelRequestError(400, "private"), "request_rejected"], [new ModelResponseError(), "invalid_response"],
+    [new Error("private 504 timeout"), undefined],
+  ] as const) {
+    const f = fixture();
+    await assert.rejects(runBilledModel(f.store, f.params, async () => { throw error; }), err => err === error);
+    const row = f.db().modelUsageRecords[0];
+    assert.equal(row.modelFailure, expected);
+    assert.equal(row.status, "failed");
+    assert.equal(row.chargedMicros, 0);
+    assert.equal(row.reservedMicros, 0);
+    assert.equal(f.db().powerAccounts[0].balanceMicros, 1_000_000);
+    assert.equal(f.db().powerLedger.length, 0);
+    assert.equal("modelFailure" in publicUsageRecord(row), false);
+    assert.doesNotMatch(JSON.stringify(row), /private/);
+  }
+});
 const scope = (id: string) => ({ usageId: id, workspaceId: "wa", userId: "a" });
 test('tool-call reservations do not count the model prompt twice and keep actual settlement unchanged',async()=>{
  const f=fixture(),input={messages:[{role:'system',cacheScope:'stable',content:f.model.systemPrompt},{role:'user',content:'公开合成任务'}],tools:[]};
