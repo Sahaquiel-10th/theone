@@ -25,7 +25,8 @@ export const oneKeyPresence = new OneKeyPresence(store);
 export const codexGateway = new CodexGateway(store, scope => oneKeyPresence.requireProof(scope), {
   enabled: process.env.ONE_CODEX_GATEWAY_ENABLED === "true",
   baseUrl: process.env.ONE_CODEX_GATEWAY_URL?.trim() || "",
-  modelId: process.env.ONE_CODEX_GATEWAY_MODEL_ID?.trim() || ""
+  modelId: process.env.ONE_CODEX_GATEWAY_MODEL_ID?.trim() || "",
+  approvedModelIds: process.env.ONE_CODEX_GATEWAY_APPROVED_MODEL_IDS?.split(",").map(id=>id.trim()).filter(Boolean)
 });
 if (codexGateway.enabled()) oneKeyPresence.configureCodexGateway(task => codexGateway.prepare(task));
 export const runtimeUpdateCatalog = new RuntimeUpdateCatalog();

@@ -15,13 +15,20 @@ function actual(start:string,end:string,name:string,context:Record<string,unknow
 }
 for(const text of ['为什么一直让我选文件夹？','刚才那篇文章做好了吗？','把这段保存成文档'])test(`local destination does not turn ${text} into an explicit local execution`,async()=>{
  const requests:unknown[]=[],executions:unknown[]=[];
- const send=actual('async function send(event: FormEvent)','async function retryFailedMessage','send',{...uploadDefaults,composeMode:'chat',outputDestination:'local',coordinator:{enabled:true},restoredCoordinatorSubmission:{current:null},content:text,preview:{enabled:true},sendMessage:async(...args:unknown[])=>{requests.push(args);},executeDraft:async(...args:unknown[])=>{executions.push(args);},targetConversation:null,document:{getElementById:()=>null}});
+ const send=actual('async function send(event: FormEvent)','async function retryFailedMessage','send',{...uploadDefaults,composeMode:'chat',outputDestination:'local',coordinator:{enabled:true},restoredCoordinatorSubmission:{current:null},content:text,preview:{enabled:true},sendMessage:async(...args:unknown[])=>{requests.push(args);},executeDraft:async(...args:unknown[])=>{executions.push(args);},targetConversation:null});
  await send({preventDefault(){}});assert.deepEqual(requests,[[text]]);assert.deepEqual(executions,[]);
 });
-test('the explicit execute button still sends an intentional localExecution flag',async()=>{
- const calls:unknown[]=[],context={...noAttachments,preparingExecution:false,executionBusy:false,localDevice:{ready:true,canRequestExecution:true},executionOriginRef:{current:null},pointFromElement:()=>({x:0,y:0}),executionPreparationRef:{current:null},coordinator:{enabled:true},setTakeoverTaskId(){},setPreparingExecution(){},transitionExecutionMode(){},sendMessage:async(...args:unknown[])=>{calls.push(args);return true;},refreshExecutionTasks:async()=>{}};
- const execute=actual('async function executeDraft(','async function sendExecutionMessage','executeDraft',context);
- await execute('create this file',{});assert.deepEqual(calls,[['create this file',true]]);
+test('explicit execution still sends the local flag and tracks acceptance without a pointer or page transition',async()=>{
+ for(const accepted of [true,false]){
+  const calls:unknown[]=[],modes:boolean[]=[];
+  const context={...noAttachments,preparingExecution:false,executionBusy:false,localDevice:{ready:true,canRequestExecution:true},
+   executionPreparationRef:{current:null},coordinator:{enabled:true},setTakeoverTaskId(){},setPreparingExecution(){},
+   setExecutionMode(active:boolean){modes.push(active);},sendMessage:async(...args:unknown[])=>{calls.push(args);return accepted;},refreshExecutionTasks:async()=>{}};
+  const execute=actual('async function executeDraft(','async function sendExecutionMessage','executeDraft',context);
+  await execute('create this file');
+  assert.deepEqual(calls,[['create this file',true]]);
+  assert.deepEqual(modes,accepted?[true]:[true,false]);
+ }
 });
 test('an existing task with a local preference sends its explanatory follow-up to the coordinator, not directly to the computer',async()=>{
  const calls:unknown[]=[],task={id:'task',modelId:'model'};
@@ -36,8 +43,8 @@ test('first-time folder selection is allowed only after an explicit local action
  const base:LocalDeviceReadiness={checkedAt:new Date().toISOString(),ready:false,connected:true,folder:{state:'unselected'},executor:{state:'ready',installedVersion:'0.4.29'},reason:'folder_unselected'};
  for(const value of [base,{...base,connected:false,folder:{state:'unknown'},executor:{state:'unknown'},reason:'offline'},{...base,folder:{state:'denied'},reason:'folder_denied'},{...base,folder:{state:'unavailable'},reason:'folder_unavailable'},{...base,executor:{state:'busy'},reason:'busy'}] as LocalDeviceReadiness[]){
   const calls:unknown[]=[],canRequestExecution=localDeviceCanRequestExecution(value);
-  const execute=actual('async function executeDraft(','async function sendExecutionMessage','executeDraft',{...noAttachments,preparingExecution:false,executionBusy:false,localDevice:{ready:false,canRequestExecution},executionOriginRef:{current:null},pointFromElement:()=>({x:0,y:0}),executionPreparationRef:{current:null},coordinator:{enabled:true},setTakeoverTaskId(){},setPreparingExecution(){},transitionExecutionMode(){},sendMessage:async(...args:unknown[])=>{calls.push(args);return true;},refreshExecutionTasks:async()=>{}});
-  await execute('create a new document',{});assert.equal(calls.length,value===base?1:0);assert.equal(value.ready,false);
+  const execute=actual('async function executeDraft(','async function sendExecutionMessage','executeDraft',{...noAttachments,preparingExecution:false,executionBusy:false,localDevice:{ready:false,canRequestExecution},executionPreparationRef:{current:null},coordinator:{enabled:true},setTakeoverTaskId(){},setPreparingExecution(){},setExecutionMode(){},sendMessage:async(...args:unknown[])=>{calls.push(args);return true;},refreshExecutionTasks:async()=>{}});
+  await execute('create a new document');assert.equal(calls.length,value===base?1:0);assert.equal(value.ready,false);
  }
 });
 test('the real execute button accepts ready coordinator attachments only; existing execution continuation stays restricted',()=>{
@@ -54,19 +61,19 @@ test('the real execute button accepts ready coordinator attachments only; existi
 test('executeDraft defends attachment eligibility before preparation so legacy and unfinished files cannot disappear',async()=>{
  for(const change of [{uploadingAttachments:true},{pendingAttachments:[{id:'file',status:'parsing'}]},{pendingAttachments:[{id:'file',status:undefined}]},{composeMode:'execution'},{coordinator:{enabled:false}},{conversationId:'legacy-task'}]){
   const calls:unknown[]=[],executionPreparationRef={current:null};
-  const context={...noAttachments,pendingAttachments:[{id:'file',status:'ready'}],preparingExecution:false,executionBusy:false,localDevice:{canRequestExecution:true},executionOriginRef:{current:null},pointFromElement:()=>null,executionPreparationRef,coordinator:{enabled:true},setTakeoverTaskId(){},setPreparingExecution(){},transitionExecutionMode(){},setError(){},sendMessage:async(...args:unknown[])=>{calls.push(args);return true;},refreshExecutionTasks:async()=>{},...change};
-  await actual('async function executeDraft(','async function sendExecutionMessage','executeDraft',context)('处理文件',{},change.conversationId);
+  const context={...noAttachments,pendingAttachments:[{id:'file',status:'ready'}],preparingExecution:false,executionBusy:false,localDevice:{canRequestExecution:true},executionPreparationRef,coordinator:{enabled:true},setTakeoverTaskId(){},setPreparingExecution(){},setExecutionMode(){},setError(){},sendMessage:async(...args:unknown[])=>{calls.push(args);return true;},refreshExecutionTasks:async()=>{},...change};
+  await actual('async function executeDraft(','async function sendExecutionMessage','executeDraft',context)('处理文件',change.conversationId);
   assert.deepEqual(calls,[]);assert.equal(executionPreparationRef.current,null);
  }
 });
 test('ready attachments traverse the actual executeDraft and sendMessage closures with exact IDs',async()=>{
  const submissions:Record<string,unknown>[]=[],files=[{id:'owned-image',status:'ready'},{id:'owned-document',status:'ready'}],noop=()=>{};
  const context:Record<string,any>={...noAttachments,reviewTopicDraft:{current:false},restoreContext:{topicId:'',boundTask:null},restoreContextRef:{current:{topicId:'',boundTask:null}},pendingAttachments:files,featurePicker:{close:noop},demo:{enabled:false},currentModel:{kind:'chat'},composeNew:false,draftAgentId:'',featureForNext:[],coordinatorFailedDraft:{current:null},executionPreparationRef:{current:null},currentDraftRef:{current:{content:'处理这两个文件'}},draftModelId:'router',canSearch:false,restoredCoordinatorSubmission:{current:null},setAwaitingExecutionOperationId:noop,setDraftModelId:noop,setContent:noop,setPendingAttachments:noop,setFeatureForNext:noop,setError:noop,setPreviewHome:noop,setHasSubmittedChat:noop,
-  coordinator:{enabled:true,state:{pending:null,boundTask:null},submit:async(input:Record<string,unknown>,onQueued:()=>void)=>{onQueued();submissions.push(input);return input.operationId;}},preparingExecution:false,executionBusy:false,localDevice:{canRequestExecution:true},executionOriginRef:{current:null},pointFromElement:()=>null,setTakeoverTaskId:noop,setPreparingExecution:noop,transitionExecutionMode:noop,refreshExecutionTasks:async()=>{}};
+  coordinator:{enabled:true,state:{pending:null,boundTask:null},submit:async(input:Record<string,unknown>,onQueued:()=>void)=>{onQueued();submissions.push(input);return input.operationId;}},preparingExecution:false,executionBusy:false,localDevice:{canRequestExecution:true},setTakeoverTaskId:noop,setPreparingExecution:noop,setExecutionMode:noop,refreshExecutionTasks:async()=>{}};
  context.sendMessage=actual('async function sendMessage(','async function send(event: FormEvent)','sendMessage',context);
- await actual('async function executeDraft(','async function sendExecutionMessage','executeDraft',context)('处理这两个文件',{});
+ await actual('async function executeDraft(','async function sendExecutionMessage','executeDraft',context)('处理这两个文件');
  assert.equal(submissions.length,1);assert.equal(submissions[0].localExecution,true);assert.deepEqual(submissions[0].attachmentIds,['owned-image','owned-document']);assert.equal(submissions[0].outputDestination,undefined);
- Object.assign(context,{projects:{enabled:true},modelPreference:{getSnapshot:()=>({phase:'ready'})},methodCommands:{current:null},outputDestination:'chat',notionWriteRequested:()=>false,document:{getElementById:()=>null}});
+ Object.assign(context,{projects:{enabled:true},modelPreference:{getSnapshot:()=>({phase:'ready'})},methodCommands:{current:null},outputDestination:'chat',notionWriteRequested:()=>false});
  await context.sendMessage('分析这两个附件');
  assert.deepEqual(submissions[1].attachmentIds,['owned-image','owned-document']);
  assert.equal(submissions[1].assistantOnly,undefined);
@@ -77,7 +84,7 @@ test('ready attachments traverse the actual executeDraft and sendMessage closure
 test('only an exact user-restored local retry retains its execute intent; editing it into a question does not',async()=>{
  for(const changed of ['','text','topic']){
   const calls:unknown[]=[],executions:unknown[]=[],original={operationId:'original-operation',text:'create the original document',localExecution:true,modelId:'model',attachmentIds:[],featureIds:[],webSearch:false};
-  const context={...uploadDefaults,composeMode:'chat',outputDestination:'local',coordinator:{enabled:true,state:{boundTask:null}},restoreContext:{topicId:changed==='topic'?'another-topic':''},restoredCoordinatorSubmission:{current:original},coordinatorRestoredLocalIntent,content:changed==='text'?'Why did the previous task stop?':original.text,draftModelId:'model',pendingAttachments:[],featureForNext:[],canSearch:false,localDevice:{canRequestExecution:true},preview:{enabled:true},sendMessage:async(...args:unknown[])=>{calls.push(args);},executeDraft:async(...args:unknown[])=>{executions.push(args);},targetConversation:null,document:{getElementById:()=>null}};
+  const context={...uploadDefaults,composeMode:'chat',outputDestination:'local',coordinator:{enabled:true,state:{boundTask:null}},restoreContext:{topicId:changed==='topic'?'another-topic':''},restoredCoordinatorSubmission:{current:original},coordinatorRestoredLocalIntent,content:changed==='text'?'Why did the previous task stop?':original.text,draftModelId:'model',pendingAttachments:[],featureForNext:[],canSearch:false,localDevice:{canRequestExecution:true},preview:{enabled:true},sendMessage:async(...args:unknown[])=>{calls.push(args);},executeDraft:async(...args:unknown[])=>{executions.push(args);},targetConversation:null};
   await actual('async function send(event: FormEvent)','async function retryFailedMessage','send',context)({preventDefault(){}});
   assert.equal(executions.length,changed?0:1);assert.equal(calls.length,changed?1:0);
  }
@@ -90,9 +97,9 @@ function layeredExecution(options:{fail?:boolean;edit?:string;uploading?:boolean
  const context={
   view:'chat',preparingExecution:false,executionBusy:false,localDevice:{canRequestExecution:true},
   uploadingAttachments:options.uploading,pendingAttachments:main.attachments,composeMode:'chat',coordinator:{enabled:true},
-  executionOriginRef:{current:null},pointFromElement:()=>null,executionPreparationRef:{current:null},user:{id:'user'},
+  executionPreparationRef:{current:null},user:{id:'user'},
   currentDraftRef:{current:main},setPreparingExecution(){},setPreparingConversationId(){},setTakeoverTaskId(){},
-  setSelectedExecutionId(){},transitionExecutionMode(){},setError(value:string){errors.push(value);},
+  setSelectedExecutionId(){},setExecutionMode(){},setError(value:string){errors.push(value);},
   chatSubmission:async()=> 'same-operation',stoppedExecutionIdsRef:{current:new Set()},rememberExecution(){},
   setThingDrafts(update:(old:Record<string,string>)=>Record<string,string>){drafts=update(drafts);},
   setContent(value:string){main.content=value;},loadThingMessages:async()=>{},
@@ -104,11 +111,11 @@ function layeredExecution(options:{fail?:boolean;edit?:string;uploading?:boolean
   },
  };
  const execute=actual('async function executeDraft(','async function sendExecutionMessage','executeDraft',context);
- return {main,calls,errors,get drafts(){return drafts;},run:()=>execute(drafts.a,{},'a','task')};
+ return {main,calls,errors,get drafts(){return drafts;},run:()=>execute(drafts.a,'a','task')};
 }
 
 test('task-local execution does not inspect, submit or clear an identical main draft with ready or uploading attachments',async()=>{
- assert.match(source,/onExecuteDraft=\{[^}]*executeDraft\(text,source,id,'task'\)/);
+ assert.match(source,/onExecuteDraft=\{[^}]*executeDraft\(text,id,'task'\)/);
  for(const uploading of [false,true]){
   const f=layeredExecution({uploading});
   await f.run();

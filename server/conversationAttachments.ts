@@ -34,6 +34,7 @@ export function restoreConversationMessages(conversation: Pick<Conversation, "id
       ...(message.kind ? {kind: message.kind} : {}),
       finishReason: message.finishReason,
       rejectedSubmission: message.rejectedSubmission,
+      ...(message.role==='assistant'&&message.projectSources?.length?{projectSources:message.projectSources}:{}),
       sources: message.sources, modelId: message.modelId, createdAt: message.createdAt,
       knowledgeDiagnostics: message.knowledgeDiagnostics, attachmentWarning: message.attachmentWarning, requestId: message.requestId,
       attachments: message.attachmentIds?.flatMap(id => {

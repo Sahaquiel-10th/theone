@@ -9,7 +9,7 @@ export interface UseFluidPanelsOptions extends FluidPanelInputs {
   onAutoCollapse?: (kind: FluidPanelKind) => void;
 }
 
-/** Three-minute panel visibility; the surface owns its separate eye handoff timer. */
+/** Panel visibility and result reading time are independent of the eye handoff. */
 export function useFluidPanels(options: UseFluidPanelsOptions) {
   const latest = useRef(options);
   latest.current = options;
@@ -45,11 +45,13 @@ export function useFluidPanels(options: UseFluidPanelsOptions) {
   useEffect(() => {
     if (!options.enabled) announced.current = { activity: '', local: '' };
     else {
-      if (!options.activitySignal) announced.current.activity = '';
-      if (!options.localSignal) announced.current.local = '';
+      if (!(options.activityLive ?? options.activitySignal)) announced.current.activity = '';
+      if (!options.localSignal && !options.localWorkRound) announced.current.local = '';
     }
     controller.current?.setInputs(options);
-  }, [options.enabled, options.compact, options.hasActivity, options.activitySignal, options.localSignal, options.activityProtected, options.localProtected, options.activityReported, options.quietActivity, options.quietLocal]);
+  }, [options.enabled, options.compact, options.hasActivity, options.activityLive, options.activitySignal,
+    options.localSignal, options.localWorkRound, options.localWorkReveal, options.localWorkFinished,
+    options.activityProtected, options.localProtected, options.activityReported, options.quietActivity, options.quietLocal]);
 
   const toggle = useCallback((kind: FluidPanelKind) => controller.current?.toggle(kind), []);
   const open = useCallback((kind: FluidPanelKind) => controller.current?.open(kind), []);

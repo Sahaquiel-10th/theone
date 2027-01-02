@@ -44,7 +44,7 @@ export function ExecutionUsage({task}:{task:LocalTask}){
       <p>只统计这件事可核实的本机用量，含后续修改，不含其他对话和调度。</p>
       {usage.preparationCalls>0?<p>整理执行要求 {usage.preparationCalls} 次</p>:null}
       {usage.executionCalls>0?<p>{codex?'Codex':'本机文件工具'}调用模型 {usage.executionCalls} 次</p>:null}
-      {codex&&usage.gatewayThisRound?<p>本轮 Codex 通过 ONE 计费。</p>:null}
+      {codex&&usage.gatewayThisRound?<p>本轮 Codex 通过 ONE 计费。{usage.roundModelNames?.length?'本轮使用 '+usage.roundModelNames.join('、')+'。':''}</p>:null}
       {usage.released>0?<p>{usage.released} 次调用未扣费。</p>:null}
       {usage.reservedMicros?<p>暂时预留 {power(usage.reservedMicros)}，未计入已结算金额。</p>:null}
       {usage.reviewing||usage.unknown?<p>用量待核对，不用重新执行任务。{help}</p>:null}

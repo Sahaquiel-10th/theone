@@ -1,15 +1,16 @@
-import {useCallback,useEffect,useMemo,useRef,useState,type ReactNode} from 'react';
-import {Archive,ArrowLeft,ArrowUpRight,Check,ChevronDown,ChevronRight,Ellipsis,Folder,FolderOpen,FolderPlus,History,MessageSquare,MessagesSquare,PanelLeft,PenLine,Pin,Plus,Search,SquarePen,X} from 'lucide-react';
+import {useCallback,useEffect,useId,useLayoutEffect,useMemo,useRef,useState,type ReactNode} from 'react';
+import {Archive,ArrowLeft,ArrowUpRight,Check,ChevronDown,ChevronRight,Ellipsis,Folder,FolderOpen,FolderPlus,History,MessageSquare,MessagesSquare,PenLine,Pin,Plus,Search,SquarePen,X} from 'lucide-react';
 import {SettingsDialog} from './SettingsControls';
 import type {api as Api} from './oneApi';
 import SessionManager from './SessionManager';
-import {ProjectFolder,ProjectFolderButton} from './ProjectFolder';
+import {ProjectFolder,ProjectFolderDialog} from './ProjectFolder';
 import {createFolderProject,UnconfirmedProjectCreation} from './projectFolderApi';
 import {saveProjectChatChange,type ChatChange} from './projectChatChange';
 import {useProjectSessions} from './useProjectSessions';
 import {buildDirectory,type Directory,type Project,type ProjectChat,type ProjectEntry} from './projectDirectory';
-import {windowsFolderHint} from './folderPickerHint';
+import {projectFileUse,projectFolderProblem,windowsFolderHint} from './folderPickerHint';
 import './project-workspace.css';
+import {ComposerMenu} from './ComposerMenu';
 
 type Page={kind:'assistant'|'all'|'history'|'sessions'}|{kind:'project';id:string}|{kind:'chat';id:string;fromSessions?:boolean};
 type Topic={mainId:string;topicId?:string;latestMessageId?:string};
@@ -166,7 +167,11 @@ export function useProjectWorkspace(api:typeof Api,enabled:boolean,revision:stri
     if(editor?.kind==='rename'){const p=index.projects.get(editor.id);if(p)change(p,{name});else setError('项目已变化，请关闭后重新打开。');return;}
     if(editor?.kind!=='create')return;
     write(async current=>{
-      const {project}=await createFolderProject(api,name);
+      const {project}=await createFolderProject(api,name).catch(error=>{
+        // A lost receipt must still take the user to the list, never another picker.
+        if(error instanceof UnconfirmedProjectCreation)throw error;
+        throw new Error(projectFolderProblem(error,'create').message);
+      });
       setDirectory(old=>({...old,projects:[project,...old.projects.filter(v=>v.id!==project.id)]}));
       if(!current())return;
       if(editor.join){
@@ -194,19 +199,52 @@ export function useProjectWorkspace(api:typeof Api,enabled:boolean,revision:stri
 }
 type Space=ReturnType<typeof useProjectWorkspace>;
 
+// Keep the currently open item reachable even when it came from search.
+function railRows<T extends {id:string}>(rows:T[],limit:number,currentId?:string){
+  const visible=rows.slice(0,limit);
+  if(currentId&&rows.length>limit&&!visible.some(row=>row.id===currentId)){
+    const current=rows.find(row=>row.id===currentId);
+    if(current)visible[limit-1]=current;
+  }
+  return visible;
+}
+
 export function ProjectRail({space:s,active,home,tools}:{space:Space;active:boolean;home:()=>void;tools:ReactNode}){
-  const [folded,fold]=useState<string[]>([]);
-  const toggle=(id:string)=>fold(old=>old.includes(id)?old.filter(v=>v!==id):[...old,id]);
-  const [expandedProjects,expand]=useState<string[]>([]);
-  const currentId=s.project?.id;
-  useEffect(()=>{
-    if(!currentId)return;
-    expand(old=>old.includes(currentId)?old:[...old,currentId]);
-    fold(old=>old.filter(v=>v!=='@projects'));
-  },[currentId,s.selected?.id]);
+  const tree=useRef<HTMLDivElement>(null);
+  const [recentOpen,setRecentOpen]=useState(true);
+  const [projectsOpen,setProjectsOpen]=useState(true);
   const parent=active&&s.project&&!s.project.legacyId?s.project:undefined;
-  const recent=s.index.recent.slice(0,4);
-  const chat=(c:ProjectChat)=><button type="button" key={c.id} aria-current={active&&s.selected?.id===c.id||undefined} title={c.title} onClick={()=>s.open(c.id)}><MessageSquare/><span>{c.title}</span></button>;
+  const currentId=parent?.id;
+  const selectedId=active?s.selected?.id:undefined;
+  const [expandedProjects,expand]=useState<string[]>(()=>currentId?[currentId]:[]);
+  const [recentSelection,setRecentSelection]=useState<string>();
+  const fromRecent=!!selectedId&&recentSelection===selectedId;
+  useLayoutEffect(()=>{
+    if(!fromRecent)setRecentSelection(undefined);
+    // A shortcut in Recents shouldn't undo a deliberate folder collapse.
+    if(currentId&&!fromRecent){
+      expand(old=>old.includes(currentId)?old:[...old,currentId]);
+      setProjectsOpen(true);
+    }
+    if(!currentId&&!selectedId)return;
+    // Reveal after expanding for navigation. Manual folds must not jump to the other copy.
+    const frame=requestAnimationFrame(()=>{
+      tree.current?.querySelector('button[aria-current=true]')?.scrollIntoView({block:'nearest',inline:'nearest'});
+    });
+    return ()=>cancelAnimationFrame(frame);
+  },[currentId,selectedId,fromRecent]);
+  const projects=railRows(s.index.list,8,currentId);
+  // Recency is independent of the folder tree. Mark just one copy as current.
+  const recent=s.index.recent.filter(c=>!c.coordinatorMain).slice(0,4);
+  const inProject=!!currentId&&projectsOpen&&expandedProjects.includes(currentId);
+  const markRecent=recentOpen&&(!inProject||fromRecent)&&recent.some(c=>c.id===selectedId);
+  const chat=(c:ProjectChat,project?:Project)=>{
+    const name=project?.name||(c.folderId&&s.index.projects.get(c.folderId)?.name);
+    const label=[!project&&'最近对话',name,c.title].filter(Boolean).join(' · ');
+    const selected=c.id===selectedId&&(project?!markRecent:markRecent);
+    return <button type="button" key={c.id} aria-current={selected||undefined} aria-label={label} title={c.title}
+      onClick={()=>{setRecentSelection(project?undefined:c.id);s.open(c.id);}}><MessageSquare/><span>{c.title}</span></button>;
+  };
   const current=(kind:Page['kind'])=>active&&s.page.kind===kind?'page':undefined;
   return <>
     <div className="fluid-rail-top">
@@ -216,31 +254,40 @@ export function ProjectRail({space:s,active,home,tools}:{space:Space;active:bool
       <button type="button" aria-label="全部项目" title="全部项目" className="one-project-compact" aria-current={current('all')} onClick={()=>s.go({kind:'all'})}><Folder/><span>项目</span></button>
       {tools}
     </div>
-    <div className="fluid-rail-tasks one-project-tree" aria-label="项目和最近对话">
-      {recent.length>0&&<><div className="directory-label"><button type="button" aria-expanded={!folded.includes('@recent')} onClick={()=>toggle('@recent')}>最近对话<ChevronDown/></button></div>
-        {!folded.includes('@recent')&&recent.map(chat)}</>}
-      <div className="directory-label"><button type="button" aria-expanded={!folded.includes('@projects')} onClick={()=>toggle('@projects')}>项目<ChevronDown/></button>
-        <button type="button" aria-label="查找所有项目" title="查找所有项目" onClick={()=>s.go({kind:'all'})}><Search/></button>
-        <button type="button" aria-label="新建项目" title="新建项目" onClick={()=>s.edit({kind:'create'})}><Plus/></button>
+    <div className="fluid-rail-tasks one-project-tree" ref={tree} role="navigation" aria-label="项目和最近对话">
+      <div className="directory-label">
+        <button type="button" aria-expanded={recentOpen} onClick={()=>setRecentOpen(!recentOpen)}><ChevronDown aria-hidden="true"/>最近对话</button>
       </div>
-      {!folded.includes('@projects')&&s.index.list.map(p=>{
+      {recentOpen&&<div className="directory-items directory-recent">
+        {recent.length?recent.map(c=>chat(c)):<small>{s.loading?'正在读取…':'暂无最近对话'}</small>}
+      </div>}
+      <div className="directory-label">
+        <button type="button" aria-expanded={projectsOpen} onClick={()=>setProjectsOpen(!projectsOpen)}><ChevronDown aria-hidden="true"/>项目</button>
+        <button type="button" className="directory-create" aria-label="新建项目" title="新建项目" disabled={s.busy} onClick={()=>s.edit({kind:'create'})}>
+          <FolderPlus aria-hidden="true"/>新建
+        </button>
+      </div>
+      {projectsOpen&&<div className="directory-items directory-projects">
+      {projects.map(p=>{
         const expanded=expandedProjects.includes(p.id);
-        return <div key={p.id} className="directory-node">
+        const chats=railRows(p.chats,6,selectedId);
+        return <div key={p.id} className="directory-node" data-expanded={expanded}>
           <div><button type="button" aria-expanded={expanded} title={expanded?'收起项目':'展开项目'} aria-label={(expanded?'收起':'展开')+p.name} onClick={()=>expand(old=>old.includes(p.id)?old.filter(v=>v!==p.id):[...old,p.id])}>{expanded?<ChevronDown/>:<ChevronRight/>}</button>
           <button type="button" aria-current={active&&s.page.kind==='project'&&s.project?.id===p.id||undefined} title={p.name} onClick={()=>s.go({kind:'project',id:p.id})}>{p.pinned?<Pin/>:<Folder/>}<span>{p.name}</span></button>
           <button type="button" title="在项目中新建对话" aria-label={'在'+p.name+'中新建对话'} disabled={s.busy} onClick={()=>s.createChat(p)}><Plus/></button></div>
-          {expanded&&<section>{p.chats.slice(0,6).map(chat)}{p.chats.length>6?<button type="button" onClick={()=>s.go({kind:'project',id:p.id})}>查看全部 {p.chats.length} 段</button>:!p.chats.length?<small>点 + 开始对话</small>:null}</section>}
+          {expanded&&<section>{chats.map(c=>chat(c,p))}{p.chats.length>chats.length?<button type="button" aria-label={'查看「'+p.name+'」的全部对话'} onClick={()=>s.go({kind:'project',id:p.id})}>查看全部 {p.chats.length} 段</button>:!p.chats.length?<small>点 + 开始对话</small>:null}</section>}
         </div>;
       })}
-      <button type="button" onClick={()=>s.go({kind:'all'})}><PanelLeft/><span>全部项目 · {s.index.list.length}</span></button>
-      {!!s.index.history.length&&<button type="button" onClick={()=>s.go({kind:'history'})}><History/><span>历史项目 · {s.index.history.length}</span></button>}
-
+      {!projects.length&&!s.loading&&<small>点 + 新建项目</small>}
+      {s.index.list.length>projects.length&&<button type="button" title="查找所有项目和对话" aria-current={active&&s.page.kind==='all'||undefined} onClick={()=>s.go({kind:'all'})}><Search/><span>更多项目</span></button>}
+      {!!s.index.history.length&&<button type="button" aria-current={active&&s.page.kind==='history'||undefined} onClick={()=>s.go({kind:'history'})}><History/><span>历史项目</span></button>}
+      </div>}
     </div>
   </>;
 }
 
 export function ProjectHome({space:s,name}:{space:Space;name:string}){
-  const last=s.index.recent[0];
+  const last=s.index.recent.find(c=>!c.coordinatorMain);
   return <div className="project-welcome">
     <div className="one-awake-eye" aria-hidden="true"><i/></div>
     <h1>{name?name+'，':''}今天想做点什么？</h1>
@@ -262,6 +309,14 @@ function ProjectDirectory({space:s}:{space:Space}){
   </section>;
 }
 
+function chatTime(value:string){
+  const date=new Date(value),now=new Date();
+  if(isNaN(date.getTime()))return '';
+  return date.toDateString()===now.toDateString()
+    ?date.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})
+    :date.toLocaleDateString('zh-CN',{year:date.getFullYear()===now.getFullYear()?undefined:'numeric',month:'numeric',day:'numeric'});
+}
+
 function ChatActions({space:s,chat}:{space:Space;chat:ProjectChat}){
   return <button type="button" className="project-chat-actions" aria-haspopup="dialog" disabled={s.busy}
     title="对话操作" aria-label={'管理对话「'+chat.title+'」'} onClick={()=>s.edit({kind:'actions',chat})}>
@@ -279,20 +334,25 @@ export function ProjectPages({space:s,thread,home}:{space:Space;thread:ReactNode
 
     </div>}
     {(page.kind==='all'||page.kind==='history')&&<ProjectDirectory space={s}/>}
-    {page.kind==='project'&&p&&<section className="project-index">
-      <header><button type="button" onClick={()=>s.go({kind:p.legacyId?'history':'all'})}><ArrowLeft/>{p.legacyId?'历史项目':'全部项目'}</button><button type="button" onClick={()=>s.go({kind:'sessions'},p.id)}><Search/>查找会话</button></header>
-      <header><h1><FolderOpen/>{p.name}</h1>{!p.legacyId&&<>
-        <button type="button" title="重命名" aria-label="重命名" onClick={()=>s.edit({kind:'rename',id:p.id})}><PenLine/></button>
-        <button type="button" aria-pressed={!!p.pinned} disabled={s.busy} onClick={()=>s.change(p,{pinned:!p.pinned})}><Pin/>{p.pinned?'取消置顶':'置顶'}</button></>}</header>
+    {page.kind==='project'&&p&&<section className="project-index project-overview">
+      <div className="project-trail"><button type="button" onClick={()=>s.go({kind:p.legacyId?'history':'all'})}><ArrowLeft/>{p.legacyId?'历史项目':'全部项目'}</button></div>
+      <header className="project-title"><h1>{p.name}</h1>
+        {!p.legacyId&&<ComposerMenu kind="options" label="项目操作" disabled={s.busy} trigger={<Ellipsis/>}>
+          <button type="button" onClick={()=>s.edit({kind:'rename',id:p.id})}><PenLine/>重命名项目</button>
+          <button type="button" onClick={()=>s.change(p,{pinned:!p.pinned})}><Pin/>{p.pinned?'取消置顶':'置顶项目'}</button>
+        </ComposerMenu>}
+      </header>
       {!p.legacyId&&<ProjectFolder key={p.id} api={s.api} projectId={p.id}/>}
-      <header><h2>对话</h2><button type="button" disabled={s.busy} className="one-project-primary" onClick={()=>s.createChat(p)}><Plus/>新对话</button></header>
+      <header className="project-thread-head"><h2>对话 <small>{p.chats.length}</small></h2>
+        {!!p.chats.length&&<button title="查找项目对话" aria-label="查找项目对话" type="button" onClick={()=>s.go({kind:'sessions'},p.id)}><Search/></button>}
+        <button type="button" disabled={s.busy} className="one-project-primary" onClick={()=>s.createChat(p)}><Plus/>新对话</button></header>
       <div className="project-rows">{p.chats.map(c=><div className="project-chat-row" key={c.id}>
         <button type="button" title={c.title} onClick={()=>s.open(c.id)}>
-          <MessageSquare/><span>{c.title}</span><small>{new Date(c.updatedAt).toLocaleDateString()}</small>
+          <MessageSquare/><span>{c.title}</span><time dateTime={c.updatedAt} title={new Date(c.updatedAt).toLocaleString()}>{chatTime(c.updatedAt)}</time>
         </button>
         <ChatActions space={s} chat={c}/>
       </div>)}
-        {!p.chats.length&&<p>在这里开始第一段对话，或从已有对话中点「加入项目」。</p>}</div>
+        {!p.chats.length&&<p>点「新对话」，开始这个项目的第一段对话。</p>}</div>
     </section>}
     {page.kind==='chat'&&selected&&<div className="project-dialogue">
       <header>
@@ -300,9 +360,8 @@ export function ProjectPages({space:s,thread,home}:{space:Space;thread:ReactNode
         {p?<button type="button" className="project-breadcrumb" title={p.name} onClick={()=>s.go({kind:'project',id:p.id})}><Folder/><span>{p.name}</span><ChevronRight/></button>:
           !page.fromSessions&&<button type="button" title="会话管理器" onClick={()=>s.go({kind:'sessions'})}><ArrowLeft/><MessagesSquare/>会话</button>}
         <strong title={selected.title}>{selected.title}</strong>
-        {p&&!p.legacyId&&<ProjectFolderButton key={p.id} open={s.folderOpen} setOpen={s.setFolderOpen} api={s.api} projectId={p.id} name={p.name}/>}
+        {p&&!p.legacyId&&s.folderOpen&&<ProjectFolderDialog key={p.id} onClose={()=>s.setFolderOpen(false)} api={s.api} projectId={p.id} name={p.name}/>}
         {!selected.folderId&&<button type="button" className="project-move" aria-label="加入项目" title="加入项目" onClick={()=>s.startMove(selected.id)}><FolderPlus/><span>加入项目</span></button>}
-        <button type="button" aria-label={p?'在当前项目新建对话':'新对话'} title="新对话" disabled={s.busy} onClick={()=>s.createChat(p)}><SquarePen/></button>
         <ChatActions space={s} chat={selected}/>
       </header>{thread}
     </div>}
@@ -312,19 +371,23 @@ export function ProjectPages({space:s,thread,home}:{space:Space;thread:ReactNode
 
 function ProjectForm({space:s,rename}:{space:Space;rename?:Project}){
   const [name,setName]=useState(rename?.name??'');
+  const note=useId();
   const hint=windowsFolderHint();
   const valid=!!name.trim();
   return <form className="project-form" onSubmit={event=>{event.preventDefault();if(!s.busy&&(!rename||valid))s.save(name.trim());}}>
+    {!rename&&<div className="project-folder-intro" id={note}>
+      <strong>这个项目放在哪个文件夹？</strong>
+      <p>{projectFileUse}</p>
+    </div>}
     <label>项目名称{!rename&&<small>可选</small>}
-      <input type="text" data-dialog-focus name="name" autoComplete="off" placeholder={rename?'输入项目名称':'默认使用文件夹名称'} value={name}
+      <input type="text" data-dialog-focus={rename?true:undefined} name="name" autoComplete="off" placeholder={rename?'输入项目名称':'不填就用文件夹名'} value={name}
         onChange={event=>setName(event.target.value)} disabled={s.busy} required={!!rename} maxLength={48}/>
     </label>
     {rename?<button type="submit" disabled={!valid||s.busy}>{s.busy?'正在保存…':'保存'}</button>:<>
-      <button type="submit" className="create-from-folder" disabled={s.busy}>
-        <FolderOpen size={20}/>{s.busy?'等待选择文件夹…':'选择本机文件夹'}<ChevronRight size={16}/>
+      <button type="submit" className="create-from-folder" data-dialog-focus aria-describedby={note} disabled={s.busy}>
+        <FolderOpen size={20}/>{s.busy?'正在等你选择…':'选择文件夹'}<ChevronRight size={16}/>
       </button>
-      <p role="status">{s.busy?'请在电脑弹出的窗口中选择或新建文件夹。点「取消」即可返回，不会创建项目。':
-        '选择或新建一个文件夹，允许 ONE 按要求读写其中的文件。这个项目里的所有对话共用它。'}</p>
+      {s.busy&&<p role="status">在弹出的窗口里选择或新建文件夹。选好后会自动创建项目，点「取消」可返回。</p>}
       {hint&&<p>{hint}</p>}
     </>}
   </form>;
@@ -346,6 +409,9 @@ function ChatNameForm({space:s,chat}:{space:Space;chat:ProjectChat}){
 function ChatActionsList({space:s,chat}:{space:Space;chat:ProjectChat}){
   return <div className="settings-choice-list project-chat-options">
     <p>{chat.title}</p>
+    {chat.folderId&&<button type="button" disabled={s.busy} onClick={()=>{s.edit(undefined);s.createChat(s.index.projectFor(chat))}}>
+      <SquarePen size={16}/>在当前项目新建对话
+    </button>}
     <button type="button" disabled={s.busy} onClick={()=>s.edit({kind:'rename-chat',chat})}>
       <PenLine size={16}/>重命名对话
     </button>
@@ -361,14 +427,14 @@ function ChatActionsList({space:s,chat}:{space:Space;chat:ProjectChat}){
 function ProjectDestinationList({space:s,editor:e}:{space:Space;editor:Editor&{kind:'move'}}){
   const folderId=e.subject?.folderId;
   if(!e.topic&&e.subject?.localMoveLocked)return <div className="settings-choice-list project-chat-options">
-    <p>这段对话已经用过本机文件夹，保留在原处才能接着执行。你可以选取消息，带到其他项目继续聊。</p>
+    <p>ONE 在这段对话里用过原项目的文件夹，整段对话不能移走。你可以选几条消息，带到其他项目继续聊。</p>
     <button type="button" disabled={s.busy} onClick={()=>s.go({kind:'sessions'},'',e.id)}>
       <MessagesSquare size={16}/>选取消息到新对话
     </button>
   </div>;
   return <div className="settings-choice-list project-chat-options">
-    {s.index.main?.id===e.id?<p>将当前话题的文字加入项目。原对话、附件和执行记录留在助理里。</p>:
-      <p>「{e.subject?.title}」的对话记录会一起移动，本机文件保留在原处。</p>}
+    {s.index.main?.id===e.id?<p>把这次聊天的文字带到项目里。附件和工作记录会留在 ONE 助理。</p>:
+      <p>「{e.subject?.title}」的聊天记录会一起移动，电脑上的文件仍在原处。</p>}
     <button type="button" disabled={s.busy} onClick={()=>s.edit({kind:'create',join:e.id,topic:e.topic,subject:e.subject})}>
       <FolderPlus size={16}/>新建项目
     </button>

@@ -65,6 +65,6 @@ export function AppearanceSettings({ profile, onSave }: {
         <span className="one-appearance-description">{scene.description}</span>
       </label>)}
     </fieldset>
-    <p className="one-appearance-feedback" role={error ? "alert" : "status"}>{pending ? "保存中…" : error || notice || "本机执行时会暂时转黑，结束后回到你选择的外观。"}</p>
+    <p className="one-appearance-feedback" role={error ? "alert" : "status"}>{pending ? "保存中…" : error || notice}</p>
   </section>;
 }

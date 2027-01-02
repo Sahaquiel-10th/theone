@@ -7,6 +7,7 @@
 .one-project-folder button:disabled{opacity:.6;cursor:wait}
 
 .one-project-folder .project-folder-header{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;min-height:22px}
+.one-project-folder .project-folder-header strong{overflow-wrap:anywhere}
 .one-project-folder .project-folder-header small[role=status]{margin:0}
 .one-fluid-workspace .project-index .one-project-folder>button{border:1px solid var(--fluid-line,currentColor);background:color-mix(in srgb,var(--fluid-input) 66%,transparent);padding:8px 12px}
 .one-fluid-workspace .one-project-folder{margin:0;background:var(--fluid-hover);border-color:var(--fluid-line)}

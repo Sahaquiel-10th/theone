@@ -71,3 +71,17 @@ test('a list of tasks only passes through the usage collection once',()=>{
   assert.equal(executionUsageByTask(db,scope,tasks).size,1);
   assert.equal(scans,1);
 });
+
+test('only matching successful calls in this round show a frozen public work model name',()=>{
+  const matching={localExecution:{taskId:task.id,round:1},modelNameSnapshot:'Astra'};
+  const records=[
+    usage({...matching}),usage({...matching,id:'b'}),
+    usage({...matching,modelNameSnapshot:'Pending',status:'pending'}),
+    usage({...matching,modelNameSnapshot:'Someone else',workspaceId:'elsewhere'}),
+    usage({...matching,modelNameSnapshot:'Another member',userId:'other'}),
+    usage({modelNameSnapshot:'Previous round'}),
+  ];
+  const s=executionUsageByTask({modelUsageRecords:records},scope,[task]).get(task.id);
+  assert.deepEqual(s?.roundModelNames,['Astra']);
+  assert.doesNotMatch(JSON.stringify(s),/private-model|Pending|Another|Someone|Previous/);
+});

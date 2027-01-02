@@ -41,7 +41,7 @@ export function homeSettingsDistance(root:HTMLElement):number|null {
  const presence=root.querySelector('.studio-assistant .studio-presence');
  if(!presence)return null;
  const probe=root.cloneNode(false) as HTMLElement;
- probe.classList.remove('studio-open','studio-idle','studio-things','studio-discover','studio-focused','execution-shell','coordinator-preview','coordinator-task-open','coordinator-tools-open');
+ probe.classList.remove('studio-open','studio-idle','studio-things','studio-discover','studio-focused','coordinator-preview','coordinator-task-open','coordinator-tools-open');
  probe.classList.add('studio-idle');
  Object.assign(probe.style,{position:'fixed',inset:'0',visibility:'hidden',pointerEvents:'none',viewTransitionName:'none'});
  probe.setAttribute('aria-hidden','true');probe.inert=true;

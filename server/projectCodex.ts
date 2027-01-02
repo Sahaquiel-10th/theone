@@ -52,7 +52,7 @@ const owns=(item:Pick<ExecutionDeviceScope,'workspaceId'|'userId'>,scope:Executi
 export class ProjectCodexError extends Error {
   constructor(readonly code:string,message:string,readonly status=409,readonly uncertain=false){super(message);}
 }
-const unavailable=()=>new ProjectCodexError('PROJECT_CODEX_UNAVAILABLE','这台电脑暂时无法通过 ONE 使用 Codex，本次未发送。请检查本机设置和启动器更新，也可以切换到「仅讨论」。',428);
+const unavailable=()=>new ProjectCodexError('PROJECT_CODEX_UNAVAILABLE','这台电脑暂时无法通过 ONE 使用 Codex，本次未发送。请到「设置 → 这台电脑」检查连接，并确认启动器已更新，也可以切换到「聊天形态」。',428);
 const uncertain=()=>new ProjectCodexError('PROJECT_CODEX_UNCONFIRMED','还未确认这次提交的状态，请先刷新原对话核对，暂时不要重复发送。',409,true);
 const roundChanged=()=>new ExecutionRoundChangedError('continue');
 function parseInput(value:unknown):Input {
@@ -136,7 +136,7 @@ function ready(value:LocalDeviceReadiness){
 function requireTransport(db:Database,scope:Scope,deps:Dependencies,socket:object|undefined){
   const {deviceId,installationId}=scope;
   if(!socket||deps.presence.readinessConnectionToken(deviceId,installationId)!==socket)throw new ExecutionContinuationError('offline');
-  if(!deps.gatewayReady(db))throw new ProjectCodexError('PROJECT_CODEX_UNAVAILABLE','ONE 的执行通道暂不可用，本次未发送给 Codex。请稍后再试，或切换到「仅讨论」。',428);
+  if(!deps.gatewayReady(db))throw new ProjectCodexError('PROJECT_CODEX_UNAVAILABLE','工作模型暂不可用，本次未发送。请在设置中重新选择，或切换到聊天形态。',428);
   if(!deps.presence.supportsProjectCodex(deviceId,installationId))throw unavailable();
   if(deps.presence.readinessBusy(deviceId,installationId))throw new ExecutionContinuationError('busy');
   if(availablePowerMicros(db,scope.workspaceId,scope.userId)<=0)throw new ProjectCodexError('POWER_REQUIRED',companyWorkspace(db,scope.workspaceId)
@@ -182,10 +182,10 @@ async function submitOnce(deps:Dependencies,scope:Scope,input:Input,requestId:st
   project(db,scope);
   const duplicate=replay(db,scope,hash);
   if(duplicate)return duplicate;
-  if(asksForDiscussion(content))throw new ProjectCodexError('PROJECT_DISCUSSION_ONLY','这条消息只需讨论。请切换到「仅讨论」发送，未调用本机工具。',400);
+  if(asksForDiscussion(content))throw new ProjectCodexError('PROJECT_DISCUSSION_ONLY','这条消息只需讨论。请切换到「聊天形态」发送，还没有处理文件。',400);
   // A prior Notion save is neither a lock on this conversation nor a grant
   // for the local runtime. A new write must use ONE's own reviewed route.
-  if(notionDestinationRequested(content))throw new ProjectCodexError('PROJECT_NOTION_DESTINATION','请在「项目内」菜单选择 Notion 并确认保存位置。本次未写入，也未发送给 Codex。',400);
+  if(notionDestinationRequested(content))throw new ProjectCodexError('PROJECT_NOTION_DESTINATION','请点输入框的「＋」，选择 Notion 并确认保存位置。本次未写入，也未发送给 Codex。',400);
   const previous=priorExecution(db,scope,input);
   const socket=deps.presence.readinessConnectionToken(deviceId,installationId);
   requireTransport(db,scope,deps,socket);
@@ -247,7 +247,7 @@ async function submitOnce(deps:Dependencies,scope:Scope,input:Input,requestId:st
     // append a synthetic assistant answer for a queued native operation.
     (d.chatOperations??=[]).push({id:operationRecordId(scope),workspaceId,userId,operationId,requestId,conversationId,
       payloadHash:hash,status:'completed',projectCodex:{taskId:task.id,round,noteBinding:notes?.binding},createdAt:timestamp,updatedAt:timestamp});
-    appendExecutionEvent(d,{id:uid('exe'),workspaceId,userId,taskId:task.id,kind:'status',text:'正在连接本机 Codex…',createdAt:timestamp});
+    appendExecutionEvent(d,{id:uid('exe'),workspaceId,userId,taskId:task.id,kind:'status',text:'正在连接 Codex…',createdAt:timestamp});
     d.auditLogs.push({id:uid('aud'),workspaceId,actorUserId:userId,action:continuation?'execution.codex.continued':'execution.codex.created',
       targetType:'execution_task',targetId:task.id,details:{conversationId,round},requestId,createdAt:timestamp});
     return {taskId:task.id,replayed:false,task:structuredClone(task)};

@@ -10,7 +10,7 @@ import "./personal-methods.css";
 import {MethodDraftContext,MethodsButton,useResultMethods} from './PersonalMethods';
 import type {MethodTarget} from './personalMethodActions';
 import { transferStateLabel } from "./noviceUx";
-import { ArrowLeft, ChevronLeft, ChevronRight, Search, Zap } from "lucide-react";
+import { ArrowLeft, ArrowUp, ArrowDownRight, ChevronLeft, ChevronRight, Search, Zap } from "lucide-react";
 import { ActionMenu } from './ActionMenu';
 import { privateImageUrl } from './coordinatorMessage';
 import {MessageSources,type MessageSourceDetails} from './MessageSources';
@@ -64,7 +64,7 @@ export function ThingsPanel({
 }: {
   turns?:ConversationTurn[];
   wordReplyIds?:string[];
-  inline?:{useReply?:(id:string,text:string)=>void;extras?:ReactNode;tools?:ReactNode;blocked:boolean;localLabel:string;prepareLocal?:()=>void;empty?:ReactNode};
+  inline?:{inputRef?:React.RefObject<HTMLTextAreaElement|null>;replyId?:string;useReply?:(id:string,text:string)=>void;extras?:ReactNode;tools?:ReactNode;blocked:boolean;localLabel:string;prepareLocal?:()=>void;empty?:ReactNode};
   one?: ReactNode;
   items: Thing[];
   selectedId: string;
@@ -115,7 +115,8 @@ export function ThingsPanel({
   const pages = Math.max(1, Math.ceil(found.length / 10)),
     current = Math.min(page, pages);
   const draft = drafts[selectedId] || "";
-  const input=useRef<HTMLTextAreaElement>(null);
+  const ownInput=useRef<HTMLTextAreaElement>(null);
+  const input=inline?.inputRef??ownInput;
   const draftState=useRef({id:selected?.id,draft});draftState.current={id:selected?.id,draft};
   const methodTarget:MethodTarget={
     taskId:selected?.id,draft,projectChat:!!inline,
@@ -255,7 +256,11 @@ export function ThingsPanel({
                     {message.role==='assistant'&&message.id?<>
                       {proposal}
                       {inline?.useReply&&message.content.trim()&&!message.id.startsWith('execution_')&&
-                        <button type="button" className="project-use-reply" onClick={()=>inline.useReply?.(message.id!,message.content)}>交给 Codex</button>}
+                        <button type="button" className="project-use-reply" disabled={sending.includes(selected.id)}
+                          aria-pressed={inline.replyId===message.id} title="先确认要做什么，再开始处理文件" aria-controls="one-project-send"
+                          onClick={()=>{setErrors(old=>({...old,[selected.id]:''}));inline.useReply?.(message.id!,message.content)}}>
+                          <ArrowDownRight size={14} aria-hidden/>{inline.replyId===message.id?'已选这条回复':'按这条回复做'}
+                        </button>}
                       {wordReplyIds?.includes(message.id)&&<WordReplyDownload taskId={selected.id} messageId={message.id}/>}
                       {method}
                     </>:null}
@@ -303,7 +308,7 @@ export function ThingsPanel({
                   aria-label={inline?"给当前对话发消息":"继续对话"}
                   aria-invalid={Boolean(coordinatorInputFeedback(draft))||undefined}
                   aria-describedby={coordinatorInputHint(draft)?'one-task-input-length':undefined}
-                  placeholder={inline?"告诉我，你想做什么":"继续对话…"}
+                  placeholder={inline?.replyId?"想做成什么？比如「整理成一份 Excel 表格」":inline?"告诉我，你想做什么":"继续对话…"}
                   value={draft}
                   disabled={sending.includes(selected.id) || selected.messagesLoaded === false}
                   onChange={(event) =>
@@ -326,10 +331,11 @@ export function ThingsPanel({
                 <div className="things-compose-actions">
                 <button
                   id={inline?"one-project-send":"one-things-send"}
+                  aria-label={inline?sending.includes(selected.id)?"正在发送":sendLabel:undefined} title={inline?sendLabel:undefined}
                   type="submit"
                   disabled={inline?.blocked || !draft.trim() || sending.includes(selected.id) || selected.messagesLoaded === false}
                 >
-                  {sending.includes(selected.id) ? "正在发送…" : sendLabel}
+                  {inline&&sendLabel==="发送"?<ArrowUp size={19} aria-hidden/>:sending.includes(selected.id) ? "正在发送…" : sendLabel}
                 </button>
                 {onExecuteDraft ? <button className="things-compose-execute" type="button" disabled={(!draft.trim()&&!inline?.prepareLocal)||executionDisabled||executionPreparing||sending.includes(selected.id)||selected.messagesLoaded===false} onClick={event=>{if(inline?.prepareLocal){inline.prepareLocal();return;}const inputError=coordinatorInputFeedback(draft);if(inputError){setErrors(old=>({...old,[selected.id]:inputError}));return;}setErrors(old=>({...old,[selected.id]:''}));void onExecuteDraft(selected.id,draft,event.currentTarget).catch(e=>setErrors(old=>({...old,[selected.id]:e instanceof Error?e.message:'执行未确认，草稿已保留'})));}}><Zap size={14} aria-hidden="true"/><span>{inline?.localLabel||"本机执行"}</span></button> : null}
                 </div>

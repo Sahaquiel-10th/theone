@@ -25,10 +25,10 @@ main.one-fluid-workspace.one-shell.one-studio .one-settings-dialog.fluid-work-la
 /* Once the glass has separated, the contents behave like compact tools.
    Group each work item, keep its action attached, and reserve the eye shoulder. */
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=true] :is(.fluid-activity-panel,.fluid-local-panel) {
-  gap:0;padding:70px 22px 20px;line-height:1.55;
+  gap:0;padding:60px 20px 16px;line-height:1.55;
 }
 main.one-fluid-workspace.one-shell.one-studio :is(.fluid-activity-panel,.fluid-local-panel)>.fluid-panel-heading {
-  position:absolute;top:16px;left:76px;right:20px;min-height:32px;padding:0;border:0;font-size:18px;font-weight:680;
+  position:absolute;top:14px;left:68px;right:20px;min-height:32px;padding:0;border:0;font-size:16px;font-weight:600;
 }
 main.one-fluid-workspace.one-shell.one-studio :is(.fluid-activity-panel,.fluid-local-panel)>.fluid-panel-heading>button {
   width:28px;min-width:28px;min-height:28px;height:28px;padding:5px;border:1px solid var(--fluid-line);background:var(--fluid-input);
@@ -81,13 +81,27 @@ main.one-fluid-workspace.one-shell.one-studio .fluid-rail-tasks>button {display:
 main.one-fluid-workspace.one-shell.one-studio .fluid-rail-tasks>button>span {grid-column:1;grid-row:1/3;color:var(--fluid-accent);align-self:start;line-height:1.5;}
 main.one-fluid-workspace.one-shell.one-studio .fluid-rail-tasks>button>strong {grid-column:2;font-size:11px;line-height:1.5;font-weight:550;}
 main.one-fluid-workspace.one-shell.one-studio .fluid-rail-tasks>button>small {grid-column:2;margin:0;font-size:10px;line-height:1.4;}
-main.one-fluid-workspace.one-shell.one-studio .fluid-rail-bottom {padding-top:8px;border-top:1px solid color-mix(in srgb,var(--fluid-frame-muted) 18%,transparent);}
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=true] .fluid-rail-bottom {padding-top:8px;border-top:1px solid color-mix(in srgb,var(--fluid-frame-muted) 18%,transparent);}
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=true] .fluid-rail[data-projects=true] .fluid-rail-top {
+  padding-bottom:8px;border-bottom:1px solid color-mix(in srgb,var(--fluid-frame-muted) 18%,transparent);
+}
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=true] .fluid-rail[data-projects=true] :is(.fluid-rail-top,.fluid-rail-bottom)>button {
+  padding-inline:15px 10px;gap:11px;
+}
+/* Keep the rings inside their scrolling viewports, even at the first/last row. */
+main.one-fluid-workspace.one-shell.one-studio :is(.fluid-rail,.fluid-panel-content) :is(button,a,summary):focus-visible {
+  outline:2px solid var(--fluid-focus);outline-offset:-2px;
+}
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-material="optical"][data-fluid-scene] .fluid-rail [aria-current="page"]:focus-visible {
+  outline-color:var(--fluid-on-accent);
+}
 
 /* Titles occupy the shoulder beside the logo; information starts beneath them.
    One scroll region follows real content rather than nesting several lists. */
-main.one-fluid-workspace.one-shell.one-studio :is(.fluid-activity-panel,.fluid-local-panel)>.fluid-panel-heading>h2 {margin:0;color:var(--fluid-ink);font-size:18px;font-weight:680;line-height:1.35;letter-spacing:-.025em;}
+main.one-fluid-workspace.one-shell.one-studio :is(.fluid-activity-panel,.fluid-local-panel)>.fluid-panel-heading>h2 {margin:0;color:var(--fluid-ink);font-size:16px;font-weight:600;line-height:1.35;letter-spacing:-.01em;}
 main.one-fluid-workspace.one-shell.one-studio .fluid-panel-content {display:flex;flex-direction:column;gap:8px;flex:1 1 auto;min-width:0;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;}
 main.one-fluid-workspace.one-shell.one-studio .fluid-panel-content>* {flex-shrink:0;}
+main.one-fluid-workspace.one-shell.one-studio .fluid-panel-content>.fluid-runtime-notices:empty {display:none;}
 main.one-fluid-workspace.one-shell.one-studio .fluid-panel-content>.task-transfer-rail {flex:none;height:auto;max-height:none;overflow:visible;}
 main.one-fluid-workspace.one-shell.one-studio .fluid-panel-content>.fluid-feature-runs {flex:none;max-height:none;overflow:visible;}
 main.one-fluid-workspace.one-shell.one-studio .fluid-panel-content>.execution-disclosure {flex:none;overflow:visible;}

@@ -1,0 +1,57 @@
+/* Use the existing fluid surface as the only container. */
+.fluid-activity-panel .project-notices{display:grid;gap:14px;min-width:0;color:var(--fluid-ink);--activity-action-width:28px}
+.fluid-activity-panel .project-notices section{min-width:0;margin:0;padding:0}
+.fluid-activity-panel .project-notices h3{
+  display:flex;align-items:baseline;gap:6px;font-size:12px;line-height:18px;font-weight:580;
+  margin:0 0 2px;color:var(--fluid-muted)
+}
+.fluid-activity-panel .project-notices h3 span{font-size:11px;font-variant-numeric:tabular-nums}
+.fluid-activity-panel .work-activity-row{
+  display:flex;align-items:center;min-width:0;border-radius:12px;
+  transition:background 140ms ease;
+}
+.fluid-activity-panel .work-activity-row:hover,.fluid-activity-panel .work-activity-row:focus-within {background:var(--fluid-hover)}
+.fluid-activity-panel .work-activity-row button{
+  background:none;color:inherit;border:0;padding:7px 0;margin:0;min-width:0;height:auto;min-height:40px;
+  font:inherit;text-align:left;border-radius:10px;cursor:pointer
+}
+.fluid-activity-panel .work-activity-row button:focus-visible{outline:2px solid var(--fluid-focus,var(--fluid-ink));outline-offset:-2px}
+.fluid-activity-panel .work-activity-row button:active{background:var(--fluid-hover)}
+.fluid-activity-panel .work-activity-link{flex:1;display:grid;align-items:center;grid-template-columns:15px minmax(0,1fr);gap:8px}
+.fluid-activity-panel .work-activity-link:has(>svg:last-child){grid-template-columns:15px minmax(0,1fr) var(--activity-action-width)}
+.fluid-activity-panel .work-activity-link strong{
+  display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:13px;font-weight:590;line-height:20px
+}
+.fluid-activity-panel .work-activity-link small{
+  display:flex;align-items:center;font-size:11px;color:var(--fluid-muted);line-height:18px;flex-wrap:wrap;overflow-wrap:anywhere
+}
+.fluid-activity-panel .work-activity-link small span{max-width:44%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fluid-activity-panel .work-activity-link small span::after{content:'·';margin:0 5px}
+.fluid-activity-panel .work-activity-link>svg:first-child{align-self:start;margin-top:2px;color:var(--fluid-muted)}
+.fluid-activity-panel [data-group=action] .work-activity-link>svg:first-child{
+  color:var(--fluid-ink)
+}
+.fluid-activity-panel [data-group=action] h3{color:var(--fluid-ink)}
+.fluid-activity-panel .work-activity-row button.work-activity-dismiss{display:grid;place-items:center;color:var(--fluid-muted);flex:0 0 var(--activity-action-width)}
+.fluid-activity-panel .work-activity-dismiss:hover{background:var(--fluid-hover);color:var(--fluid-ink)}
+.fluid-activity-panel .work-activity-link>svg:last-child{color:var(--fluid-muted);justify-self:center}
+[data-fluid-desktop=false] .fluid-activity-panel .project-notices{--activity-action-width:40px}
+/* The glint follows the cut in the metal. Its centre and radius come from
+   the same geometry as the glass, independent of the button's hit area. */
+.one-fluid-trigger:is([data-fluid-trigger=activity],[data-fluid-trigger=local])::after{
+  content:"";position:absolute;inset:0;pointer-events:none;
+  background:radial-gradient(circle at calc(50% + var(--entry-center)) 50%,
+    transparent calc(var(--entry-radius) - 3px),var(--fluid-accent) calc(var(--entry-radius) - 1px),transparent var(--entry-radius));
+  mask-image:linear-gradient(transparent 21%,black 50%,transparent 79%);
+  opacity:calc(var(--entry-rest,0) * var(--glint,0));
+}
+.one-fluid-trigger[aria-expanded=false][data-executing=true]{--glint:.58}
+.one-fluid-trigger[aria-expanded=false][data-reminder=true]{--glint:.82}
+@media(hover:hover){
+  .one-fluid-trigger[aria-expanded=false]:hover{--glint:1}
+}
+@media(prefers-reduced-motion:no-preference){
+  .one-fluid-trigger[aria-expanded=false]::after{transition:opacity 150ms ease-out}
+  .fluid-activity-panel[data-open=true] [data-group=working] .work-activity-link>.lucide-loader-circle{animation:one-work-turn 1.8s linear infinite}
+}
+@keyframes one-work-turn{to{transform:rotate(1turn)}}

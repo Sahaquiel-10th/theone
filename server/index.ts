@@ -130,6 +130,7 @@ import { runtimeUpdateWasCompleted } from "./runtimeUpdate.js";
 import { installKeyPresenceWatch } from "./keyPresenceWatch.js";
 import { OneKeyPresenceError } from "./oneKeyPresence.js";
 import { codexGateway, managedExecutorDistribution } from "./runtime.js";
+import { installWorkModelRoutes } from './workModelPreference.js';
 import { installCodexGatewayRoutes } from "./codexGateway.js";
 import {assertLocalDeviceReadinessScope,createLocalDeviceReadiness,installLocalDeviceReadinessRoute,localDeviceReadinessScope} from './localDeviceReadiness.js';
 
@@ -275,6 +276,7 @@ async function persistGeneratedImage(params: { imageUrl?: string; workspaceId: s
 }
 
 const keyAuth = [auth(jwtSecret), requireOneKeySession] as const;
+installWorkModelRoutes(app, codexGateway, store, keyAuth);
 installActivationRoutes(app, keyAuth, new OneActivation(store));
 installKeyPresenceWatch(app, keyAuth, oneKeyPresence);
 app.get("/factory", (_req, res) => {
@@ -1137,7 +1139,7 @@ async function projectCodexResponse(req:express.Request,res:express.Response,inp
   try{
     const result=await submitProjectCodex({
       store,presence:oneKeyPresence,connector:connectorService,knowledge:knowledgeService,uploadDir,
-      gatewayReady:db=>codexGateway.configured(db),
+      gatewayReady:db=>codexGateway.configured(db,scope),
       inspect:device=>localDeviceReadiness.inspect(device,{fresh:true}),
       verify:()=>confirmKeyBeforeModel(req),
       assertActive:operationId=>executionPreparationStops.assertActive({...scope,operationId}),

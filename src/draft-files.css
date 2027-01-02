@@ -2,7 +2,7 @@
   display:inline-flex; flex:none; align-items:center; gap:5px; padding:0; position:relative;
   font:inherit; font-size:11px; color:inherit; border:none; background:none; cursor:pointer;
 }
-.draft-files-trigger::after { content:""; position:absolute; inset:-8px -5px; }
+.studio-compose-tools-left .draft-files-trigger::after { content:""; position:absolute; inset:-8px -5px; }
 .draft-files-trigger:hover { color:var(--fluid-ink,#17232e); }
 @media (max-width:650px) { .studio-compose-tools-left .draft-files-trigger span { display:none; } }
 dialog.draft-files {

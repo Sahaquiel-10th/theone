@@ -1,0 +1,75 @@
+.one-progress-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 5px;
+  min-width: 0;
+  color: var(--fluid-ink);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.one-progress-detail .one-progress-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fluid-muted);
+  font-size: 12px;
+}
+.one-progress-detail ol {
+  display: grid;
+  gap: 3px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  color: var(--fluid-muted);
+  font-size: 12px;
+}
+.one-progress-detail :is(li,.one-progress-now) {
+  display: grid;
+  grid-template-columns: 15px minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+}
+.one-progress-detail :is(li,.one-progress-now)>svg {margin-top: 3px}
+.one-progress-detail .one-progress-now {font-weight: 560; overflow-wrap: anywhere}
+.one-progress-detail .one-progress-now i {
+  width: 7px;
+  height: 7px;
+  box-sizing: border-box;
+  margin: 6px auto 0;
+  background: var(--fluid-accent);
+  border: 1px solid var(--fluid-muted);
+  border-radius: 50%;
+}
+.one-progress-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 5px;
+}
+.one-progress-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 4px 8px;
+  background: var(--fluid-input);
+  color: var(--fluid-ink);
+  border: 1px solid var(--fluid-line);
+  border-radius: 9px;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.one-progress-actions button:hover {background: var(--fluid-hover); border-color: var(--fluid-muted)}
+.one-progress-actions button:focus-visible {outline: 2px solid var(--fluid-focus); outline-offset: -2px}
+[data-fluid-desktop=false] .one-progress-actions button {min-height: 40px}
+@media (max-height: 700px) {
+  .one-progress-detail {gap: 3px}
+}
+@media (max-height: 640px) {
+  [data-fluid-desktop=true] .one-progress-detail ol li:not(:last-child) {display: none}
+}

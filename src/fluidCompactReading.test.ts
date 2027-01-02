@@ -36,7 +36,8 @@ test('compact chat replaces the hidden skin with a readable surface for the enti
   const compact = css.split('[data-fluid-desktop="false"] .fluid-canvas > .studio-assistant {')[1]?.split('}')[0];
   assert.ok(compact);
   assert.match(compact, /background:\s*var\(--fluid-material\) linear-gradient\(var\(--fluid-surface-top\), var\(--fluid-material\)\)/);
-  for (const scene of ['[data-fluid-scene="graphite"]', '[data-fluid-scene="silver"]', '.execution-shell[data-fluid-material="optical"][data-fluid-scene]']) {
+  assert.doesNotMatch(css + scenes, /\.execution-shell/);
+  for (const scene of ['[data-fluid-scene="graphite"]', '[data-fluid-scene="silver"]']) {
     const colors = scenes.split(scene + ' {')[1]?.split('}')[0];
     assert.ok(colors, scene);
     for (const text of ['ink','muted']) for (const surface of ['material','surface-top']) {

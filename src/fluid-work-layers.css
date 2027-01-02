@@ -22,5 +22,4 @@ main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer>header .s
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer>header .settings-icon-button.settings-close-button:hover{border-color:var(--fluid-focus,var(--fluid-line));background:var(--fluid-hover);color:var(--fluid-ink);}
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer>.settings-dialog-body{flex:1 1 auto;min-width:0;min-height:0;padding:16px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--fluid-line) transparent}
 main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer::backdrop{background:#172c3926;backdrop-filter:blur(3px)}
-main.one-fluid-workspace.one-shell.one-studio.execution-shell .fluid-formal-work-layer::backdrop{background:#040c1266}
 @media(prefers-reduced-motion:reduce){main.one-fluid-workspace.one-shell.one-studio .fluid-formal-work-layer[open]{animation:none}}

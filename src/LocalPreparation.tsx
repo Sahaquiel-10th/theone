@@ -10,6 +10,7 @@ type Props = {
   disabled?:boolean;
   onReady?:(button:HTMLButtonElement)=>void;
   readyLabel?:string;
+  readyNote?:string;
   onSettings?:()=>void;
   existingTarget?:string;
   hideWhenReady?:boolean;
@@ -18,7 +19,7 @@ type Props = {
 
 /** Embed in the original task or composer. Only the parent knows whether
  * the ready button should focus the draft, start or continue that task. */
-export function LocalPreparation({api,disabled,onReady,readyLabel='继续这件事',onSettings,existingTarget,hideWhenReady,projectSetup}:Props) {
+export function LocalPreparation({api,disabled,onReady,readyLabel='继续这件事',readyNote,onSettings,existingTarget,hideWhenReady,projectSetup}:Props) {
   const readiness=useLocalDeviceReadiness(api);
   const active=useRef<AbortController|null>(null);
   const [pending,setPending]=useState('');
@@ -37,7 +38,7 @@ export function LocalPreparation({api,disabled,onReady,readyLabel='继续这件�
   if(projectSetup&&!pending){
     const device=readiness.status==='confirmed'?readiness.value:undefined;
     if(!device?.connected||!['ready','unselected'].includes(device.folder.state))return null;
-    if(device.executor.state==='ready')return <small role="status">本机已就绪</small>;
+    if(device.executor.state==='ready')return null;
   }
   async function act(button:HTMLButtonElement) {
     if(disabled||active.current)return;
@@ -53,16 +54,16 @@ export function LocalPreparation({api,disabled,onReady,readyLabel='继续这件�
       if(active.current===controller){active.current=null;setPending('');}
     }
   }
-  const message=pending||(ready&&!onReady?'这台电脑已就绪。请核对原要求后再发送。':
+  const message=pending||(ready&&readyNote!==undefined?readyNote:ready&&!onReady?'这台电脑已就绪。请核对原要求后再发送。':
     result==='checkAgain'&&view.action==='folder'&&!existingTarget?'还没确认项目文件夹。请先检查电脑上的选择窗口。':
     result==='checkAgain'&&view.action==='install'?'下载结果尚未确认。请先检查电脑上的提示。':view.message);
   return <div className="local-preparation" data-mode={pending?'pending':view.action}>
-    <span className="local-preparation-note" role="status">{message}</span>
+    {message&&<span className="local-preparation-note" role="status">{message}</span>}
     {!pending&&view.action!=='checking'&&<div className="local-preparation-actions">
       {(!ready||onReady)?<button type="button" disabled={disabled} onClick={event=>void act(event.currentTarget)}>
         {checkBeforeSetup?'重新检查':ready?readyLabel:view.label}
       </button>:null}
-      {view.settings&&onSettings?<button type="button" onClick={onSettings}>本机设置</button>:null}
+      {view.settings&&onSettings?<button type="button" onClick={onSettings}>电脑设置</button>:null}
     </div>}
   </div>;
 }

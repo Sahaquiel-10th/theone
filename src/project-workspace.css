@@ -25,21 +25,66 @@ main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=true] .fluid-ra
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=true] .fluid-rail[data-projects=true] :is(.fluid-rail-top,.fluid-rail-bottom){gap:2px}
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=true] .fluid-rail[data-projects=true] button{min-height:clamp(31px,4.2vh,41px);height:auto;flex-shrink:0;border-radius:10px;padding-block:5px}
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=true][data-sidebar-open=true] .one-project-compact{display:none}
-main.one-fluid-workspace.one-shell.one-studio .fluid-rail .one-project-tree{border-block:1px solid #a8b9c533;gap:1px;padding:5px 0 8px;scrollbar-color:#8799a766 transparent}
+/* The fixed groups own the dividers. The tree alone reserves space for the eye. */
+main.one-fluid-workspace.one-shell.one-studio .fluid-rail .one-project-tree{border:0;gap:1px;padding:0;scrollbar-color:color-mix(in srgb,var(--fluid-frame-muted) 38%,transparent) transparent;overscroll-behavior:contain}
 main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=true] .fluid-rail .one-project-tree button{
-  display:flex;align-items:center;gap:8px;flex:0 0 auto;height:clamp(28px,3.6vh,34px);min-height:28px;padding:3px 7px;border-radius:8px;
+  display:flex;align-items:center;gap:8px;flex:0 0 auto;height:var(--rail-item-height);min-height:28px;padding:3px 7px;border-radius:8px;
   color:var(--fluid-frame-ink);font:inherit;font-size:12px;white-space:nowrap;overflow:hidden;min-width:0;text-align:left;
 }
-main.one-fluid-workspace.one-shell.one-studio .fluid-rail .one-project-tree button[aria-current=true]{background:#ffffff18}
 main.one-fluid-workspace.one-shell.one-studio .fluid-rail .one-project-tree svg{width:14px;height:14px;flex:0 0 14px}
+/* A long project never scrolls either section's toggle out of reach. */
+.one-project-tree{container:directory / size;--rail-item-height:clamp(28px,3.6vh,34px)}
+.one-project-tree .directory-items{
+  display:flex;flex-direction:column;min-width:0;gap:1px;overflow:auto;overflow-x:hidden;
+  min-height:0;scrollbar-width:thin;overscroll-behavior:contain
+}
+.one-project-tree .directory-projects{flex:1 1 0;min-height:var(--rail-item-height)}
+.one-project-tree .directory-recent{flex:0 0 auto;max-height:calc(100% - 80px)}
+@container directory (max-height:298px){
+  .directory-recent:has(~ .directory-projects .directory-node){max-height:calc(3 * var(--rail-item-height) + 2px)}
+}
+@container directory (max-height:245px){
+  .directory-recent:has(~ .directory-projects .directory-node){max-height:calc(2 * var(--rail-item-height) + 1px)}
+}
+@container directory (max-height:182px){
+  .directory-recent:has(~ .directory-projects .directory-node){max-height:var(--rail-item-height)}
+}
 .one-project-tree :is(.directory-label,.directory-node>div){display:flex;align-items:center;min-width:0}
-main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=true] .one-project-tree .directory-label button{color:var(--fluid-frame-muted);font-size:11px}
-main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=true] .one-project-tree :is(.directory-label,.directory-node>div) button{width:auto;padding-inline:5px}
-main.one-fluid-workspace.one-shell.one-studio .one-project-tree .directory-node>div button:nth-child(2),
-main.one-fluid-workspace.one-shell.one-studio .one-project-tree .directory-label button:first-child{flex:1 1 auto!important}
-.one-project-tree .directory-node section{margin-left:12px;padding-left:7px;border-left:1px solid #ffffff23}
+.one-project-tree :is(.directory-label,.directory-node){flex:none;min-width:0}
+.one-project-tree .directory-recent + .directory-label{margin-block-start:6px}
+.one-project-tree .directory-label + .directory-items{margin-block-start:2px}
+main.one-fluid-workspace.one-shell.one-studio .fluid-rail .one-project-tree .directory-items>small{margin:0;padding:3px 6px 3px 15px;font-size:11px;line-height:1.5}
+main.one-fluid-workspace.one-shell.one-studio .fluid-rail .one-project-tree button:focus-visible{outline-offset:-2px}
+/* Titles start 44px into the rail's inner box at every depth. */
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=true] .fluid-rail .one-project-tree .directory-items>button {
+  padding-inline:17px 6px;gap:13px;border:0;background:transparent;
+}
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=true] .fluid-rail .one-project-tree .directory-items>button:hover{background:color-mix(in srgb,var(--fluid-frame-ink) 6%,transparent)}
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=true] .fluid-rail .one-project-tree .directory-label button{color:var(--fluid-frame-muted);font-size:11px}
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=true] .one-project-tree :is(.directory-label,.directory-node>div) button{width:28px;padding-inline:0;justify-content:center}
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=true] .one-project-tree .directory-node>div button:first-child {width:24px}
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=true] .one-project-tree .directory-node>div button:nth-child(2),
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=true] .one-project-tree .directory-label button:first-child{flex:1 1 auto;justify-content:flex-start;gap:6px}
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=true] .one-project-tree .directory-label button:first-child{
+  padding-inline-start:17px;gap:13px;font-weight:550
+}
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=true] .one-project-tree .directory-label .directory-create{
+  width:auto;gap:5px;padding-inline:7px;border-radius:7px;white-space:nowrap
+}
+main.one-fluid-workspace.one-shell.one-studio .fluid-rail .one-project-tree .directory-label button:is(:hover,:focus-visible){
+  color:var(--fluid-frame-ink);background:color-mix(in srgb,var(--fluid-frame-ink) 7%,transparent)
+}
+/* Reserve its width so the label never moves. Touch and keyboard have a visible shortcut. */
+@media(hover:hover) and (pointer:fine) and (not (any-pointer:coarse)){
+  .directory-label:not(:hover,:has(:focus-visible)) > [aria-expanded=false] + .directory-create{opacity:0;pointer-events:none}
+}
+@media(prefers-reduced-motion:no-preference){
+  .directory-label .directory-create{transition:opacity 130ms ease-out,background 130ms ease-out,color 130ms ease-out}
+  .directory-label [aria-expanded] svg{transition:transform 150ms ease-out}
+}
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=true] .one-project-tree .directory-node section button{padding-inline-start:20px}
 .one-project-tree .directory-label [aria-expanded=false] svg{transform:rotate(-90deg)}
-.one-project-tree .directory-node small{padding-left:6px;font-size:11px;color:var(--fluid-frame-muted)}
+.one-project-tree .directory-node small{padding-inline-start:20px;font-size:11px;color:var(--fluid-frame-muted)}
 .one-fluid-workspace .project-index{height:100%;max-width:950px;margin:0 auto;overflow:auto;padding:clamp(10px,3vw,42px) 10px 36px;scrollbar-width:thin;display:flex;flex-direction:column;gap:20px}
 .one-fluid-workspace :is(.project-index,.project-dialogue)>header,.one-fluid-workspace .project-tabs{display:flex;align-items:center;gap:10px;flex-shrink:0;min-width:0}
 .one-fluid-workspace :is(.project-index,.project-dialogue)>header>:first-child{margin-right:auto}
@@ -103,10 +148,7 @@ main.one-fluid-workspace.one-shell.one-studio .one-project-tree .directory-label
 @media(max-height:560px){.one-fluid-workspace .project-welcome .one-awake-eye{display:none}.one-fluid-workspace .project-welcome{gap:6px}}
 
 
-main.one-fluid-workspace.one-shell.one-studio .fluid-rail .one-project-tree>button>span{align-self:center;line-height:1.45;color:inherit}
-main.one-fluid-workspace.one-shell.one-studio .fluid-rail .one-project-tree>button{border:0;background:transparent}
-main.one-fluid-workspace.one-shell.one-studio .fluid-rail .one-project-tree button[aria-current=true]{color:var(--fluid-frame-ink);background:#ffffff1c}
-main.one-fluid-workspace.one-shell.one-studio .fluid-rail .one-project-tree>button:hover{background:#ffffff12}
+main.one-fluid-workspace.one-shell.one-studio .fluid-rail .one-project-tree .directory-items>button>span{align-self:center;line-height:1.45;color:inherit}
 main.one-fluid-workspace.one-shell.one-studio .project-dialogue .things-thread-messages article.user :is(small,p){color:var(--fluid-user-ink,var(--fluid-ink))}
 main.one-fluid-workspace.one-shell.one-studio .project-dialogue .things-thread-messages article.user small{opacity:.8}
 
@@ -132,7 +174,9 @@ main.one-fluid-workspace .fluid-rail[data-projects=true] button .project-short{d
 .project-dialogue .project-skill-chips{display:flex;flex-wrap:wrap;max-height:74px;overflow:auto;gap:5px}
 .project-dialogue .project-skill-chips button{background:var(--fluid-hover)}
 
-main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=true] .fluid-rail[data-projects=true] .one-project-tree button[aria-current=true]{color:var(--fluid-frame-ink);background:#ffffff1c}
+main.one-fluid-workspace.one-shell.one-studio[data-fluid-desktop=true] .fluid-rail[data-projects=true] .one-project-tree button:is([aria-current=true],[aria-current=true]:hover){
+  color:var(--fluid-frame-ink);background:color-mix(in srgb,var(--fluid-frame-ink) 11%,transparent)
+}
 
 /* Keep project navigation in the same material and typography as the workspace. */
 main.one-fluid-workspace .one-settings-dialog.project-editor {
@@ -144,6 +188,9 @@ main.one-fluid-workspace .project-editor>header {padding:22px 24px 10px}
 main.one-fluid-workspace .project-editor .settings-icon-button{color:var(--fluid-muted)}
 main.one-fluid-workspace .project-editor .settings-dialog-body {padding:10px 24px 24px}
 main.one-fluid-workspace .project-editor .project-form {padding:0;gap:12px}
+.project-editor .project-folder-intro {display:grid;gap:4px;margin-bottom:4px}
+.project-editor .project-folder-intro strong {font-size:15px;font-weight:580;line-height:1.5}
+.project-editor .project-folder-intro p {font-size:13px;line-height:1.65;text-wrap:pretty}
 .project-editor .project-form label {display:flex;flex-wrap:wrap;gap:6px;align-items:baseline;font-size:13px}
 .project-editor .project-form input {flex:0 0 100%;height:44px;color:var(--fluid-ink);border:1px solid var(--fluid-line);background:var(--fluid-input);padding:10px 13px;font-size:14px}
 .project-editor .project-form input:focus-visible{outline:2px solid var(--fluid-focus);outline-offset:1px}
@@ -161,18 +208,14 @@ main.one-fluid-workspace .project-editor .project-problem {margin-top:12px;displ
 main.one-fluid-workspace .project-editor .project-problem button {padding:4px}
 main.one-fluid-workspace .project-dialogue>header{gap:6px}
 main.one-fluid-workspace .project-dialogue>header>button {margin-right:0;padding:8px}
-main.one-fluid-workspace .project-dialogue>header :is(.project-breadcrumb,.project-folder-button){max-width:27%;min-width:0}
+main.one-fluid-workspace .project-dialogue>header .project-breadcrumb{max-width:27%;min-width:0}
 main.one-fluid-workspace .project-dialogue>header .project-breadcrumb {color:var(--fluid-muted);padding-inline:2px}
-main.one-fluid-workspace .project-dialogue>header .project-folder-button {border:1px solid var(--fluid-line);padding:7px 10px;max-width:32%}
-main.one-fluid-workspace .project-dialogue>header .project-folder-button svg:last-child{width:13px}
 .one-fluid-workspace .project-pages{container:project-page / inline-size}
 @container project-page (max-width:610px){
   main.one-fluid-workspace .project-dialogue>header {gap:3px;flex-wrap:wrap}
   main.one-fluid-workspace .project-dialogue>header .project-breadcrumb {max-width:38%}
   main.one-fluid-workspace .project-dialogue>header strong{font-size:13px}
   main.one-fluid-workspace .project-dialogue>header .project-move span{display:none}
-  main.one-fluid-workspace .project-dialogue>header .project-folder-button{order:2;max-width:100%;padding:6px 8px;font-size:12px}
-  main.one-fluid-workspace .project-dialogue>header:has(.project-folder-button)::before{content:"";order:1;flex-basis:100%;height:0}
   main.one-fluid-workspace .project-index>header {flex-wrap:wrap;row-gap:6px}
 }
 @media(max-width:490px){
@@ -211,11 +254,7 @@ main.one-fluid-workspace .project-problem>span {overflow-wrap:anywhere;min-width
   main.one-fluid-workspace .fluid-canvas>.project-problem {top:10px;gap:4px}
 }
 
-.project-dialogue .project-mode {display:inline-flex;align-items:center;padding:2px;gap:1px;background:color-mix(in srgb,currentColor 6%,transparent);border-radius:10px;flex:none}
-.project-dialogue .project-mode button[aria-pressed=true] {background:var(--fluid-surface,rgba(255,255,255,.52));color:var(--fluid-ink);box-shadow:0 1px 3px #0001;border-radius:8px}
-.project-dialogue .project-mode button[aria-pressed=false]{color:var(--fluid-muted)}
-.project-dialogue .project-execution-hint,.project-dialogue .project-reference {display:flex;align-items:center;gap:6px;font-size:12px;color:var(--fluid-muted);overflow-wrap:anywhere;line-height:1.5}
-.project-dialogue .project-execution-hint button,.project-dialogue .project-reference button{white-space:nowrap;flex:none;text-decoration:underline;text-underline-offset:3px}
-.project-dialogue .project-reference span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.project-dialogue .project-execution-hint {display:flex;align-items:center;gap:6px;font-size:12px;color:var(--fluid-muted);overflow-wrap:anywhere;line-height:1.5}
+.project-dialogue .project-execution-hint button{white-space:nowrap;flex:none;text-decoration:underline;text-underline-offset:3px}
 .project-dialogue button.project-use-reply {background:none;color:var(--fluid-muted);margin-top:5px;font-size:12px;border:0;border-radius:7px;padding:5px 7px;cursor:pointer}
 .project-dialogue button.project-use-reply:hover{background:var(--fluid-hover);color:inherit}

@@ -1,4 +1,4 @@
-/* ONE is the fixed point. Work unfolds beside it; execution only changes light. */
+/* Keep the workspace palette steady while local work runs. */
 .app-shell.one-shell.one-studio {
   --studio-ink: #24251f;
   --studio-muted: #76786c;
@@ -18,14 +18,6 @@
   overflow: hidden;
   background: var(--studio-paper);
   color: var(--studio-ink);
-}
-.app-shell.one-shell.one-studio.execution-shell {
-  --studio-ink: #f0f1e9;
-  --studio-muted: #a4a89a;
-  --studio-paper: #11130f;
-  --studio-surface: #191c16;
-  --studio-line: #353a2f;
-  color-scheme: dark;
 }
 .one-studio::before, .one-studio::after { display: none; }
 .one-studio button { -webkit-tap-highlight-color: transparent; }
@@ -96,7 +88,6 @@
 .one-studio .studio-presence .one-presence { width: 76px; height: 76px; flex: 0 0 auto; margin: 0; transform: none; }
 .one-studio .one-presence::before, .one-studio .one-presence::after { display: none; }
 .one-studio .one-hero-eye { filter: none; }
-.one-studio.execution-shell .studio-presence .one-hero-eye { filter: invert(1); }
 .one-studio .studio-presence-copy h2 { margin: 10px 0; font-size: clamp(19px, 1.75vw, 27px); font-weight: 530; letter-spacing: -.04em; line-height: 1.45; text-wrap: balance; }
 .one-studio .studio-presence-copy p { margin: 0; font-size: 12px; line-height: 1.9; color: var(--studio-muted); }
 .one-studio .studio-wait { min-height: 70px; padding: 0; }
@@ -172,7 +163,6 @@
 .one-studio .one-popover-heading, .one-studio .one-popover-footer { border-color: var(--studio-line); }
 .one-studio .studio-surface .mobile-menu { display: none; }
 .one-studio :is(.notice,.chat-error) { margin: 0 0 12px; font-size: 12px; line-height: 1.75; }
-.one-studio.execution-shell :is(.notice,.chat-error) { background: var(--studio-surface); color: var(--studio-ink); border-color: var(--studio-line); }
 :root[data-one-transition="flow"] .studio-presence > .one-presence { view-transition-name: one-presence-logo; }
 :root[data-one-transition="flow"]::view-transition-old(root) { display: none; }
 :root[data-one-transition="flow"]::view-transition-new(root) { animation: studio-page-in 160ms ease-out both; }

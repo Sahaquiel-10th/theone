@@ -58,17 +58,17 @@ export function localDeviceCanRequestExecution(value:LocalDeviceReadiness|undefi
   return !!value?.connected&&value.executor.state==='ready'&&(value.folder.state==='ready'||value.folder.state==='unselected');
 }
 export function localReadinessStatus(value:LocalDeviceReadiness|undefined,checking:boolean,error=''):{state:string;title:string;description:string} {
-  if(checking)return{state:'checking',title:'正在检查本机状态',description:'正在核对当前连接、工作文件夹和执行工具。'};
+  if(checking)return{state:'checking',title:'正在检查连接',description:'正在核对当前连接、工作文件夹和执行工具。'};
   const reason=error?'unknown':value?.reason??'unknown';
   const copy:Record<LocalDeviceReadinessReason,[string,string]>={
-    ready:['本机执行已就绪','当前电脑连接、工作文件夹和执行工具均已检查。'],
-    offline:['当前电脑连接已断开','工作文件夹选择不会因此清空；请保持 ONE Key 连接，再检查状态。'],
-    folder_unselected:['还没选择工作文件夹','选择一个具体工作文件夹后，再开始本机操作。'],
-    folder_unavailable:['工作文件夹暂时不可用','请恢复原文件夹，或明确更换工作文件夹；不用重新安装工具。'],
-    folder_denied:['工作文件夹访问未获允许','请检查 macOS 的文件访问权限，再检查原工作文件夹。'],
-    executor_unprepared:['需要准备本机执行','工作文件夹已确认，执行工具尚未准备好。'],
-    busy:['本机正在处理其他操作','请等待当前任务、目录更换或工具准备结束，再检查状态。'],
-    unknown:['本机状态尚未确认','本次检查未取得完整结果；旧的就绪状态不会继续生效，请重新检查。'],
+    ready:['可以处理文件了','ONE 可以在选好的文件夹里查看、修改和新建文件。'],
+    offline:['当前电脑连接已断开','请插好 ONE Key 再检查连接。之前选的文件夹会保留。'],
+    folder_unselected:['还没选择工作文件夹','选个文件夹，ONE 会把做好的文件放在那里。'],
+    folder_unavailable:['工作文件夹暂时不可用','请把文件夹放回原处，或选择其他文件夹。'],
+    folder_denied:['ONE 没有权限打开这个文件夹','请检查 macOS 的文件访问权限，再检查原工作文件夹。'],
+    executor_unprepared:['还需要准备文件工具','文件夹已选好，准备好工具就能开始工作。'],
+    busy:['这台电脑正忙','请等这次操作结束后再检查。'],
+    unknown:['还没确认电脑连接','请确认 ONE Key 已插好，再检查连接。'],
   };
   return{state:reason,title:copy[reason][0],description:copy[reason][1]};
 }

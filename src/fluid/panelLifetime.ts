@@ -3,6 +3,8 @@ export type FluidPanelKind = 'activity' | 'local';
 export const FLUID_PANEL_IDLE_MS = 180_000;
 /** Let the last note finish its return flight before reclaiming reading space. */
 export const FLUID_TASK_RETURN_MS = 1_200;
+/** A short result stays readable before the lower notch returns to rest. */
+export const FLUID_WORK_RETURN_MS = 3_500;
 
 export interface FluidPanelSnapshot {
   activityOpen: boolean;
@@ -13,8 +15,15 @@ export interface FluidPanelInputs {
   enabled: boolean;
   compact?: boolean;
   hasActivity?: boolean;
+  /** Other conversations in progress or awaiting input. Unread results are not live. */
+  activityLive?: boolean;
   activitySignal: string;
   localSignal: string;
+  /** Independent of launcher updates and connection notices. */
+  localWorkRound?: string;
+  localWorkReveal?: boolean;
+  /** True for a settled round only, never during an unknown or pending receipt. */
+  localWorkFinished?: boolean;
   activityProtected: boolean;
   localProtected: boolean;
   activityReported?: boolean;
@@ -55,6 +64,17 @@ export function createPanelLifetime(options: PanelLifetimeOptions = {}) {
   let enabled = false;
   let compact = false;
   let hasActivity = true;
+  let activityLive = false;
+  let localRound = '';
+  let localFinished = false;
+  // A manual open or interaction hands the reading deadline back to the user.
+  let autoWorkRound = '';
+  const seenRounds = new Set<string>();
+  function rememberRound() {
+    if (!localRound) return;
+    seenRounds.add(localRound);
+    if (seenRounds.size > 128) seenRounds.delete(seenRounds.values().next().value!);
+  }
   let disposed = false;
   let lastSnapshot: FluidPanelSnapshot = { activityOpen: false, localOpen: false };
 
@@ -112,6 +132,7 @@ export function createPanelLifetime(options: PanelLifetimeOptions = {}) {
       if (signal && panels[other].open) return;
       collapse(other);
     }
+    if (kind === 'local') autoWorkRound = '';
     panels[kind].open = true;
     arm(kind);
     notify();
@@ -122,6 +143,9 @@ export function createPanelLifetime(options: PanelLifetimeOptions = {}) {
     if (disposed) return;
     if (!inputs.enabled) {
       enabled = false;
+      activityLive = false;
+      localFinished = false;
+      autoWorkRound = '';
       for (const kind of ['activity', 'local'] as const) {
         const panel = panels[kind];
         clearTimer(panel);
@@ -134,9 +158,19 @@ export function createPanelLifetime(options: PanelLifetimeOptions = {}) {
       return;
     }
 
+    const wasPopulated = enabled && hasActivity;
+    const wasLive = activityLive;
+    const wasFinished = localFinished;
     enabled = true;
     compact = Boolean(inputs.compact);
     hasActivity = inputs.hasActivity !== false;
+    activityLive = Boolean(hasActivity && inputs.activityLive);
+    localRound = inputs.localWorkRound || '';
+    localFinished = Boolean(inputs.localWorkFinished);
+    // Consume even on a narrow screen. Widening the window, re-entering a
+    // conversation or receiving a delayed snapshot must not replay a start.
+    const firstStart = Boolean(localRound && inputs.localWorkReveal && !seenRounds.has(localRound));
+    if (firstStart) rememberRound();
     if (compact) {
       if (!hasActivity) collapse('activity');
       else if (panels.activity.open && panels.local.open)
@@ -153,11 +187,31 @@ export function createPanelLifetime(options: PanelLifetimeOptions = {}) {
       panel.signal = signal;
       // Remember a quiet update without reopening a panel over the user's
       // conversation, including after the user leaves an editor.
-      const quiet=kind==='activity'?inputs.quietActivity:inputs.quietLocal;
+      const quiet = kind === 'activity' ? inputs.quietActivity :
+        inputs.quietLocal || (compact && inputs.localWorkFinished !== undefined);
+      if (kind === 'activity' && inputs.activityLive !== undefined) {
+        // A work list may change on every poll. Only the first live entry
+        // deserves an automatic reveal. A local start in the same frame wins.
+        const localOpening = firstStart || (inputs.localSignal && inputs.localSignal !== panels.local.signal);
+        if (activityLive && !wasLive && !panel.open && !compact && !quiet &&
+            !panels.local.open && !inputs.localProtected && !localOpening)
+          reveal(kind, signal || 'activity:live');
+        else if ((wasLive && !activityLive) || (wasPopulated && !hasActivity))
+          arm(kind, FLUID_TASK_RETURN_MS);
+        else if (protectionChanged || activityLive !== wasLive) arm(kind);
+        continue;
+      }
       if (signalChanged && signal !== '' && !quiet) reveal(kind, signal);
       else if (kind === 'activity' && signalChanged && !signal && inputs.activityReported)
         arm(kind, FLUID_TASK_RETURN_MS);
-      else if (protectionChanged) arm(kind);
+      else if (kind === 'local' && firstStart && !compact && !quiet && !localFinished && (!panel.open || autoWorkRound)) {
+        reveal(kind, 'work:' + localRound);
+        autoWorkRound = localRound;
+      } else if (kind === 'local' && autoWorkRound && (wasFinished !== localFinished || protectionChanged)) {
+        // A fresh round or an unresolved result cancels the previous deadline.
+        const returned = localFinished && localRound === autoWorkRound && !signal;
+        arm(kind, returned ? FLUID_WORK_RETURN_MS : idleMs);
+      } else if (protectionChanged) arm(kind);
     }
   }
 
@@ -168,6 +222,7 @@ export function createPanelLifetime(options: PanelLifetimeOptions = {}) {
       reveal(kind);
       return;
     }
+    if (kind === 'local') rememberRound();
     clearTimer(panel);
     panel.editing = false;
     panel.open = false;
@@ -176,11 +231,13 @@ export function createPanelLifetime(options: PanelLifetimeOptions = {}) {
 
   function interact(kind: FluidPanelKind) {
     if (disposed || !enabled || !panels[kind].open) return;
+    if (kind === 'local') autoWorkRound = '';
     arm(kind);
   }
 
   function protectEditing(kind: FluidPanelKind, editing: boolean) {
     if (disposed || panels[kind].editing === editing) return;
+    if (kind === 'local' && editing) autoWorkRound = '';
     panels[kind].editing = editing;
     arm(kind);
   }

@@ -110,7 +110,8 @@ function TurnRow({turn,branch}:{turn:ConversationTurn;branch?:string}){
   const plain=turn.state==='completed'&&turn.delivered&&!branch&&!tools.length&&!total;
   if(plain&&!turn.result&&!turn.actions&&!turn.execution)return null;
   return <div className="one-turn" data-one-turn={turn.id}>
-    {!plain?<div className="one-turn-head" data-active={active||undefined}>
+    {/* A native execution has its own disclosure and stop control. */}
+    {!plain&&(!turn.execution||!!branch||!!total||!!retry||canStop||tools.some(t=>t!=='Codex'))?<div className="one-turn-head"  data-active={active||undefined}>
       {total||tools.length||retry?<details className="one-turn-progress">
         <summary><ChevronRight size={14} aria-hidden="true"/>{summary}</summary>
         <div className="one-turn-body">

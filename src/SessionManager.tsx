@@ -28,6 +28,19 @@ function sourceLabel(s: Session) {
   return sources[s.source] + ' · 本机';
 }
 
+// Keep imports text-only. Never resolve remote links or change the actual quoted draft.
+function sessionPreviewText(raw:string,term:string,compact=false){
+  if(raw.includes('```')||raw.length>64000)return raw;
+  const plain=raw.split('\n').map(line=>{
+    const text=line.replace(/^#{1,6}[ \t]+/,'').replace(/\*\*([^*]+)\*\*/g,'$1');
+    if(!text.trim().startsWith('|')||!text.trim().endsWith('|'))return text;
+    const cells=text.trim().slice(1,-1).split('|').map(cell=>cell.trim());
+    return cells.every(cell=>/^:?-{3,}:?$/.test(cell))?'':cells.join('  ·  ');
+  }).join('\n').replace(/\n{2,}/g,'\n');
+  const result=compact?plain.replaceAll('|',' · ').replace(/\s+/g,' '):plain;
+  return term&&raw.toLowerCase().includes(term.toLowerCase())&&!result.toLowerCase().includes(term.toLowerCase())?raw:result;
+}
+
 function Highlight({ content, term }: { content: string; term: string }) {
   const start = term ? content.toLowerCase().indexOf(term.toLowerCase()) : -1;
   if (start < 0) return <>{content}</>;
@@ -201,7 +214,7 @@ function SessionPreview({ result, term, projectId, destinations, onOpen, onConti
             <input type="checkbox" checked={checked} disabled={busy} aria-label={'引用第 ' + (index + 1) + ' 条消息'} onChange={() => toggle(index, message)} />
             {session.source === 'doubao' ? '摘录' : message.role === 'user' ? '你' : sources[session.source]}
           </label>
-          <p><Highlight content={message.content} term={term}/></p>
+          <p><Highlight content={message.role==='assistant'?sessionPreviewText(message.content,term):message.content} term={term}/></p>
         </div>;
       })}
       {!messages.some(visibleMessage) && <p>这里暂时没有可预览的文字。打开原对话查看文件和进度。</p>}
@@ -350,7 +363,7 @@ export default function SessionManager({ sessions, targets, projectId, initialSe
                   <span><small title={session.projectName}>{[sourceLabel(session), session.projectName].filter(Boolean).join(' · ')}</small>
                     {Number.isFinite(at) && <time dateTime={session.updatedAt}>{dateLabel.format(at)}</time>}</span>
                   <strong><Highlight content={session.title} term={term}/></strong>
-                  <span><Highlight content={r.snippet} term={term}/></span>
+                  <span><Highlight content={sessionPreviewText(r.snippet,term,true)} term={term}/></span>
                 </button>
                 {session.source === 'one' && !session.pastTopic && <button type="button" className="sm-light sm-open"
                   aria-label={'打开「' + session.title + '」'} onClick={() => onOpen(session.id)}>打开<ArrowUpRight/></button>}

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {entryPocketMetrics,entryPocketPath,sidebarEntryGeometry} from './fluid/entry';
+import {createEntryPulse,entryDisplacement} from './fluid/entryPulse';
 import {opticalMaskLayers} from './fluid/surfaceOptics';
 
 function points(path:string){
@@ -17,6 +18,50 @@ function points(path:string){
   }
   return out;
 }
+
+test('only the rim deforms, with one shallow rebound and the same resting outline',()=>{
+  const rest=entryPocketPath(912,108,0,-1);
+  for(const ms of [0,820,14500])assert.equal(entryPocketPath(912,108,0,-1,entryDisplacement(ms)),rest);
+  const samples=Array.from({length:83},(_,i)=>entryDisplacement(i*10));
+  assert.equal(Math.max(...samples),3.4);
+  assert.ok(Math.abs(Math.min(...samples)+.6)<1e-5);
+  for(const delta of samples){
+    const path=entryPocketPath(912,108,0,-1,delta);
+    const outline=points(path);
+    assert.ok(Math.abs(912-Math.min(...outline.map(p=>p.x))-11-delta)<.02);
+    assert.ok(outline.every(p=>p.x<=912.001&&p.y>60&&p.y<156));
+  }
+});
+
+test('edge pulses sleep between gestures, ignore repeated polls and cancel cleanly',()=>{
+  let wakes=0;
+  const timers=new Map<number,()=>void>();
+  const pulse=createEntryPulse(()=>wakes++,(fn,ms)=>{
+    assert.equal(timers.size,0);
+    timers.set(ms,fn);
+    return ()=>timers.delete(ms);
+  });
+  const fire=(ms:number)=>{const fn=timers.get(ms);assert.ok(fn);timers.delete(ms);fn();};
+  pulse.set('activity');
+  const first=timers.get(2600);
+  pulse.set('activity');
+  assert.equal(timers.get(2600),first);
+  assert.equal(pulse.sample(performance.now()),undefined);
+  fire(2600);
+  assert.equal(wakes,1);
+  assert.equal(pulse.sample(performance.now()+220)?.edge,'activity');
+  assert.equal(pulse.sample(performance.now()+900),undefined);
+  assert.ok(timers.has(14000));
+  pulse.set('local');
+  fire(2600);
+  assert.equal(pulse.sample(performance.now()+120)?.edge,'local');
+  pulse.set();
+  assert.equal(pulse.sample(performance.now()+240),undefined);
+  assert.equal(timers.size,0);
+  pulse.set('activity');
+  pulse.set();
+  assert.equal(timers.size,0);
+});
 
 test('eye departure lowers a solid circular frame cap without changing its circle radius',()=>{
   const active=entryPocketMetrics(0,200,1),quiet=entryPocketMetrics(0,200,0);

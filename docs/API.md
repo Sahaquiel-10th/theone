@@ -288,6 +288,8 @@ Launcher 声明设备与 installationId 后完成签名认证。每次受保护�
 ## 模型与电力（当前）
 
 - `GET /api/models` 返回已开放模型的 ID、展示名、类型和默认标记。另含草稿回退模型 `defaultModelId`、主对话与通用任务的平台默认模型 `oneChatModelId`、`oneTaskModelId` 以及账号选择状态 `selection`（`one` 跟随默认、`chosen` 已指定、`unavailable` 原选择不可用）。不可用的默认模型以空字符串表示，不返回供应商配置、Key、系统提示词或采购成本。
+- `GET /api/me/work-model` 返回当前空间可选的工作模型（只含公开 ID 与名称）、默认 ID、已选 ID、选择状态与 `revision`。只有已配置的工作默认路由，以及运维在 `ONE_CODEX_GATEWAY_APPROVED_MODEL_IDS` 中按逗号列出的 ONE 模型记录 ID，才可能出现在目录中。增补前须验证 Responses 流、工具调用及用量。普通聊天通道连通不能证明可用于工作形态。
+- `PATCH /api/me/work-model` 只接收 `modelId` 和上次读取的 `revision`，用 null 恢复默认。保存时同时核验当前成员资格、空间、路由和计费配置，返回新目录。回执丢失只读回确认。工作形态在新一轮本机执行时生效，既有授权不换模型。选择失效时暂停，不会切换到聊天模型或其他渠道。已核对的本轮模型名称在用量明细 `roundModelNames` 中展示。
 - `GET /api/me/model-quality` 返回本用户在当前空间的指南制作偏好 `enabled`、实际可用性 `active`、原因 `reason` 和可选的 `revision`。不返回网关、密钥或型号。仅限有效 Key 会话及空间成员。
 - `PATCH /api/me/model-quality` 只接受布尔值 `enabled` 和版本 `revision`。开启时必须与当前可用配置匹配，关闭时不依赖候选可用性。只改变当前用户在当前空间的偏好。丢失回执后用 GET 核对。网页功能只有已发布版本明确声明 `allowGuideModelChoice` 且满足[实测条件](ONE-GOAL-QUALITY-20261217.md)时才可使用。
 - `PATCH /api/me/model` 在验证当前用户和空间成员资格后按账号保存。传 `{"modelId":"已开放的对话模型 ID"}` 指定主对话和新建通用任务的模型，传 `{"modelId":null}` 恢复跟随 ONE 默认。返回 `modelId`、`user` 和同一事务中的 `catalogue`，回执丢失时仅重新读取目录核对。已接收的任务、分身与专用功能保留各自模型。

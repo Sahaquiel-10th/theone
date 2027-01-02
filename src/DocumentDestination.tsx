@@ -54,8 +54,8 @@ export function NotionReceiptNotice({ api, taskId, receipt, sourceJobId, expecte
 type WritingSettings = { connected: boolean; writeAuthorized: boolean; ready: boolean; parentId: string; referenceIds: string[] };
 const url = (id: string) => id ? `https://www.notion.so/${id}` : '';
 
-export function DocumentDestinationPicker({ api, projectCodex=false, hideLocal=false, value, onChange, localDisabled, localDisabledHint, onSettings, onLocalSettings }: {
-  api: typeof Api; projectCodex?:boolean; hideLocal?:boolean; value: DocumentDestination; onChange: (value: DocumentDestination) => void; localDisabled: boolean; localDisabledHint?:string; onSettings: () => void; onLocalSettings?:()=>void;
+export function DocumentDestinationPicker({ api, menuItem=false, projectCodex=false, hideLocal=false, value, onChange, localDisabled, localDisabledHint, onSettings, onLocalSettings }: {
+  api: typeof Api; menuItem?:boolean; projectCodex?:boolean; hideLocal?:boolean; value: DocumentDestination; onChange: (value: DocumentDestination) => void; localDisabled: boolean; localDisabledHint?:string; onSettings: () => void; onLocalSettings?:()=>void;
 }) {
   const [writing, setWriting] = useState<WritingSettings>(), [checking, setChecking] = useState(true);
   const local=useLocalDeviceReadiness(api),localReady=local.canRequestExecution;
@@ -84,10 +84,13 @@ export function DocumentDestinationPicker({ api, projectCodex=false, hideLocal=f
   }, [api]);
   const invalid = value === 'notion' ? !writing?.ready : value === 'local' ? !localReady || localDisabled : false;
   const options = [
-    { id: 'chat' as const, label: projectCodex?'项目内':'对话中', description: projectCodex?'在当前项目里执行，结果留在对话中':'在这里回复，不保存为文档', Icon: MessageCircle, disabled: false },
-    { id: 'local' as const, label: '本地文件', description: localDisabled&&localDisabledHint ? localDisabledHint : !localReady ? localStatus.description : localDisabled ? '本机执行暂不可用' : local.value?.folder.state==='unselected' ? '第一次处理本地文件时，再选择工作文件夹' : '保存到已授权的文件夹', Icon: Folder, disabled: !localReady || localDisabled },
+    { id: 'chat' as const, label: projectCodex?'项目内':'对话中', description: projectCodex?'在项目文件夹里工作，结果发回这段对话':'在这里回复，不保存为文档', Icon: MessageCircle, disabled: false },
+    { id: 'local' as const, label: '本地文件', description: localDisabled&&localDisabledHint ? localDisabledHint : !localReady ? localStatus.description : localDisabled ? '暂时无法处理文件' : local.value?.folder.state==='unselected' ? '第一次处理本地文件时，再选择工作文件夹' : '保存到选好的文件夹', Icon: Folder, disabled: !localReady || localDisabled },
     ...(writing?.connected ? [{ id: 'notion' as const, label: 'Notion', description: !writing.writeAuthorized ? '需开启草稿写入' : !writing.ready ? '先选一次保存位置' : '新建草稿，续改同一篇', Icon: FileText, disabled: !writing.ready }] : []),
   ];
+  if(menuItem)return <button type="button" disabled={checking} onClick={()=>writing?.ready?onChange('notion'):onSettings()}>
+    <FileText size={16}/>{writing?.ready?'保存到 Notion':'设置 Notion 保存位置'}
+  </button>;
   const selected = options.find(option => option.id === value);
   const SelectedIcon = selected?.Icon || MessageCircle;
   return <div className="document-destination" ref={container}>
@@ -100,7 +103,7 @@ export function DocumentDestinationPicker({ api, projectCodex=false, hideLocal=f
       {options.filter(v=>!hideLocal||v.id!=='local').map(({ id, label, description, Icon, disabled }) => <button type="button" className="destination-option" key={id} disabled={disabled} aria-pressed={value === id} onClick={() => { onChange(id); setOpen(false); trigger.current?.focus(); }}>
         <Icon size={17} aria-hidden="true" /><span><strong>{label}</strong><small>{description}</small></span>{value === id ? <Check size={15} aria-hidden="true" /> : null}
       </button>)}
-      {!hideLocal&&(!localReady||localDisabled)&&onLocalSettings?<button type="button" className="destination-settings" onClick={()=>{setOpen(false);trigger.current?.focus();onLocalSettings();}}><Folder size={14} aria-hidden="true"/><span>检查本机设置</span><ChevronRight size={13} aria-hidden="true"/></button>:null}
+      {!hideLocal&&(!localReady||localDisabled)&&onLocalSettings?<button type="button" className="destination-settings" onClick={()=>{setOpen(false);trigger.current?.focus();onLocalSettings();}}><Folder size={14} aria-hidden="true"/><span>检查电脑设置</span><ChevronRight size={13} aria-hidden="true"/></button>:null}
       <button type="button" className="destination-settings" onClick={() => { setOpen(false); trigger.current?.focus(); onSettings(); }}><Settings2 size={14} aria-hidden="true" /><span>{writing?.connected && !writing.ready ? '设置 Notion 保存位置' : '管理连接与保存位置'}</span><ChevronRight size={13} aria-hidden="true" /></button>
     </div> : null}
   </div>;

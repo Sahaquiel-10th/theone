@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {projectGate,projectRoute,type ProjectTurnInput} from './projectExecution';
+import {projectGate,projectRoute,prepareReplyWork,undoReplyWork,replyWorkRequest,type ProjectTurnInput} from './projectExecution';
 import {submitProjectTurn,type ProjectInput} from './projectCodexSubmission';
 import {ApiError,type api as Api} from './oneApi';
 import type {LocalDeviceReadiness} from './localDeviceReadiness';
@@ -67,4 +67,24 @@ test('definite refusal is visible with no polling or alternate model',async()=>{
   const api=(async()=>{count++;throw new ApiError('请检查授权',undefined,409,'PROJECT_DENIED',false,undefined,false);}) as typeof Api;
   await assert.rejects(submitProjectTurn(api,'u','w',input),/检查授权/);
   assert.equal(count,1);
+});
+
+test('working from a reply suggests an editable request without putting the source in the instruction',()=>{
+  const first=prepareReplyWork('m1','##  春季清单\n  **报到**','p1','','chat');
+  assert.equal(first.selection.preview,'春季清单 报到');
+  assert.equal(first.draft,replyWorkRequest);
+  assert.equal(projectRoute({...request,text:first.draft}),'codex');
+  const other=prepareReplyWork('m2','第二条','p1',first.draft,'codex',first.selection);
+  assert.equal(other.selection.id,'m2');
+  assert.equal(other.selection.originalMode,'chat');
+  assert.equal(undoReplyWork(other.draft,other.selection),'');
+  assert.equal(undoReplyWork('改成表格',other.selection),'改成表格');
+});
+test('a pre-existing draft belongs to the user even when it matches the suggestion',()=>{
+  for(const text of [replyWorkRequest,'先聊聊，不改文件','把它整理成表格']){
+    const {draft,selection}=prepareReplyWork('m','回复','p',text,'codex');
+    assert.equal(draft,text);
+    assert.equal(undoReplyWork(draft,selection),text);
+    assert.equal(selection.originalMode,'codex');
+  }
 });

@@ -3190,11 +3190,6 @@ summary {
   mix-blend-mode: normal;
 }
 
-:root[data-one-execution-transition="exit"]::view-transition-old(root){z-index:2}
-:root[data-one-execution-transition="exit"]::view-transition-new(root){z-index:1}
-:root[data-one-execution-transition="enter"]::view-transition-old(root){z-index:1}
-:root[data-one-execution-transition="enter"]::view-transition-new(root){z-index:2}
-
 .execution-trigger {
   position: relative;
   overflow: visible;
@@ -5971,50 +5966,3 @@ body { background: var(--one-paper); }
     animation: none;
   }
 }
-
-/* Keep the takeover palette last so the V0.3 structural system remains unchanged. */
-.app-shell.one-shell.execution-shell {
-  --one-ink: #f5f3ed;
-  --one-paper: #080807;
-  --one-surface: #11110f;
-  --one-line: #2c2b28;
-  --one-muted: #9c978e;
-  background:
-    radial-gradient(ellipse at 50% 28%, rgb(255 255 255 / 4%), transparent 48%),
-    radial-gradient(circle at 100% 100%, rgb(255 255 255 / 3%), transparent 28%),
-    #080807;
-  color: #f2f0ea;
-}
-
-.execution-shell .one-chrome { background: rgb(8 8 7 / 84%); color: #f2f0ea; }
-.execution-shell .one-brand-button { border: 1px solid #2c2b28; background: #10100f; box-shadow: 0 10px 34px rgb(0 0 0 / 38%), inset 0 1px rgb(255 255 255 / 8%); }
-.execution-shell .one-current-space,
-.execution-shell .one-chrome-button { border-color: rgb(255 255 255 / 8%); background: rgb(255 255 255 / 3.5%); color: #aaa69e; box-shadow: none; }
-.execution-shell .one-user-button { border-color: #e8e5dd; background: #e8e5dd; color: #11110f; }
-.execution-shell .one-chat,
-.execution-shell .messages { background: transparent; color: #f2f0ea; }
-.execution-shell .conversation-mode .message.user .bubble { border-bottom-color: rgb(255 255 255 / 11%); color: #f5f3ed; }
-.execution-shell .conversation-mode .markdown-body,
-.execution-shell .bubble,
-.execution-shell pre { color: #dedbd4; }
-.execution-shell .conversation-mode .markdown-body :not(pre) > code { background: #20201d; color: #f3f1eb; }
-.execution-shell .message-actions button { color: #8d8981; }
-.execution-shell .message-actions button:hover { background: rgb(255 255 255 / 8%); color: #fff; }
-.execution-shell .avatar .one-eye,
-.execution-shell .one-execution-presence-head .one-eye { filter: invert(1); }
-.execution-shell .composer { background: linear-gradient(to bottom, transparent, #080807 24%); }
-.execution-shell .composer-row { border-color: rgb(255 255 255 / 11%); background: rgb(18 18 16 / 88%); box-shadow: 0 20px 64px rgb(0 0 0 / 32%), inset 0 1px rgb(255 255 255 / 4%); }
-.execution-shell .composer-row textarea,
-.execution-shell textarea { background: transparent; color: #e9e6df; }
-.execution-shell .composer-row textarea::placeholder { color: #68645d; }
-.execution-shell .send { background: #e9e6df; color: #11110f; }
-.execution-shell .one-execution-presence { border-color: rgb(255 255 255 / 9%); background: rgb(255 255 255 / 3.5%); box-shadow: 0 24px 70px rgb(0 0 0 / 24%), inset 0 1px rgb(255 255 255 / 4%); color: #f1efe9; }
-.execution-shell .one-execution-presence-head small,
-.execution-shell .one-execution-step,
-.execution-shell .one-execution-details summary { color: #8e8a82; }
-.execution-shell .one-execution-presence-head > button { border-color: rgb(255 255 255 / 12%); color: #c4c0b8; }
-.execution-shell .one-execution-presence-head > button:hover { border-color: rgb(255 255 255 / 24%); background: rgb(255 255 255 / 6%); }
-.execution-shell .one-execution-stream { border-left-color: rgb(255 255 255 / 10%); }
-.execution-shell .one-execution-step > span { background: #77736c; }
-.execution-shell .one-execution-result { border-top-color: rgb(255 255 255 / 9%); color: #d8d5ce; }
-.execution-shell .one-execution-details pre { background: rgb(255 255 255 / 4%); color: #aaa69e; }

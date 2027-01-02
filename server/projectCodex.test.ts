@@ -25,7 +25,8 @@ function fixture(){
   const db={
     users:[{id:'u',enabled:true,defaultWorkspaceId:'w'}],workspaceMembers:[{...owner,status:'active',role:'owner'}],workspaces:[{id:'w',status:'active'}],
     oneKeyDevices:[{...owner,id:scope.deviceId,status:'active'}],powerAccounts:[{...owner,balanceMicros:1e6}],models:[
-      {id:'model',kind:'chat',enabled:true,protocol:'openai',baseUrl:'https://supplier.example/v1',apiKey:'synthetic-key',model:'internal-model'}],
+      {id:'model',kind:'chat',enabled:true,protocol:'openai',baseUrl:'https://supplier.example/v1',apiKey:'synthetic-key',model:'internal-model',
+       inputPowerPerMillion:2,outputPowerPerMillion:4,costInputPowerPerMillion:1,costOutputPowerPerMillion:2}],
     settings:{},conversations:['chat','other'].map(id=>({...owner,id,projectChat:true,folderId:'p',title:'新对话',messages:[],createdAt:stamp,updatedAt:stamp})),
     conversationFolders:[{...owner,id:'p'},{userId:'other',workspaceId:'outside',id:'other-project'}],
     knowledgeConnections:[],messages:[],attachments:[],executionTasks:[],executionEvents:[],modelUsageRecords:[],chatOperations:[],auditLogs:[],
@@ -45,7 +46,7 @@ function fixture(){
   const ready:LocalDeviceReadiness={ready:true,connected:true,checkedAt:stamp,folder:{state:'ready',targetName},
     executor:{state:'ready',installedSource:'managed'},reason:'ready'};
   const deps:Parameters<typeof submitProjectCodex>[0]={store,connector,presence,knowledge:{async recallWithDiagnostics(){throw Error('no implicit read');}},
-    gatewayReady:view=>gateway.configured(view),inspect:async()=>ready,uploadDir:'/synthetic',verify:async()=>{},assertActive:()=>{}};
+    gatewayReady:view=>gateway.configured(view,scope),inspect:async()=>ready,uploadDir:'/synthetic',verify:async()=>{},assertActive:()=>{}};
   function finish(){
     const frame=frames.at(-1);
     const receipt:TerminalReceipt={type:'execution_terminal_receipt',schemaVersion:1,receiptId:'receipt_'+frame.taskId+'_'+frame.round,receiptHash:'',
@@ -235,10 +236,11 @@ test('only a member on the exact installation can send or check a project operat
 });
 
 test('direct Codex rejects offline, unverified or changing scopes before creating the turn, never falls back to local tools',async()=>{
-  for(const fail of ['power','gateway','adapter','folder','socket','link','missing','archive','chat-busy','stopped','proof']){
+  for(const fail of ['power','gateway','revoked-work-model','adapter','folder','socket','link','missing','archive','chat-busy','stopped','proof']){
     const f=fixture();
     if(fail==='power')f.db.powerAccounts[0].balanceMicros=0;
     if(fail==='gateway')f.db.models[0].enabled=false;
+    if(fail==='revoked-work-model')f.db.users[0].workModelPreferences=[{...owner,modelId:'not-approved',binding:'retired'}];
     if(fail==='adapter')f.deps.connector.selectExecution=async()=>'local_agent';
     if(fail==='folder')f.ready.folder={state:'unselected'};
     if(fail==='socket')f.deps.verify=async()=>{(f.presence as any).sockets.clear();};
@@ -251,9 +253,9 @@ test('direct Codex rejects offline, unverified or changing scopes before creatin
     if(fail==='proof')f.deps.verify=async()=>{throw Error('bad proof');};
     await assert.rejects(f.send(),error=>{
       const failure=projectCodexFailure(error);
-      if(fail==='power'||fail==='gateway'){
+      if(fail==='power'||fail==='gateway'||fail==='revoked-work-model'){
         assert.equal(failure.code,fail==='power'?'POWER_REQUIRED':'PROJECT_CODEX_UNAVAILABLE');
-        assert.match(failure.message,/未发送给 Codex/);
+        assert.match(failure.message,fail==='power'?/未发送给 Codex/:/工作模型.*未发送.*聊天形态/);
       }
       return !failure.uncertain;
     },fail);

@@ -54,3 +54,6 @@
 .one-guide-quality button{border:1px solid color-mix(in srgb,currentColor 25%,transparent);font:inherit;font-size:13px;color:inherit;background:transparent;cursor:pointer;padding:8px 12px;min-height:40px;border-radius:12px;justify-self:start}
 .one-guide-quality button:hover{background:color-mix(in srgb,currentColor 6%,transparent)}
 .one-guide-quality button:disabled{cursor:wait;opacity:.65}
+
+.one-work-model{display:grid;gap:8px;padding-block-start:14px;border-block-start:1px solid color-mix(in srgb,currentColor 12%,transparent)}
+.one-model-preference .one-work-model .one-model-heading>strong{font-size:14px;font-weight:550;overflow-wrap:anywhere}

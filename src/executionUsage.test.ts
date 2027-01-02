@@ -41,3 +41,10 @@ test('the local breakdown is readable, separates held power, and discloses ONE o
   assert.doesNotMatch(unknown,/已结算|0 电力|通过 ONE 计费/);
   assert.doesNotMatch(render({...base,settledMicros:400},'local_agent'),/Codex/);
 });
+
+test('the work model appears inside the bill details only for an actual execution call',()=>{
+  const render=(gatewayThisRound:boolean)=>renderToStaticMarkup(createElement(ExecutionUsage,
+    {task:{...active,executionUsage:{...base,gatewayThisRound,roundModelNames:['Astra']}}}));
+  assert.match(render(true),/<\/summary>.*本轮使用 Astra/);
+  assert.doesNotMatch(render(false),/Astra/);
+});

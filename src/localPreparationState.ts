@@ -34,18 +34,18 @@ export function localPreparationView(snapshot: LocalReadinessSnapshot, options: 
     return {action:'folder',message:'需要使用原项目文件夹，请选回「'+options.existingTarget+'」。',label:'选择原文件夹'};
   }
   if(folder.state==='unavailable')return refresh('原项目文件夹无法打开。请恢复原位置后再检查。',true);
-  if(executor.state==='unavailable')return refresh('当前启动器还不能提供本机执行。请到本机设置查看工具状态。',true);
+  if(executor.state==='unavailable')return refresh('暂时无法处理文件。请到「设置 → 这台电脑」检查工具状态。',true);
   if(executor.state!=='ready'){
     if(device.platform==='macos'&&executor.installedSource!=='builtin'&&
       (executor.state==='unprepared'||(executor.state==='unknown'&&options.failedInstall))){
       return {action:'install',label:'准备 Codex',message:options.failedInstall?'Codex 没有准备好。需要时可以再试。':'这台电脑还没准备好 Codex。'};
     }
-    return refresh(device.platform==='windows'?'还没确认 Windows 内置文件工具。请重新打开 U 盘里的 ONE。':'还没确认本机工具。请检查 ONE Key 连接。',true);
+    return refresh(device.platform==='windows'?'还没确认 Windows 内置文件工具。请重新打开 U 盘里的 ONE。':'还没连上文件工具。请检查 ONE Key 连接。',true);
   }
   if(folder.state==='unselected'){
     const hint=windowsFolderHint(device.platform);
     if(options.allowNativePicker)return {action:'ready',message:hint?'开始后，在弹窗中'+hint:'开始时，请在电脑弹出的窗口里选择项目文件夹。'};
-    return {action:'folder',message:hint||'选择一个允许 ONE 读写的文件夹。',label:'选择项目文件夹'};
+    return {action:'folder',message:hint||'选个文件夹，ONE 会在里面处理和保存文件。',label:'选择项目文件夹'};
   }
   if(!device.ready)return refresh('还没核对到项目文件夹。请检查原位置。',true);
   return {action:'ready',message:'这台电脑已就绪。'};

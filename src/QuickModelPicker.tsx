@@ -88,8 +88,8 @@ export function QuickModelPicker({value,onSelect,onCheck,project}:Props){
           <span>{option.name}{!option.id&&value.oneChatModelId!==undefined&&<small>{one||'默认模型暂不可用'}</small>}</span>
           {selected===option.id&&<Check size={16} aria-hidden="true"/>}
         </button>)}
-      <p id={id+'-scope'}>{project?'只切换这段对话的普通回复，原上下文保留。助理默认模型、专用功能和本机执行不变。':
-        '本账号各空间共用。适用于下一条助理回复、新对话和新通用任务。已有项目对话、指定模型的功能和本机执行不变。'}</p>
+      <p id={id+'-scope'}>{project?'只影响这段对话的聊天回复，已有内容保留。工作模型可在设置中单独选择。':
+        '用于下一条助理回复和新对话。工作模型可在设置中单独选择。'}</p>
     </dialog>}
   </>;
 }

@@ -65,7 +65,7 @@ test('main composer integrates keyboard picker and displays an explicit bound ta
   assert.match(source,/取消关联/);
   assert.match(source,/回到主对话/);
   assert.match(source,/AccountPreferencesLayout section=\{section\}/);
-  assert.match(readFileSync(new URL('./AccountPreferencesLayout.tsx',import.meta.url),'utf8'),/id:'device',label:'本机执行'/);
+  assert.match(readFileSync(new URL('./AccountPreferencesLayout.tsx',import.meta.url),'utf8'),/id:'device',label:'这台电脑'/);
 });
 test('tool status check is visible and prevents duplicate checks',()=>{
   const source=readFileSync(new URL('./LocalDeviceSettings.tsx',import.meta.url),'utf8');
@@ -75,7 +75,7 @@ test('tool status check is visible and prevents duplicate checks',()=>{
   assert.match(source,/useLocalDeviceReadiness\(api\)/);
   assert.match(source,/localReadinessStatus\(readiness.value/);
   assert.equal(localReadinessStatus(undefined,false).state,'unknown');
-  assert.equal(localReadinessStatus(undefined,false).title,'本机状态尚未确认');
+  assert.equal(localReadinessStatus(undefined,false).title,'还没确认电脑连接');
 });
 test('work folder uses everyday labels and puts permission details beside the chooser',()=>{
   const source=readFileSync(new URL('./LocalDeviceSettings.tsx',import.meta.url),'utf8');

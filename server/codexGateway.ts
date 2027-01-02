@@ -2,10 +2,12 @@ import crypto from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Express } from "express";
 import type { Store } from "./db.js";
-import type { ExecutionTask, ModelConfig } from "./types.js";
+import type { Database, ExecutionTask, ModelConfig } from "./types.js";
 import { appendExecutionEvent, executionTerminal } from "./executionService.js";
 import { resolveAiTask } from "./aiTaskConfig.js";
-import { BillingReviewRequiredError, ModelBillingError, runBilledModel } from "./modelBilling.js";
+import { savedWorkModel, workModelIdentity } from './workModelPreference.js';
+import { effectiveModel } from './modelPricing.js';
+import { BillingReviewRequiredError, ModelBillingError, runBilledModel, modelReservationMicros } from "./modelBilling.js";
 import { MODEL_MAX_OUTPUT_TOKENS, parseProviderUsage } from "./modelGateway.js";
 import { fetchWithSafeRetries } from './providerRetry.js';
 import { localDocumentPolicy } from './localDocumentPolicy.js';
@@ -46,7 +48,7 @@ function localToolDefinition(value: unknown, nested = false): boolean {
 export class CodexGateway {
   private grants = new Map<string, Grant>();
   constructor(private store: Store, private proof: Proof, private options: {
-    baseUrl: string; modelId: string; enabled: boolean; fetch?: typeof fetch; now?: () => number;
+    baseUrl: string; modelId: string; approvedModelIds?: readonly string[]; enabled: boolean; fetch?: typeof fetch; now?: () => number;
     waitForKey?: (signal: AbortSignal) => Promise<void>;
   }) {}
   enabled() { return this.options.enabled; }
@@ -108,25 +110,66 @@ export class CodexGateway {
       }
     }
   }
-  private route(db: Awaited<ReturnType<Store["read"]>>) {
+  private routes(db:Database) {
     if (!this.enabled()) throw unavailable();
     const url = new URL(this.options.baseUrl);
     if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash
       || !url.pathname.endsWith("/api/executor-gateway/v1")) throw unavailable();
     const fallback = db.models.find(item => item.id === this.options.modelId && item.enabled && item.kind === "chat");
     if (!fallback) throw unavailable();
-    const model = resolveAiTask(db.settings, db.models, "codex_execution", fallback).model;
-    const upstream = new URL(model.baseUrl);
-    if (model.protocol !== "openai" || !model.apiKey || upstream.protocol !== "https:" || upstream.username || upstream.password || upstream.search || upstream.hash) throw unavailable();
+    const primary = resolveAiTask(db.settings,db.models,'codex_execution',fallback).model;
+    // Only explicit, tested Responses routes. "openai" alone may only
+    // support Chat Completions, so never expand to the whole chat catalogue.
+    const ids = new Set([primary.id,...(this.options.approvedModelIds??[])]);
+    const routes = new Map<string,ModelConfig>();
+    for (const id of ids) {
+      const source = db.models.find(m=>m.id===id);
+      if (!source?.enabled || source.kind!=='chat' || source.protocol!=='openai'
+        || !source.apiKey?.trim() || !source.model?.trim()) continue;
+      try {
+        const upstream = new URL(source.baseUrl);
+        if (upstream.protocol!=='https:' || upstream.username || upstream.password || upstream.search || upstream.hash)continue;
+        const model=id===primary.id?primary:resolveAiTask(db.settings,db.models,'codex_execution',source,'selected-work').model;
+        modelReservationMicros(effectiveModel(model),{});
+        routes.set(id,model);
+      } catch { /* Invalid routes and missing pricing cannot be selected. */ }
+    }
+    if(!routes.has(primary.id))throw unavailable();
+    return {url,primary,routes};
+  }
+  workModels(db:Database) {
+    try { return [...this.routes(db).routes.values()].map(workModelIdentity); } catch { return []; }
+  }
+  private route(db:Database,scope?:Pick<ExecutionTask,'userId'|'workspaceId'>) {
+    const {url,primary,routes}=this.routes(db);
+    const saved=scope&&savedWorkModel(db,scope);
+    const model=saved?routes.get(saved.modelId):primary;
+    if(!model || saved&&workModelIdentity(model).binding!==saved.binding)throw unavailable();
     return {url,model};
   }
+  private checkGrantRoute(db:Database,grant:Grant){
+    // A preference edit changes the next grant only. Revocation of a route
+    // or a changed upstream binding must still block further paid calls.
+    const model=this.routes(db).routes.get(grant.model.id);
+    if(!model||model.apiKey!==grant.model.apiKey||workModelIdentity(model).binding!==workModelIdentity(grant.model).binding)throw unavailable();
+    return model;
+  }
   /** Same routing checks as the actual grant, without minting a token. */
-  configured(db: Awaited<ReturnType<Store["read"]>>) {
-    try { this.route(db); return true; } catch { return false; }
+  configured(db:Database,scope?:Pick<ExecutionTask,'userId'|'workspaceId'>) {
+    try { this.route(db,scope); return true; } catch { return false; }
   }
   async prepare(task: ExecutionTask): Promise<CodexGatewayConfiguration> {
     const db = await this.store.read();
-    const {url,model} = this.route(db);
+    const round=task.reportRound??0;
+    const earlier=[...this.grants.values()].find(g=>g.id===task.id&&g.workspaceId===task.workspaceId
+      &&g.userId===task.userId&&g.deviceId===task.deviceId&&g.installationId===task.installationId&&g.round===round);
+    // Replacing a token in the same round must not change its working
+    // model. A later user choice takes effect on the next round.
+    const {url,model}=earlier?{url:new URL(this.options.baseUrl),model:earlier.model}:this.route(db,task);
+    if(earlier)this.checkGrantRoute(db,earlier);
+    if(db.modelUsageRecords?.some(row=>row.activity==='codex_execution'&&row.userId===task.userId
+      &&row.workspaceId===task.workspaceId&&row.conversationId===task.conversationId&&row.localExecution?.taskId===task.id
+      &&row.localExecution.round===round&&row.modelId!==model.id))throw unavailable();
     const grant: Grant = { id: task.id, workspaceId: task.workspaceId, userId: task.userId, conversationId: task.conversationId,
       deviceId: task.deviceId, installationId: task.installationId, batchBudget: structuredClone(task.batchBudget), round: task.reportRound ?? 0, expiresAt: this.now() + 60 * 60_000, model: structuredClone(model) };
     if (!grant.installationId) throw unavailable();
@@ -143,8 +186,7 @@ export class CodexGateway {
     const current = await this.store.read();
     const candidate = this.authorizable(current, grant);
     const recoveryCheckpoint = this.recoverable(candidate, grant) ? { ...candidate.transportInterruption! } : undefined;
-    const priced = current.models.find(model => model.id === grant.model.id && model.enabled);
-    if (!priced || priced.model !== grant.model.model || priced.baseUrl !== grant.model.baseUrl || priced.protocol !== grant.model.protocol) throw unavailable();
+    const priced=this.checkGrantRoute(current,grant);
     // Routing/prompt stay bound to the grant, but each new billable request
     // freezes the pricing version effective when that request starts.
     const billingModel: ModelConfig = { ...grant.model, pricing: priced.pricing, pricingHistory: priced.pricingHistory,
@@ -203,6 +245,7 @@ export class CodexGateway {
         localExecution: {taskId:grant.id,round:grant.round},
         beforeReserve: db => {
           this.active(db, grant);
+          this.checkGrantRoute(db,grant);
           const calls = db.modelUsageRecords.filter(row => row.workspaceId === grant.workspaceId && row.userId === grant.userId && row.requestId?.startsWith(prefix));
           if (signal.aborted || calls.some(row => row.requestId === requestId || row.status === "pending") || calls.length >= 64) throw unavailable();
         }
@@ -215,7 +258,7 @@ export class CodexGateway {
         try { response = await fetchWithSafeRetries(`${model.baseUrl.replace(/\/$/, "")}/responses`, {
           method: "POST", redirect: "error", headers: { "Content-Type": "application/json", Authorization: `Bearer ${model.apiKey}` },
           body: JSON.stringify(body), signal: controller.signal
-        }, { fetch: this.options.fetch, beforeRetry: () => guardedRetry(async () => { this.active(await this.store.read(), grant); await this.proof({ ...grant, method: 'POST', path: '/api/executor-gateway/v1/responses' }); }),
+        }, { fetch: this.options.fetch, beforeRetry: () => guardedRetry(async () => { const retryDb=await this.store.read(); this.active(retryDb, grant); this.checkGrantRoute(retryDb,grant); await this.proof({ ...grant, method: 'POST', path: '/api/executor-gateway/v1/responses' }); }),
           onRetry: notice => guardedRetry(async () => { await this.store.mutate(db => { this.active(db, grant); appendExecutionEvent(db, {id:`exe_${crypto.randomBytes(12).toString('hex')}`,workspaceId:grant.workspaceId,userId:grant.userId,taskId:grant.id,round:grant.round,kind:'status',text:`模型服务有点忙，${Math.ceil(notice.delayMs/1000)} 秒后再试（${notice.attempt}/${notice.maxRetries}）。不用重新发送，随时可以停止。`,createdAt:new Date(this.now()).toISOString()}); }); }) }); }
         catch (error) {
           if (retryBlocked || signal.aborted || controller.signal.aborted) throw error;

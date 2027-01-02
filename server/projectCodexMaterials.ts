@@ -46,7 +46,7 @@ export async function prepareProjectCodexMaterials(db:Database,scope:Scope,input
   if(length>60000)throw tooLarge();
   const documents:{name:string;text:string}[]=[];
   for(const file of files){
-    if(file.kind==='image')throw new MaterialError('Codex 需要读取图片原件。请把图片放进项目文件夹，移除上传的图片后指明文件名，或切换到「仅讨论」看图。');
+    if(file.kind==='image')throw new MaterialError('处理图片需要原文件。请把图片放进项目文件夹，移除上传的图片后指明文件名，或切换到「聊天形态」看图。');
     let text='';
     try{
       if(file.segmentCount){

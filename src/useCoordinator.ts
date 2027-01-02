@@ -44,6 +44,7 @@ type Meta = {
 };
 type Notice = {
   id: string;
+  sourceId?: string;
   updatedAt?: string;
   taskId: string;
   title?: string;

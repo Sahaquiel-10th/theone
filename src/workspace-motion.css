@@ -28,16 +28,10 @@ main.one-fluid-workspace :is(.studio-attach:has(input:enabled),.method-result-ac
     inset:0;
     background:radial-gradient(ellipse 100px 26px at var(--one-glint-x,50%) 0%,#ffffffae,transparent);
   }
-  main.one-fluid-workspace.execution-shell .studio-composer:not([data-feature-armed="true"]) .composer-row::after {
-    background:radial-gradient(ellipse 100px 26px at var(--one-glint-x,50%) 0%,#cde2f426,transparent);
-  }
   main.one-fluid-workspace .studio-suggestions>button {position:relative;isolation:isolate}
   main.one-fluid-workspace .studio-suggestions>button::before {
     inset:3px -8px;border-radius:10px;
     background:radial-gradient(ellipse 116px 54px at var(--one-glint-x,50%) 35%,#ffffff45,transparent),#ffffff21;
-  }
-  main.one-fluid-workspace.execution-shell .studio-suggestions>button::before {
-    background:radial-gradient(ellipse 116px 54px at var(--one-glint-x,50%) 35%,#ffffff12,transparent),var(--fluid-hover);
   }
   main.one-fluid-workspace .studio-composer:not([data-feature-armed="true"]) .composer-row:hover::after,
   main.one-fluid-workspace .studio-suggestions>button:enabled:hover::before {opacity:1}

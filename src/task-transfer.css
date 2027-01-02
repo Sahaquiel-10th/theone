@@ -32,9 +32,6 @@
 .one-studio button.composer-execute:disabled{opacity:.4;cursor:default}
 @keyframes task-spin{to{transform:rotate(360deg)}}
 .coordinator-task-open .task-transfer-rail{position:static;width:100%;max-height:100px;flex-direction:row;flex:0 0 auto;overflow:auto}.coordinator-task-open button.task-transfer-bubble{min-width:140px;animation:none}
-.execution-shell .things-browser,.execution-shell .things-detail,.execution-shell .things-thread,.execution-shell .things-composer{background:var(--studio-paper);color:var(--studio-ink)}
-.execution-shell .things-browser :is(button,input,textarea){background:var(--studio-surface);border-color:var(--studio-line);color:var(--studio-ink)}
-.execution-shell .things-list-items button[aria-current=true]{background:var(--studio-line)}
 @media(max-width:1250px){.task-transfer-rail{right:12px;width:145px}.one-studio.coordinator-preview:not(.coordinator-task-open):not(.coordinator-tools-open).studio-open .studio-assistant{width:min(900px,calc(100% - 300px))}}
 @media(max-width:900px){.task-transfer-rail{position:static;order:2;width:100%;max-height:100px;flex-direction:row;flex:0 0 auto;overflow:auto}.one-studio button.task-transfer-bubble{min-width:155px;animation:none}.one-studio.coordinator-preview:not(.coordinator-task-open):not(.coordinator-tools-open).studio-open .studio-assistant{width:100%}}
 @media(prefers-reduced-motion:reduce){.one-studio button.task-transfer-bubble,.task-transfer-spinner{animation:none}.task-transfer-flight{display:none}}

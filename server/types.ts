@@ -1,6 +1,7 @@
 export type Role = "admin" | "user";
 
 export type User = {
+  workModelPreferences?: {workspaceId:string;userId:string;modelId:string;binding:string}[];
   productActivity?: import("./productActivity.js").ProductActivity;
   wechatBinding?: { workspaceId: string; subjectHash: string; linkedAt: string };
   methodLibrary?:import('./personalMethods.js').StoredMethodLibrary; qualityPreferences?:import('./modelQuality.js').QualityPreference[]; industry?:import('./industryState.js').IndustryState; teaching?:import('./teachingTypes.js').TeachingState; contextPreferences?:import('./runtimeContext.js').ContextPreferences[]; attentionStates?:import('./attention.js').AttentionState[]; featureBudgetPolicies?: import('./featurePricing.js').FeatureBudgetPolicy[]; id: string; oneNumber?: string; username: string; passwordHash: string; role: Role; defaultWorkspaceId: string; profile?: import("./betaProfile.js").AccountProfile; preferredModelId?: string; enabled: boolean; createdAt: string; featureCredentials?: import("./featureCredentials.js").FeatureCredential[]; registrationOrigin?:'visitor'|'wechat'; visitorAuthVersion?:number;analyticsExcluded?:boolean };
@@ -23,6 +24,8 @@ export type ModelConfig = {
 };
 
 export type Message = {
+  /** Owned project links actually consulted by the assistant. Re-authorize on open. */
+  projectSources?: {conversationId:string; projectId:string}[];
   /** A topic marker is display history only. Untagged messages predate the first switch. */
   topicId?: string; kind?: 'topic';
   /** A durable failed submission, not a task-acceptance receipt or model answer. */
@@ -39,6 +42,7 @@ export type MessageRecord = Required<Pick<Message, "id" | "role" | "content" | "
   localDelivery?: { executionId:string; round:number; inputMessageId:string;
     state:'completed'|'failed'|'cancelled'; answerStart:number; answerLength:number };
   topicId?: string; kind?: Message['kind'];
+  projectSources?: Message['projectSources'];
   rejectedSubmission?: Message['rejectedSubmission'];
   finishReason?: Message["finishReason"];
   workspaceId: string; userId: string; conversationId: string; modelId?: string; imageUrl?: string;

@@ -2,6 +2,18 @@ import type {LocalDeviceReadiness} from './localDeviceReadiness';
 import {discussionOnly,notionWriteRequested} from '../server/executionIntent';
 
 export type ProjectMode='codex'|'chat';
+// The suggestion is editable. The selected reply remains a separate, server-verified source.
+export const replyWorkRequest='根据这条回复做一份初稿，保存到项目文件夹，保留原文件。';
+export type ReplyWork={id:string;preview:string;originalMode:ProjectMode;seeded:boolean;folderId:string};
+export function prepareReplyWork(id:string,text:string,folderId:string,draft:string,mode:ProjectMode,prior?:ReplyWork){
+  const seeded=!draft.trim()||!!prior?.seeded&&draft===replyWorkRequest;
+  const selection:ReplyWork={id,folderId,originalMode:prior?.originalMode??mode,seeded,
+    preview:text.replace(/[#*`]+/g,'').replace(/\s+/g,' ').trim().slice(0,100)};
+  return {selection,draft:seeded?replyWorkRequest:draft};
+}
+export function undoReplyWork(draft:string,selection:ReplyWork) {
+  return selection.seeded&&draft===replyWorkRequest?'':draft;
+}
 export type ProjectRoute='codex'|'chat'|'skill'|'notion'|'image'|'legacy';
 export type ProjectTurnInput={
   project:boolean; mode:ProjectMode; text:string; image:boolean; skills:boolean; notion:boolean;
@@ -23,24 +35,24 @@ export function projectRoute(input:ProjectTurnInput):ProjectRoute {
   if(notionWriteRequested(input.text))return 'notion';
   return 'codex';
 }
-export type ProjectGate={label:string;action?:'folder'|'check'|'settings'|'new'|'status'};
+export type ProjectGate={label:string;button?:string;action?:'folder'|'check'|'settings'|'new'|'status'};
 export function projectGate(input:{
   device?:LocalDeviceReadiness;checking:boolean;verified:boolean;failed:boolean;busy:boolean;
   cannotResume?:string;running:boolean;waitingReceipt:boolean;backgroundCheck?:boolean;
 }):ProjectGate|undefined{
   const d=input.device;
-  if(input.failed)return {label:'上次执行的状态还没核对好。',action:'check'};
-  if(!input.verified||input.checking&&!input.backgroundCheck)return {label:'正在核对项目和电脑…'};
-  if(input.waitingReceipt)return {label:'上一次操作还没有确认结果，先核对进度。',action:'status'};
-  if(input.running)return {label:'Codex 正在处理上一条。可以切到其他对话。'};
+  if(input.failed)return {label:'还不知道上次有没有做完，请先检查进度。',action:'check'};
+  if(!input.verified||input.checking&&!input.backgroundCheck)return {label:'正在连接这台电脑…'};
+  if(input.waitingReceipt)return {label:'上次的结果还没确认，请先查看进度。',action:'status'};
+  if(input.running)return {label:'正在处理上一条。可以切到其他对话。'};
   // The direct endpoint independently probes the real device twice. A scheduled
   // poll must not swallow Enter every ten seconds or override a blocked round.
   if(!d&&input.checking&&input.backgroundCheck&&!input.busy&&!input.cannotResume)return;
   if(!d)return {label:'还没有读到电脑状态。',action:'check'};
   if(!d.connected)return {label:'请插入 ONE Key 并打开启动器，再检查连接。',action:'check'};
-  if(d.platform==='windows'||d.executor.installedSource==='builtin')return {label:'当前启动器只有内置文件工具。可切换到「仅讨论」或用内置工具。',action:'settings'};
-  if(d.folder.state!=='ready')return {label:d.folder.state==='unselected'?'选择项目文件夹后，Codex 会在这里工作。':'请重新核对项目文件夹的访问权限。',action:'folder'};
+  if(d.platform==='windows'||d.executor.installedSource==='builtin')return {label:'这台电脑暂时接不上之前的工作。可以切到「聊天形态」继续聊。',action:'settings'};
+  if(d.folder.state!=='ready')return {label:d.folder.state==='unselected'?'先选一个文件夹，做好的文件会放在那里。':'ONE 打不开项目文件夹。请检查它的位置和访问权限。',action:'folder'};
   if(input.busy||d.executor.state==='busy')return {label:'这台电脑正在处理其他工作，完成后再发送。',action:'check'};
-  if(d.executor.state!=='ready')return {label:'请先准备这台电脑的 Codex。',action:'folder'};
+  if(d.executor.state!=='ready')return {label:'处理文件前，请先在这台电脑上准备好 Codex。',action:'folder',button:'去准备'};
   if(input.cannotResume)return {label:input.cannotResume,action:'new'};
 }

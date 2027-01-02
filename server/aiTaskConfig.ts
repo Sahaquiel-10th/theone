@@ -77,13 +77,14 @@ export function updateTaskConfig(settings: SystemSettings, models: ModelConfig[]
   return next;
 }
 
-export function resolveAiTask(settings: SystemSettings, models: ModelConfig[], id: AiTaskKind, fallback: ModelConfig, choice?: "selected-chat") {
+export function resolveAiTask(settings: SystemSettings, models: ModelConfig[], id: AiTaskKind, fallback: ModelConfig, choice?: "selected-chat" | "selected-work") {
   const definition = findAiTaskDefinition(id)!;
   if (definition.implementation !== "existing") throw new Error("任务执行器尚未启用");
   const config = settings.aiTasks?.[id]?.published;
   // A personal selection only changes the model for ordinary conversation
   // and general work. The published prompt, tools and limits stay in force.
-  const useSelection = choice === "selected-chat" && ["coordinator", "task_worker", "chat", "orchestrator"].includes(id);
+  const useSelection = choice === "selected-chat" && ["coordinator", "task_worker", "chat", "orchestrator"].includes(id)
+    || choice === "selected-work" && id === "codex_execution";
   const selected = !useSelection && config?.modelId ? models.find(model => model.id === config.modelId) : fallback;
   if (!selected?.enabled || selected.kind !== definition.modelKind) throw new Error(`${definition.name}配置的模型不可用，请联系管理员`);
   const model = structuredClone(selected);

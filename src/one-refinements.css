@@ -1,14 +1,14 @@
 /* A quiet room for ONE; its personality lives in the eye and its voice. */
-.one-shell:not(.execution-shell) .one-chrome-button,
-.one-shell:not(.execution-shell) .one-current-space {
+.app-shell.one-shell .one-chrome-button,
+.app-shell.one-shell .one-current-space {
   border-color: transparent;
   background: transparent;
   box-shadow: none;
   backdrop-filter: none;
 }
 
-.one-shell:not(.execution-shell) .one-chrome-button:hover,
-.one-shell:not(.execution-shell) .one-chrome-button.active {
+.app-shell.one-shell .one-chrome-button:hover,
+.app-shell.one-shell .one-chrome-button.active {
   background: rgb(28 26 22 / 5%);
   color: #25241f;
 }

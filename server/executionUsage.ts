@@ -14,6 +14,7 @@ export type ExecutionUsageSummary = {
   settledMicros?: number;
   reservedMicros?: number;
   gatewayThisRound: boolean;
+  roundModelNames?: string[];
 };
 
 function amount(value: unknown): value is number {
@@ -52,7 +53,7 @@ function add(summary:ExecutionUsageSummary, row:ModelUsageRecord){
   }
 }
 
-/** One pass for the entire list. Raw call identifiers, model names, vendor
+/** One pass for the entire list. Raw call identifiers, upstream model IDs, vendor
  * prices, payer details and the internal binding never leave the server. */
 export function executionUsageByTask(db:Pick<Database,'modelUsageRecords'>,scope:Owner,tasks:readonly ExecutionTask[]){
   const own=(record:Owner)=>record.workspaceId===scope.workspaceId && record.userId===scope.userId;
@@ -74,7 +75,15 @@ export function executionUsageByTask(db:Pick<Database,'modelUsageRecords'>,scope
     if(prepare)summary.preparationCalls++;
     else {
       summary.executionCalls++;
-      if(row.activity==='codex_execution'&&binding.round===(task.reportRound??0))summary.gatewayThisRound=true;
+      if(row.activity==='codex_execution'&&binding.round===(task.reportRound??0)){
+        summary.gatewayThisRound=true;
+        // This is the public label frozen on the actual billed call, never
+        // the current settings choice or a supplier identifier.
+        if(row.status==='success'&&row.modelNameSnapshot&&amount(row.chargedMicros)){
+          const names=summary.roundModelNames??=[];
+          if(!names.includes(row.modelNameSnapshot))names.push(row.modelNameSnapshot);
+        }
+      }
     }
     add(summary,row);
   }

@@ -74,12 +74,12 @@ void main(){
  vec3 normal=normalize(vec3(direction*slope*.34,1.));
  vec2 offset=normal.xy*(2.+4.*(1.-normal.z));
  vec3 transmitted=environment(p-offset,dark);
- vec3 dayTint=mix(vec3(.952,.963,.964),vec3(.914,.935,.946),sceneKind);
+ vec3 dayTint=vec3(.982,.990,.995);
  vec3 tint=mix(dayTint,vec3(.175,.218,.245),dark);
  float centre=ease(0.,9.,depth);
  // A stable reading veil has its own optical weight. It still transmits the
  // common directional scene; the rail has a denser, distinct material role.
- float dayVeil=mix(mix(.50,.73,sceneKind),mix(.77,.90,sceneKind),centre);
+ float dayVeil=mix(mix(.50,.73,sceneKind),mix(.91,.952,sceneKind),centre);
  vec3 glass=mix(transmitted,tint,mix(dayVeil,mix(.48,.75,centre),dark));
  vec2 ownership=texture2D(silhouette,uvAt(p)).rg;
  float rail=max(ownership.r-ownership.g,0.);

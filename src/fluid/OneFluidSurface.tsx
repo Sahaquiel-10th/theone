@@ -2,7 +2,8 @@ import { useId, useLayoutEffect, useRef } from 'react';
 import { createEyeAttention } from './attention';
 import { fluidMetrics, mainRightAt, seamTension, clamp01, createFluidGeometry, fluidAnchorPosition, getBubbleBounds, getFluidLayout, sidebarOffset, smoothProgress } from './geometry';
 import {fissionOrder} from './motionOrder';
-import {entryPocketPath,sidebarEntryGeometry} from './entry';
+import {entryPocketMetrics,entryPocketPath,sidebarEntryGeometry} from './entry';
+import {createEntryPulse} from './entryPulse';
 import {FluidCompanionLogo} from './FluidCompanionLogo';
 import {createSurfaceOptics} from './surfaceOptics';
 import {openShoulderCut,shoulderBridge} from './shoulder';
@@ -13,12 +14,16 @@ export { getFluidLayout } from './geometry';
 export type { BubbleKind, EyeOwner, FluidFrame, FluidLayout } from './types';
 
 export interface OneFluidSurfaceProps {
-  executionActive?: boolean;
   accent?: 'solar'|'iris'|'jade';
   scene?: 'silver'|'graphite';
   width: number;
   height: number;
   activityOpen: boolean;
+  unseenWork?: number;
+  activeWork?: number;
+  awaitingWork?: number;
+  otherActivity?: boolean;
+  runningEdge?: BubbleKind;
   localOpen: boolean;
   sidebarOpen: boolean;
   sizing?: FluidSizing;
@@ -87,6 +92,7 @@ export function OneFluidSurface(props: OneFluidSurfaceProps) {
     const optics=opticalCanvas.current?createSurfaceOptics(opticalCanvas.current,()=>{root.dataset.optical='false';}):null;
     root.dataset.optical=String(!!optics);
     const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    const pulse=createEntryPulse(start);
     let layout = getFluidLayout(latest.current.width, latest.current.height, latest.current.sizing);
     const bubbles: Record<BubbleKind, BubbleMotion> = { activity: initialBubble(), local: initialBubble() };
     const sizes = {
@@ -157,7 +163,7 @@ export function OneFluidSurface(props: OneFluidSurfaceProps) {
         Object.assign(eye,destination(eye.owner,current)); eye.r = FLUID_EYE_RADIUS; eye.join = 1; eye.blink = 1;
       }
     }
-    function paint() {
+    function paint(motion?:ReturnType<typeof pulse.sample>,entryOnly=false) {
       if (disposed) return;
       const current = motionLayout();
       const phases: FluidPhases = { activity: clamp01(bubbles.activity.p), local: clamp01(bubbles.local.p), sidebar: clamp01(sidebar.p), mainEye: 0 };
@@ -184,12 +190,20 @@ export function OneFluidSurface(props: OneFluidSurfaceProps) {
         if(kind==='local'){setAttr(joinedLocalSocket.current,'d',entryPocketPath(bounds.left,fluidPanelEye(bounds).y,amount,1));setAttr(joinedLocalSocket.current,'opacity',String(pocket*joinedLocal));}
         const rest=kind==='activity'?activityRestSocket.current:localRestSocket.current;
         const restAmount=1-smoothProgress(b.p,.02,.90),restX=current.width-14,restY=fluidRestEntryY(bounds,kind);
-        const restOutline=entryPocketPath(current.width-.5,restY,0,-1);
+        const offset=motion?.edge===kind?motion.offset:0;
+        const restOutline=entryPocketPath(current.width-.5,restY,0,-1,offset);
         setAttr(rest,'d',restOutline);setAttr(rest,'opacity',String(restAmount));
         const anchor = fluidAnchorPosition(current.width,bounds,clamp01(b.p),kind);
         const point = b.target && b.p > .96 ? destination(kind,current) : b.p<.02?{x:restX-1,y:restY}:anchor;
         const button = kind === 'activity' ? activityHit.current : localHit.current;
-        if (button) { button.style.left = `${point.x}px`; button.style.top = `${point.y}px`; }
+        if (button) {
+          button.style.left = `${point.x}px`; button.style.top = `${point.y}px`;
+          // Keep the reflection on the arc while the hit target stays still.
+          const rim=entryPocketMetrics(current.width-.5,restY,0,-1,offset);
+          button.style.setProperty('--entry-center',`${rim.centre-point.x}px`);
+          button.style.setProperty('--entry-radius',`${rim.radius}px`);
+          button.style.setProperty('--entry-rest',String(1-smoothProgress(b.p,0,.04)));
+        }
         root!.dataset[`${kind}Progress`] = clamp01(b.p).toFixed(4);
         root!.dataset[`${kind}Recoil`] = b.recoil.toFixed(3);
       }
@@ -207,9 +221,10 @@ export function OneFluidSurface(props: OneFluidSurfaceProps) {
         const path=(node:SVGPathElement|null)=>({path:node?.getAttribute('d')||'',opacity:Number(node?.getAttribute('opacity')??1)});
         const metrics=fluidMetrics(current,phases);
         const seams=KINDS.map(kind=>{const bounds=getBubbleBounds(current,kind),y=bounds.top+bounds.height/2;return{x:(mainRightAt(current,metrics,y)+bounds.left)/2,y,tension:seamTension(phases[kind]||0)};}) as [{x:number;y:number;tension:number},{x:number;y:number;tension:number}];
-        optics.draw({seams,origin:{x:rect.left,y:rect.top},fills:[{path:outline}],cuts:[sourceSocket,activitySocket,localSocket,joinedLocalSocket,activityRestSocket,localRestSocket].map(ref=>path(ref.current)),foreground:[path(railMaterial.current)],eye:path(eyeMaterial.current),night:!!latest.current.executionActive,accent:latest.current.accent,scene:latest.current.scene});
+        optics.draw({seams,origin:{x:rect.left,y:rect.top},fills:[{path:outline}],cuts:[sourceSocket,activitySocket,localSocket,joinedLocalSocket,activityRestSocket,localRestSocket].map(ref=>path(ref.current)),foreground:[path(railMaterial.current)],eye:path(eyeMaterial.current),night:false,accent:latest.current.accent,scene:latest.current.scene});
       }
       root!.dataset.eyeOwner = eye.owner; root!.dataset.eyeStage = eye.stage;
+      if(entryOnly)return;
       latest.current.onProgress?.({ activity: phases.activity!, local: phases.local!, sidebar: phases.sidebar!, activityRecoil: bubbles.activity.recoil, localRecoil: bubbles.local.recoil, eyeOwner: eye.owner, activityHeight:current.activityBounds.height,localHeight:current.localBounds.height,localTop:current.localBounds.top });
     }
     function tick(time: number) {
@@ -236,7 +251,9 @@ export function OneFluidSurface(props: OneFluidSurfaceProps) {
       for (let i=0;i<count;i++) { sidebar.v += (38*(sidebar.target-sidebar.p)-12.5*sidebar.v)*step; sidebar.p += sidebar.v*step; }
       if (Math.abs(sidebar.target-sidebar.p)<.0005 && Math.abs(sidebar.v)<.005) { sidebar.p=sidebar.target; sidebar.v=0; } else moving=true;
       advanceEye(dt,motionLayout()); if (eye.stage !== 'rest') moving=true;
-      paint(); frame=moving?requestAnimationFrame(tick):0;
+      const motion=pulse.sample(time);
+      paint(motion,!moving&&!!motion);
+      frame=moving||motion?requestAnimationFrame(tick):0;
     }
     function start() { if (!disposed && !frame) { lastTime=performance.now(); frame=requestAnimationFrame(tick); } }
     function settleImmediately() {
@@ -266,12 +283,17 @@ export function OneFluidSurface(props: OneFluidSurfaceProps) {
         previousTarget=target; previousVersion=next.attentionVersion;
         if (target === 'main') attention.release(attention.snapshot().owner); else attention.activate(target);
       }
-      if (reduced.matches) settleImmediately(); else { paint(); start(); }
+      syncPulse();
+      if (reduced.matches) settleImmediately(); else { paint(pulse.sample(performance.now())); start(); }
     }
-    function preferenceChanged() { if (reduced.matches) settleImmediately(); }
-    function pageHidden(event: PageTransitionEvent) { cancelAnimationFrame(frame); frame=0; if (!event.persisted) attention.dispose(); }
-    function visibilityChanged(){if(document.hidden){cancelAnimationFrame(frame);frame=0;}else start();}
-    function pageShown(event: PageTransitionEvent) { if (event.persisted) start(); }
+    function syncPulse(){
+      const edge=latest.current.runningEdge;
+      pulse.set(!document.hidden&&!reduced.matches&&edge&&!bubbles[edge].target?edge:undefined);
+    }
+    function preferenceChanged() { syncPulse(); if (reduced.matches) settleImmediately(); }
+    function pageHidden(event: PageTransitionEvent) { pulse.set(); cancelAnimationFrame(frame); frame=0; if (!event.persisted) attention.dispose(); }
+    function visibilityChanged(){syncPulse();if(document.hidden){cancelAnimationFrame(frame);frame=0;}else start();}
+    function pageShown(event: PageTransitionEvent) { if (event.persisted) {syncPulse();start();} }
     controller.current=update;
     reduced.addEventListener('change',preferenceChanged);
     window.addEventListener('pagehide',pageHidden);
@@ -279,15 +301,18 @@ export function OneFluidSurface(props: OneFluidSurfaceProps) {
     document.addEventListener('visibilitychange',visibilityChanged);
     update();
     return () => {
-      disposed=true; cancelAnimationFrame(frame); attention.dispose(); optics?.dispose(); controller.current=null;
+      disposed=true; pulse.set(); cancelAnimationFrame(frame); attention.dispose(); optics?.dispose(); controller.current=null;
       reduced.removeEventListener('change',preferenceChanged);
       document.removeEventListener('visibilitychange',visibilityChanged);
       window.removeEventListener('pagehide',pageHidden); window.removeEventListener('pageshow',pageShown);
     };
   }, []);
 
-  useLayoutEffect(() => { controller.current?.(); }, [props.executionActive,props.accent,props.scene,props.width,props.height,props.activityOpen,props.localOpen,props.sidebarOpen,props.attentionTarget,props.attentionVersion,props.sizing?.activityHeight,props.sizing?.localHeight,props.sizing?.paired]);
+  useLayoutEffect(() => { controller.current?.(); }, [props.accent,props.scene,props.width,props.height,props.runningEdge,props.activityOpen,props.localOpen,props.sidebarOpen,props.attentionTarget,props.attentionVersion,props.sizing?.activityHeight,props.sizing?.localHeight,props.sizing?.paired]);
 
+  const activitySummary=[props.awaitingWork&&props.awaitingWork+' 项待确认',props.activeWork&&props.activeWork+' 项进行中',
+    props.unseenWork&&props.unseenWork+' 个新结果'].filter(Boolean).join('，');
+  const activityLabel=props.activityOpen?'收起动态':activitySummary?'展开动态，'+activitySummary:'展开动态';
   const hitStyle = { position: 'absolute' as const, width: 64, height: 64, padding: 0, border: 0, borderRadius: '50%', background: 'transparent', cursor: 'pointer', transform: 'translate(-50%,-50%)', pointerEvents: 'auto' as const, touchAction: 'manipulation' };
   return <div ref={scene} className="one-fluid-surface" data-one-fluid-surface style={{ position:'absolute',inset:0,width:props.width,height:props.height,pointerEvents:'none' }}>
     <canvas ref={opticalCanvas} className="one-fluid-optics" aria-hidden="true"/>
@@ -320,8 +345,12 @@ export function OneFluidSurface(props: OneFluidSurfaceProps) {
       <path ref={eyeMaterial} fill="var(--fluid-material)"/>
     </svg>
     <div ref={eyeArt} className="one-fluid-eye-art" aria-hidden="true" style={{width:FLUID_EYE_SIZE,height:FLUID_EYE_SIZE}}><FluidCompanionLogo/></div>
-    <button ref={activityHit} type="button" title="提醒" className="one-fluid-trigger" data-fluid-trigger="activity" aria-expanded={props.activityOpen} aria-label={props.activityOpen?'收起提醒':'展开提醒'} style={hitStyle} onClick={props.onActivityToggle} />
-    <button ref={localHit} type="button" title="本机执行" className="one-fluid-trigger" data-fluid-trigger="local" aria-expanded={props.localOpen} aria-label={props.localOpen?'收起本机执行':'展开本机执行'} style={hitStyle} onClick={props.onLocalToggle} />
+    <button ref={activityHit} type="button" title={activityLabel} data-new-work={!!props.unseenWork||undefined}
+      data-executing={props.runningEdge==='activity'||undefined}
+      data-reminder={!!(props.awaitingWork||props.unseenWork||props.otherActivity)||undefined}
+      className="one-fluid-trigger" data-fluid-trigger="activity" aria-expanded={props.activityOpen}
+      aria-label={activityLabel} style={hitStyle} onClick={props.onActivityToggle}/>
+    <button ref={localHit} type="button" data-executing={props.runningEdge==='local'||undefined} title={props.localOpen?'收起工作进展':props.runningEdge==='local'?'展开工作进展，正在处理':'工作进展与更新'} className="one-fluid-trigger" data-fluid-trigger="local" aria-expanded={props.localOpen} aria-label={props.localOpen?'收起工作进展':'展开工作进展'} style={hitStyle} onClick={props.onLocalToggle} />
     <button ref={sourceHit} type="button" title="对话与导航" className="one-fluid-trigger" data-fluid-trigger="main" aria-expanded={props.sidebarOpen} aria-label={props.sidebarOpen?'收起侧边栏':'展开侧边栏'} style={{...hitStyle,width:56}} onClick={props.onSidebarToggle} />
   </div>;
 }

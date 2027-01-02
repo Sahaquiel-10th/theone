@@ -62,9 +62,9 @@ main.one-fluid-workspace.one-shell.one-studio .coordinator-messages .coordinator
   max-width: min(76%, var(--fluid-block-width, 76%));
   margin-left: auto;
   margin-right: var(--fluid-user-inset, 0px);
-  padding: 12px 17px 13px;
+  padding: 9px 15px 10px;
   border: 1px solid color-mix(in srgb, var(--fluid-user-ink, var(--fluid-ink)) 7%, transparent);
-  border-radius: 21px 21px 7px 21px;
+  border-radius: 18px 18px 5px 18px;
   background: var(--fluid-user-fill);
   color: var(--fluid-user-ink, var(--fluid-ink));
   box-shadow: none;
@@ -72,7 +72,7 @@ main.one-fluid-workspace.one-shell.one-studio .coordinator-messages .coordinator
 main.one-fluid-workspace.one-shell.one-studio .coordinator-messages .coordinator-message.user::before {
   content: '你';
   margin-bottom: 5px;
-  color: color-mix(in srgb, var(--fluid-user-ink, var(--fluid-ink)) 60%, transparent);
+  color: color-mix(in srgb, var(--fluid-user-ink, var(--fluid-ink)) 88%, transparent);
   letter-spacing: 0;
 }
 /* A failed turn and its recovery button sit on the user's bubble, not the page. */
@@ -102,7 +102,7 @@ main.one-fluid-workspace.one-shell.one-studio .coordinator-message.assistant :is
   line-height: 1.78;
 }
 main.one-fluid-workspace.one-shell.one-studio .coordinator-message.assistant p {
-  margin: 0 0 12px;
+  margin: 0 0 8px;
   white-space: normal;
 }
 main.one-fluid-workspace.one-shell.one-studio .coordinator-message.assistant :is(h1,h2,h3,h4,h5,h6) {
