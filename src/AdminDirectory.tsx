@@ -9,8 +9,8 @@ const directory = [
     { id: "overview", label: "总览", Icon: Gauge, keywords: "统计 经营 健康 备份 系统" }
   ] },
   { group: "账号与设备", pages: [
+    { id: "users", label: "账号", Icon: Users, keywords: "用户 登录名 昵称 ONE号 开通 个人电力 赠送额度 用量 流水 赠送记录" },
     { id: "keys", label: "ONE Key", Icon: Usb, keywords: "设备与制盘 供应商制盘码 批次 灌装 挂失 扫码 激活 U盘" },
-    { id: "users", label: "账号", Icon: Users, keywords: "用户 登录名 昵称 ONE号 开通" },
     { id: "companies", label: "企业", Icon: Building2, keywords: "公司 权限 成员 对公" }
   ] },
   { group: "模型与功能", pages: [
@@ -99,8 +99,8 @@ export function AdminDirectory({ current, onSelect }: { current: AdminRoute; onS
 
 export function AdminShortcuts({ onSelect, pending, reviews }: { onSelect: Navigate; pending?: number; reviews?: number }) {
   return <nav className="admin-shortcuts" aria-label="常用操作">
+    <button type="button" onClick={() => onSelect("users")}><Users size={17}/>查账号与赠送<ArrowUpRight size={14}/></button>
     <button type="button" onClick={() => onSelect("keys")}><Usb size={17}/>设备与制盘<ArrowUpRight size={14}/></button>
-    <button type="button" onClick={() => onSelect("users")}><Users size={17}/>查找账号<ArrowUpRight size={14}/></button>
     <button type="button" onClick={() => onSelect("accounts")}><Wallet size={17}/>待入账充值 <strong>{pending ?? "—"}</strong></button>
     <button type="button" onClick={() => onSelect("usage")}><ChartColumn size={17}/>待核对用量 <strong>{reviews ?? "—"}</strong></button>
   </nav>;

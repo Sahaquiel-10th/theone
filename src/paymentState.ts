@@ -1,5 +1,10 @@
+import {topUpMicros, TOP_UP_CNY_PER_POWER} from '../server/permanentTopUp';
+
 export type Order = {
   product?: {id:string;label:string;kind:string};
+  permanentTopUp?:boolean;
+  requestedMicros?:number;
+  cnyPerPowerSnapshot?:number;
   id:string;
   status:string;
   amountCny:number;
@@ -9,6 +14,24 @@ export type Order = {
   membershipActivatedAt?:string;
 };
 export type PaymentReceipt = { order:Order; reused?:boolean; qrCode?:string|null };
+
+export function quoteTopUp(text:string){
+  const parts=/^(\d{1,5})(?:\.(\d{1,2}))?$/.exec(text.trim());
+  if(!parts)return;
+  const fen=Number(parts[1])*100+Number((parts[2]??'').padEnd(2,'0'));
+  if(fen<1||fen>1_000_000)return;
+  return {fen,micros:topUpMicros(fen)};
+}
+export function powerText(micros:number){
+  return (micros/1e6).toLocaleString('zh-CN',{maximumFractionDigits:6});
+}
+export function isTopUpQuote(order:Order,quote:NonNullable<ReturnType<typeof quoteTopUp>>){
+  return order.permanentTopUp===true&&!order.product&&order.cnyPerPowerSnapshot===TOP_UP_CNY_PER_POWER
+    &&order.amountCny===quote.fen/100&&order.requestedMicros===quote.micros;
+}
+export function orderLabel(order:Order){
+  return order.product?.label??(order.permanentTopUp&&order.requestedMicros?`充值 ${powerText(order.requestedMicros)} 永久电力`:'微信充值');
+}
 
 export function orderState(order:Order,now=Date.now()){
   if(order.status==='paid')return 'paid';

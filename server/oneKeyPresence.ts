@@ -43,6 +43,7 @@ type PendingLocalRequest = {
   socket: WebSocket;
   taskId: string;
   configuration?: boolean;
+  executorProbe?: boolean;
   folder?: boolean;
   change?: boolean;
   preparationPhase?: string;
@@ -272,6 +273,15 @@ export class OneKeyPresence {
   supportsCodex(deviceId: string, installationId?: string) {
     const socket = this.sockets.get(deviceId), state = socket ? this.states.get(socket) : undefined;
     return Boolean(this.isConnected(deviceId, installationId) && state && (state.capabilities.has("codex_exec_v1") || !state.capabilities.has("local_tools_v1")));
+  }
+
+  /** A project never uses an ambient account or an unbound local directory. */
+  supportsProjectCodex(deviceId: string, installationId?: string) {
+    const socket = this.sockets.get(deviceId);
+    const state = socket ? this.states.get(socket) : undefined;
+    return Boolean(this.codexGateway && state && this.isConnected(deviceId,installationId) &&
+      ['codex_exec_v1','codex_gateway_v1','project_folder_v1','task_directory_binding_v1',terminalReceiptCapability]
+        .every(cap => state.capabilities.has(cap)));
   }
 
   private runtimeConnection(db: Database, owner: UpdateOwner) {
@@ -590,30 +600,43 @@ export class OneKeyPresence {
       if (install) throw new OneKeyPresenceError('正在准备工具或更换工作目录，请完成后再试');
       return { available: true, preparing: true, phase: pending.preparationPhase, version: release.version, size: release.size };
     }
+    // Re-probe on a user-initiated POST too. An old browser tab must not
+    // replace a user-owned installation or dispatch a same/older release.
+    // The launcher independently rechecks these constraints before download.
+    const probeId = uid('probe');
+    const result = await this.configurationResult(probeId, {deviceId:scope.deviceId,socket,taskId:'device_settings',
+      configuration:true,executorProbe:true,change:false,workspaceId:scope.workspaceId,userId:scope.userId},
+      {type:'executor_status',requestId:probeId},options?.timeoutMs??(install?12_000:60_000),
+      '未能核对本机工具版本，请重新检查。',options?.signal);
+    if ((result.output && !validRuntimeVersion(result.output)) || (!result.output && result.targetName))
+      throw new OneKeyPresenceError('没有收到有效的本机工具版本，请重新检查。');
+    const installedVersion = result.output || undefined;
+    // Only an explicit managed source is eligible for updates. Older probes
+    // without a source may still run, but are never a target for replacement.
+    const installedSource = installedVersion
+      ? result.targetName === 'managed' ? 'managed' as const : 'existing' as const
+      : undefined;
+    const updateAvailable = installedSource==='managed' && !!installedVersion && compareRuntimeVersions(installedVersion, release.version)<0;
+    if (!install || (installedVersion && !updateAvailable)) {
+      return { available:true, preparing:false, version:release.version, size:release.size,
+        installedVersion, installedSource, updateAvailable,
+        error: installedVersion ? undefined : state.executorPreparationError,
+        preparationWarning:updateAvailable&&state.executorPreparationError?'上次执行工具更新未完成，原版本仍可使用。':undefined };
+    }
     const db = await this.store.read();
-    if (install && (this.preserveUpdateTransport(state) || db.executionTasks.some(t => t.deviceId === scope.deviceId && t.installationId === scope.installationId && !executionTerminal(t.status))))
+    if (this.preserveUpdateTransport(state) || db.executionTasks.some(t => t.deviceId === scope.deviceId && t.installationId === scope.installationId && !executionTerminal(t.status)))
       throw new OneKeyPresenceError('本机正在执行任务或更新 ONE，请完成后再准备工具');
-    if (install && [...this.pendingLocal.values()].some(p => p.socket === socket && p.configuration && p.change))
+    if ([...this.pendingLocal.values()].some(p => p.socket === socket && p.configuration && p.change))
       throw new OneKeyPresenceError('正在准备工具或更换工作目录，请完成后再试');
     if (this.sockets.get(scope.deviceId) !== socket || !state.authenticated) throw new OneKeyPresenceError('本机连接已变更，请重新检查');
     const requestId = uid('prep');
-    if (install) state.executorPreparationError = undefined;
-    options?.signal?.throwIfAborted();
-    const response=this.configurationResult(requestId,{deviceId:scope.deviceId,socket,taskId:'device_settings',configuration:true,change:install,preparationPhase:install?'checking':undefined,workspaceId:scope.workspaceId,userId:scope.userId},
-      {type:install?'executor_prepare':'executor_status',requestId,envelope:install?release.envelope:undefined},options?.timeoutMs??(install?540_000:60_000),'工具准备尚未返回；请重新检查状态，不会自动执行任务',options?.signal);
-    if (install) {
-      // Downloads may outlive an HTTP proxy timeout. Acknowledge dispatch now;
-      // status polling checks the actual installed tool, never repeats install.
-      void response.catch(error => { state.executorPreparationError = error instanceof Error ? error.message.slice(0, 1000) : '准备未完成，请重新检查'; });
-      return { available: true, preparing: true, phase: 'checking', version: release.version, size: release.size };
-    }
-    const result = await response;
-    // Status contains no executable path or gateway credentials.
-    const installedVersion = validRuntimeVersion(result.output) ? result.output : undefined;
-    const installedSource = installedVersion && result.targetName === 'existing' ? 'existing' as const : installedVersion ? 'managed' as const : undefined;
-    return { available: true, preparing: false, version: release.version, size: release.size, installedVersion, installedSource,
-      error: installedVersion ? undefined : state.executorPreparationError,
-      preparationWarning:installedVersion&&state.executorPreparationError?'上次执行工具更新未完成；当前已安装工具检查正常。':undefined };
+    state.executorPreparationError = undefined;
+    const response=this.configurationResult(requestId,{deviceId:scope.deviceId,socket,taskId:'device_settings',configuration:true,change:true,preparationPhase:'checking',workspaceId:scope.workspaceId,userId:scope.userId},
+      {type:'executor_prepare',requestId,envelope:release.envelope},540_000,'工具准备尚未返回；请重新检查状态，不会自动执行任务');
+    // Downloads may outlive an HTTP proxy timeout. Acknowledge dispatch now;
+    // status polling checks the actual installed tool, never repeats install.
+    void response.catch(error => { state.executorPreparationError = error instanceof Error ? error.message.slice(0, 1000) : '准备未完成，请重新检查'; });
+    return { available: true, preparing: true, phase: 'checking', version: release.version, size: release.size };
   }
 
   async executeLocalTool(deviceId: string, taskId: string, tool: LocalToolName, args: Record<string, unknown>, installationId?: string) {
@@ -960,6 +983,8 @@ export class OneKeyPresence {
       if (!device || (pending.configuration ? device.workspaceId !== pending.workspaceId || device.userId !== pending.userId : !task || task.workspaceId !== device.workspaceId || task.userId !== device.userId)) pending.reject(new OneKeyPresenceError("ONE Key 或执行任务已失效"));
       else if (pending.folder && message.type === 'tool_result') pending.reject(new Error('未收到本机的文件夹选择结果'));
       else if (message.type === "local_error" || message.ok === false) pending.reject(new Error(message.error?.slice(0, 2000) || "本机工具执行失败"));
+      else if (pending.executorProbe && (message.type !== 'local_ready' || typeof message.output !== 'string'))
+        pending.reject(new OneKeyPresenceError('未收到本机的工具检查结果，请重新检查。'));
       else if(message.targetName!==undefined&&(typeof message.targetName!=='string'||message.targetName.length>4096||/[\x00-\x1f\x7f]/.test(message.targetName)))pending.reject(new OneKeyPresenceError('本机未返回有效的完整目录绑定'));
       else pending.resolve({ targetName: message.targetName, output: message.output?.slice(0, 120_000) ?? "" });
       return;
@@ -1024,7 +1049,9 @@ export class OneKeyPresence {
       // Legacy launchers do not enter the durable receipt transaction below.
       // They need the same final round check after asynchronous gateway setup.
       assertExecutionDispatchRound(task, payload.round);
-      if(Boolean(handoff)!==Boolean(task.proposal)||handoff&&(!payload.gateway||!this.states.get(socket)?.capabilities.has(terminalReceiptCapability)))
+      if(handoff?.projectChat&&(!projectKey||!binding||!this.supportsProjectCodex(deviceId,installationId)))
+        throw new OneKeyPresenceError('项目的 Codex 连接已变化，请更新启动器并核对文件夹。');
+      if(Boolean(handoff)!==Boolean(task.proposal||handoff?.projectChat)||handoff&&(!payload.gateway||!this.states.get(socket)?.capabilities.has(terminalReceiptCapability)))
         throw new OneKeyPresenceError('这台电脑还无法通过 ONE 核对提案。请更新启动器后再继续，未改用个人账号。');
       if (this.states.get(socket)?.capabilities.has(terminalReceiptCapability)) {
         await this.store.mutate(database => {
@@ -1041,7 +1068,7 @@ export class OneKeyPresence {
           // before recording the attempt; a denial leaves no in-flight receipt.
           if(handoff){
             try{payload.instruction=handoff.attach(database,active);}
-            catch{throw new OneKeyPresenceError('提案资料、权限或原任务已经变化。请回到原任务核对，未下发到电脑。');}
+            catch{throw new OneKeyPresenceError(handoff.projectChat?'项目资料、目录或授权已经变化。未下发到电脑，请核对项目。':'提案资料、权限或原任务已经变化。请回到原任务核对，未下发到电脑。');}
           }
           const attempt = active.deliveryAttempt?.round === (active.reportRound ?? 0) ? active.deliveryAttempt.id : uid('attempt');
           recordExecutionAttempt(database, active, attempt, new Date().toISOString());

@@ -41,14 +41,14 @@ test('first-time folder selection is allowed only after an explicit local action
  }
 });
 test('the real execute button accepts ready coordinator attachments only; existing execution continuation stays restricted',()=>{
- const disabled=source.slice(source.indexOf('className="composer-execute"')).match(/disabled=\{([^}]+)\}/)![1];
+ const disabled=source.slice(source.indexOf('aria-label={localDevice.canRequestExecution?')).match(/disabled=\{([^}]+)\}/)![1];
  const check=(context:Record<string,unknown>)=>new Function('context',`with(context){return ${disabled};}`)({content:'处理这张图',targetLoading:false,preparingExecution:false,executionBusy:false,localDevice:{canRequestExecution:true},...noAttachments,coordinator:{enabled:true},...context});
  assert.equal(check({pendingAttachments:[{id:'image',status:'ready'}]}),false);
  assert.equal(check({pendingAttachments:[{id:'document',status:'ready'}]}),false);
  for(const status of ['queued','parsing','failed',undefined])assert.equal(check({pendingAttachments:[{id:'image',status}]}),true);
  assert.equal(check({uploadingAttachments:true,pendingAttachments:[{id:'image',status:'ready'}]}),true);
  assert.equal(check({coordinator:{enabled:false},pendingAttachments:[{id:'image',status:'ready'}]}),true);
- const continuation=source.slice(source.indexOf('id="one-studio-send"'),source.indexOf('className="composer-execute"'));
+ const continuation=source.slice(source.indexOf('id="one-studio-send"'),source.indexOf('aria-label={localDevice.canRequestExecution?'));
  assert.match(continuation,/composeMode === "execution"[\s\S]*pendingAttachments.length > 0/);
 });
 test('executeDraft defends attachment eligibility before preparation so legacy and unfinished files cannot disappear',async()=>{
@@ -66,6 +66,13 @@ test('ready attachments traverse the actual executeDraft and sendMessage closure
  context.sendMessage=actual('async function sendMessage(','async function send(event: FormEvent)','sendMessage',context);
  await actual('async function executeDraft(','async function sendExecutionMessage','executeDraft',context)('处理这两个文件',{});
  assert.equal(submissions.length,1);assert.equal(submissions[0].localExecution,true);assert.deepEqual(submissions[0].attachmentIds,['owned-image','owned-document']);assert.equal(submissions[0].outputDestination,undefined);
+ Object.assign(context,{projects:{enabled:true},modelPreference:{getSnapshot:()=>({phase:'ready'})},methodCommands:{current:null},outputDestination:'chat',notionWriteRequested:()=>false,document:{getElementById:()=>null}});
+ await context.sendMessage('分析这两个附件');
+ assert.deepEqual(submissions[1].attachmentIds,['owned-image','owned-document']);
+ assert.equal(submissions[1].assistantOnly,undefined);
+ context.pendingAttachments=[];
+ await context.sendMessage('再帮我想想');
+ assert.equal(submissions[2].assistantOnly,true);
 });
 test('only an exact user-restored local retry retains its execute intent; editing it into a question does not',async()=>{
  for(const changed of ['','text','topic']){

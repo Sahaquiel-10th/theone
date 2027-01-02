@@ -104,6 +104,7 @@ type Job = {
 };
 type Detail = { conversation: Conversation; jobs: Job[]; recovery?: import('./taskRecovery').TaskRecovery };
 export type CoordinatorSubmission = {
+  assistantOnly?:boolean;
   topicId?:string;
   outputDestination?: 'chat' | 'notion' | 'local';
   featureApprovals?: import('../server/featurePricing').FeatureApproval[];
@@ -513,10 +514,11 @@ export function useCoordinator(
     featureIds:string[]=[],
     expectedProjectId?:string|null,
     expectedModelId?:string,
+    projectDiscussion=false,
   ) {
     assertCoordinatorInput(text);
     submissionError.current='';setError("");
-    const receiptKey = JSON.stringify([userId,workspaceId,id,text,attachmentIds,outputDestination,...featureIds]);
+    const receiptKey = JSON.stringify([userId,workspaceId,id,text,attachmentIds,outputDestination,...(projectDiscussion?[true]:[]),...featureIds]);
     const featureApprovals=await approveFeaturePrices(boundedApi,featureIds,id);
     if(!isCurrent())throw new ApiError('登录账号已切换，旧页面的操作已取消',undefined,409,'SESSION_CHANGED');
     const storageKey = `one-task-operation:${userId}:${encodeURIComponent(workspaceId)}:${id}`;
@@ -538,7 +540,7 @@ export function useCoordinator(
     try{
       const result=await coordinatorRequest<{status?:string;failure?:unknown;message?:{content?:string;requestId?:string};operationId?:string}>(api,`/api/coordinator/tasks/${encodeURIComponent(id)}/messages`, {
         method: "POST",
-        body: JSON.stringify({ operationId, text, attachmentIds, featureApprovals, outputDestination, expectedProjectId, expectedModelId, ...(featureIds.length?{featureIds,confirmedExternal:true}:{}) }),
+        body: JSON.stringify({ operationId, text, attachmentIds, featureApprovals, outputDestination, expectedProjectId, expectedModelId, ...(projectDiscussion?{projectDiscussion:true}:{}), ...(featureIds.length?{featureIds,confirmedExternal:true}:{}) }),
       });
       if(!isCurrent())return;
       const failure=parseCoordinatorFailure(result?.failure);

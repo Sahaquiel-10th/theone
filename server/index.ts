@@ -1,5 +1,6 @@
 import {continuationEligibility,prepareExecutionContinuation,ExecutionContinuationError} from './executionEligibility.js';
 import {checkExpectedProject,executionProjectKey} from './projectFolder.js';
+import {guardProjectStart,submitProjectCodex,projectCodexFailure,projectCodexSubmission} from './projectCodex.js';
 import {folderRequestScope} from './localDeviceReadiness.js';
 import {chatModelCatalogue, saveChatModel, selectedChatModel} from './chatModelPreference.js';
 import {qualityStatus,saveQuality} from './modelQuality.js';
@@ -99,7 +100,7 @@ import { OneKeyService } from "./oneKeyService.js";
 import { activeSessionKey, keySessionRole } from "./oneKeyAccess.js";
 import { installPersonalKeyRoutes } from "./personalKeyRoutes.js";
 import { availablePowerMicros, creditPower, MICROS_PER_POWER, powerAccount } from "./powerBilling.js";
-import {installAdminPowerControls} from './adminPowerControls.js';
+import {adminWallet,installAdminPowerControls} from './adminPowerControls.js';
 import { runBilledModel, resolveBillingReview } from "./modelBilling.js";
 import { connectorRegistry, connectorService, notionMcpService, yinxiangService, flowusMcpService, flomoMcpService, feishuService, imaService, oneKeyPresence, runtimeUpdateCatalog } from "./runtime.js";
 import { installTeachingRoutes } from './teachingRoutes.js';
@@ -460,7 +461,7 @@ app.get("/api/me/billing", ...keyAuth, asyncRoute(async (req, res) => {
   res.json({ balanceMicros: account?.balanceMicros ?? 0, reservedMicros: account?.reservedMicros ?? 0, availableMicros: availablePowerMicros(db, req.workspaceId!, req.user!.id), ledger, orders, usage: usage.map(publicUsageRecord), rechargeCnyPerPower: membershipCatalog(db).enabled ? 7 : db.settings.rechargeCnyPerPower });
 }));
 app.post("/api/me/recharge-orders", ...keyAuth, (_req, res) => {
-  res.status(410).json({error:"旧充值方式已停用，请在会员与额度页面选择会员套餐。原有额外额度长期有效。"});
+  res.status(410).json({error:"旧充值方式已停用，个人账号请到「设置 → 会员与额度」选择「充值电力」。原有永久电力仍有效。"});
 });
 app.get("/api/capabilities", ...keyAuth, asyncRoute(async (_req, res) => res.json({ attachments: { enabled: true, maxFiles: attachmentMaxFiles, maxBytes: attachmentMaxBytes, imageMaxBytes: ATTACHMENT_IMAGE_MAX_BYTES, extensions: ["png", "jpg", "jpeg", "webp", "gif", "pdf", "docx", "xls", "xlsx", "csv", "txt", "md", "json", "pptx"] }, webSearch: { enabled: publicWebSearch.enabled(await store.read()) }, knowledge: { providers: ["getnote", "notion", "yinxiang", "flowus", "flomo", "ima"] } })));
 
@@ -1116,11 +1117,54 @@ app.get("/api/executions/:id/stream", ...keyAuth, asyncRoute(async (req, res) =>
 
 const executionPreparationStops=new ExecutionPreparationStops();
 async function stopLocalPreparation(req:express.Request,operationId:string){
- const scope={workspaceId:req.workspaceId!,userId:req.user!.id,operationId};executionPreparationStops.cancel(scope);
- const tasks=await store.mutate(db=>{const op=db.chatOperations?.find(o=>o.workspaceId===scope.workspaceId&&o.userId===scope.userId&&o.operationId===operationId);if(op){op.executionCancelled=true;if(op.status==='pending')op.status='interrupted';op.updatedAt=now();}return db.executionTasks.filter(t=>t.workspaceId===scope.workspaceId&&t.userId===scope.userId&&(t.dispatchOperationId===operationId||t.preparationOperationId===operationId)&&!executionTerminal(t.status));});
- for(const task of tasks)await connectorService.dispatch({workspaceId:scope.workspaceId,userId:scope.userId,deviceId:req.oneKeyDeviceId,installationId:req.oneKeyInstallationId},task.id,'cancel');
+  const scope=localDeviceReadinessScope(req);
+  executionPreparationStops.cancel({...scope,operationId});
+  const tasks=await store.mutate(db=>{
+    const op=db.chatOperations?.find(o=>o.workspaceId===scope.workspaceId&&o.userId===scope.userId&&o.operationId===operationId);
+    if(op){op.executionCancelled=true;if(op.status==='pending')op.status='interrupted';op.updatedAt=now();}
+    // dispatchOperationId stays fixed for the whole thread. A delayed stop
+    // for its first input must never stop a later, explicitly resumed turn.
+    return db.executionTasks.filter(t=>t.workspaceId===scope.workspaceId&&t.userId===scope.userId&&t.deviceId===scope.deviceId&&
+      t.installationId===scope.installationId&&(t.preparationOperationId??t.dispatchOperationId)===operationId&&!executionTerminal(t.status))
+      .map(t=>({id:t.id,round:t.reportRound??0}));
+  });
+  for(const task of tasks)await connectorService.dispatch(scope,task.id,'cancel',undefined,task.round);
 }
 app.post('/api/executions/preparation/:operationId/cancel',...keyAuth,asyncRoute(async(req,res)=>{await stopLocalPreparation(req,String(req.params.operationId));res.status(202).json({ok:true});}));
+
+async function projectCodexResponse(req:express.Request,res:express.Response,input:unknown){
+  const scope=localDeviceReadinessScope(req);
+  try{
+    const result=await submitProjectCodex({
+      store,presence:oneKeyPresence,connector:connectorService,knowledge:knowledgeService,uploadDir,
+      gatewayReady:db=>codexGateway.configured(db),
+      inspect:device=>localDeviceReadiness.inspect(device,{fresh:true}),
+      verify:()=>confirmKeyBeforeModel(req),
+      assertActive:operationId=>executionPreparationStops.assertActive({...scope,operationId}),
+    },scope,input,res.locals.requestId);
+    const db=await store.read();
+    const task=db.executionTasks.find(t=>t.id===result.taskId&&t.workspaceId===scope.workspaceId&&t.userId===scope.userId&&t.deviceId===scope.deviceId&&t.installationId===scope.installationId);
+    if(!task)throw new Error('执行回执尚未确认');
+    res.status(result.replayed?200:202).json({task:publicExecutionForRequest(req,task,executionUsageForRequest(req,db,[task]),db),
+      events:taskEvents(db,task),accepted:true,acceptedRound:result.acceptedRound,replayed:result.replayed});
+  }catch(error){
+    const failure=projectCodexFailure(error);
+    res.status(failure.status).json({code:failure.code,error:failure.message,requestId:res.locals.requestId,
+      ...(failure.uncertain?{outcome:'unknown'}:{accepted:false,outcome:'not_started'})});
+  }
+}
+app.post('/api/executions/project',...keyAuth,asyncRoute((req,res)=>projectCodexResponse(req,res,req.body)));
+app.get('/api/executions/project/:operationId',...keyAuth,asyncRoute(async(req,res)=>{
+  res.setHeader('Cache-Control','no-store');
+  const {conversationId,projectId}=req.query;
+  const db=await store.read();
+  const found=typeof conversationId==='string'&&typeof projectId==='string'&&projectCodexSubmission(db,{
+    ...localDeviceReadinessScope(req),conversationId,projectId,operationId:String(req.params.operationId),
+  });
+  if(!found)return res.status(404).json({code:'PROJECT_SUBMISSION_NOT_FOUND',error:'暂未找到本次提交的回执。请核对当前项目和原设备。'});
+  const {task,acceptedRound}=found;
+  res.json({accepted:true,acceptedRound,task:publicExecutionForRequest(req,task,executionUsageForRequest(req,db,[task]),db),events:taskEvents(db,task)});
+}));
 async function startLocalExecution(req: express.Request, res: express.Response, conversationId: string, sourceMessageId: string, operationId?: string,
   inputPolicy: "compiled" | "direct_input" = "compiled") {
   const id=operationId??uid('execution');
@@ -1154,6 +1198,7 @@ async function startLocalExecutionAttempt(req: express.Request, res: express.Res
     if(replay.deviceId!==req.oneKeyDeviceId||replay.installationId!==req.oneKeyInstallationId||replay.conversationId!==conversationId||replay.sourceMessageId!==sourceMessageId)throw new CoordinatorLocalError('local_binding_changed',409);
     return{task:publicExecutionForRequest(req,replay,executionUsageForRequest(req,db,[replay]),db),events:taskEvents(db,replay)};
   }
+  guardProjectStart(db,admissionScope,conversationId);
   executionProjectKey(db,admissionScope);
   const initialReadiness=await localDeviceReadiness.inspect(admissionScope,{fresh:true});
   assertLocalAdmission(db,admissionScope,initialReadiness);
@@ -1253,6 +1298,7 @@ async function startLocalExecutionAttempt(req: express.Request, res: express.Res
     proposal?.assertCurrent(mutable);
     sheet?.assertCurrent(mutable);
     executionProjectKey(mutable,task);
+    guardProjectStart(mutable,task,conversationId);
     mutable.executionTasks.push(task);
     const c = mutable.conversations.find(c => c.id === conversationId && c.workspaceId === req.workspaceId && c.userId === req.user!.id)!;
     const receipt = { id: uid("msg"), role: "assistant" as const, content: sheet
@@ -1295,10 +1341,20 @@ app.post("/api/executions/from-input", ...keyAuth, asyncRoute(async (req, res) =
   const content = requiredString(req.body.content, "执行要求");
   const operationId = requiredString(req.body.operationId, "执行编号");
   if (!/^[A-Za-z0-9_-]{16,100}$/.test(operationId)) throw new Error("执行编号无效");
+  // An old project composer may start a fresh thread, never silently replace one.
+  const existing=(await store.read()).conversations.find(c=>c.id===conversationId&&c.workspaceId===req.workspaceId&&c.userId===req.user!.id);
+  const windowsBuiltin=oneKeyPresence.readinessMetadata(req.oneKeyDeviceId!,req.oneKeyInstallationId).platform==='windows'&&
+    !oneKeyPresence.supportsCodex(req.oneKeyDeviceId!,req.oneKeyInstallationId);
+  if(!windowsBuiltin&&existing?.projectChat&&existing.folderId&&!existing.agentId){
+    checkExpectedProject(existing.folderId,req.body.expectedProjectId);
+    return projectCodexResponse(req,res,{conversationId,expectedProjectId:existing.folderId,content,operationId,expectedExecutionId:null,expectedRound:0});
+  }
   const sourceMessageId = await store.mutate(d => {
     const owner=d.conversations.find(c=>c.id===conversationId&&c.workspaceId===req.workspaceId&&c.userId===req.user!.id&&!c.archived&&!c.coordinatorMain);
     if(!owner)throw new CoordinatorLocalError('local_binding_changed',409);
     checkExpectedProject(owner.folderId,req.body.expectedProjectId);
+    if(!windowsBuiltin&&owner.projectChat&&owner.folderId&&!owner.agentId)throw new ExecutionRoundChangedError('continue');
+    guardProjectStart(d,localDeviceReadinessScope(req),conversationId);
     return saveExecutionInput(d,req.workspaceId!,req.user!.id,conversationId,operationId,content,now());
   });
   res.status(201).json(await startLocalExecution(req, res, conversationId, sourceMessageId, operationId, "direct_input"));
@@ -1332,6 +1388,13 @@ app.post("/api/executions/:id/messages", ...keyAuth, asyncRoute(async (req, res)
   if(!original)throw new CoordinatorLocalError('local_binding_changed',409);
   // A legacy client without a round can only address the initial result.
   const expectedRound=req.body.expectedRound===undefined?0:req.body.expectedRound;
+  const projectChat=current.conversations.find(c=>c.id===original.conversationId&&c.userId===original.userId&&c.workspaceId===original.workspaceId);
+  if(projectChat?.projectChat&&projectChat.folderId&&!projectChat.agentId&&original.provider==='codex'){
+    checkExpectedProject(projectChat.folderId,req.body.expectedProjectId);
+    return projectCodexResponse(req,res,{conversationId:projectChat.id,expectedProjectId:projectChat.folderId,content,
+      operationId:preparationScope.operationId,expectedExecutionId:original.id,expectedRound});
+  }
+  if(original.provider==='local_agent')guardProjectStart(current,original,original.conversationId);
   const continuation=prepareExecutionContinuation(current,original,localDeviceReadinessScope(req),oneKeyPresence,expectedRound);
   const {deviceScope}=continuation;
   const readiness=await localDeviceReadiness.inspect(deviceScope,{fresh:true});
@@ -1346,6 +1409,7 @@ app.post("/api/executions/:id/messages", ...keyAuth, asyncRoute(async (req, res)
   const task = await store.mutate((database) => {
     executionPreparationStops.assertActive(preparationScope);
     const target=continuation.assertCurrent(database,readiness);
+    if(target.provider==='local_agent')guardProjectStart(database,target,target.conversationId);
     if(deviceScope.projectId)target.projectId=deviceScope.projectId;
     proposal?.assertCurrent(database);
     if(plan)target.proposal=plan;
@@ -1442,7 +1506,15 @@ app.get("/api/admin/users/:id/beta", ...admin, asyncRoute(async (req, res) => {
   res.json({ engagement: betaEngagementSummary(db, userId), feedback });
 }));
 installKeyManagement(app, admin, store);
-app.get("/api/admin/users", ...admin, asyncRoute(async (_req, res) => { const db = await store.read(); res.json({ users: db.users.map((user) => ({ ...adminAccount(user), balanceMicros: powerAccount(db, user.defaultWorkspaceId, user.id)?.balanceMicros ?? 0, totalChargedMicros: db.modelUsageRecords.filter((item) => item.workspaceId === user.defaultWorkspaceId && item.userId === user.id).reduce((sum, item) => sum + (item.chargedMicros ?? 0), 0) })) }); }));
+app.get("/api/admin/users", ...admin, asyncRoute(async (_req, res) => {
+  const db = await store.read(), at = Date.now();
+  res.set('Cache-Control','no-store').json({users:db.users.map(user=>{
+    const wallet=adminWallet(db,user,at);
+    return {...adminAccount(user),wallet,balanceMicros:wallet.kind==='personal'?wallet.balanceMicros:0,
+      totalChargedMicros:db.modelUsageRecords.filter(item=>item.workspaceId===user.defaultWorkspaceId&&item.userId===user.id)
+        .reduce((sum,item)=>sum+(item.chargedMicros??0),0)};
+  })});
+}));
 app.patch("/api/admin/users/:id", ...admin, asyncRoute(async (req, res) => {
   const user = await store.mutate((db) => {
     const target = db.users.find((item) => item.id === req.params.id);

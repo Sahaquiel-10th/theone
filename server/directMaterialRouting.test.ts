@@ -171,3 +171,28 @@ test('no power means no routing or worker purchase when another set of files is 
  assert.equal(f.actual.length,1);
  assert.equal(db.modelUsageRecords.length,1);
 });
+
+test('project discussion uses one reply, ignores prior execution plans and authorizes no local or external writes',async()=>{
+ const f=fixture(),id=await f.seedProject();
+ await f.store.mutate(d=>{
+   const c=d.conversations.find(x=>x.id===id)!;
+   c.folderId='work';
+   d.conversationFolders=[{...scope,id:'work',name:'项目',createdAt:new Date().toISOString()}];
+ });
+ const before=f.routerCalls(),calls=f.actual.length;
+ const body={operationId:'project_discussion_only_0001',text:'帮我在本地文件夹修改文案并保存到 Notion',outputDestination:'chat' as const,
+    expectedProjectId:'work',projectDiscussion:true};
+ await assert.rejects(f.service.direct(foreign,id,body,key));
+ await assert.rejects(f.service.direct(scope,id,{...body,expectedProjectId:'other'},key));
+ await assert.rejects(f.service.direct(scope,id,{...body,outputDestination:'notion'},key));
+ await f.service.direct(scope,id,body,key,async()=>assert.fail('discussion dispatched local execution'));
+ await f.service.resume(scope,key);
+ const jobs=await f.settle(2),job=jobs[1].workRun!;
+ assert.equal(job.state,'completed',job.error);
+ assert.equal(job.notionTarget,undefined);
+ assert.equal(job.modelId,'worker');
+ assert.equal(f.routerCalls(),before);
+ assert.equal(f.actual.length,calls+1);
+ assert.equal(job.skills.length,0);
+ assert.equal(job.workflow?.steps[0].id,'discussion');
+});

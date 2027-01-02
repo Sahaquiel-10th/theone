@@ -34,6 +34,10 @@ export type Message = {
 };
 
 export type MessageRecord = Required<Pick<Message, "id" | "role" | "content" | "createdAt">> & {
+  /** Server-only offsets into this exact immutable receipt. Never copy
+   * tool diagnostics or the next round's mutable answer into a past turn. */
+  localDelivery?: { executionId:string; round:number; inputMessageId:string;
+    state:'completed'|'failed'|'cancelled'; answerStart:number; answerLength:number };
   topicId?: string; kind?: Message['kind'];
   rejectedSubmission?: Message['rejectedSubmission'];
   finishReason?: Message["finishReason"];
@@ -191,7 +195,7 @@ export type RechargeOrder = {
   corporatePayment?: { agreementRef: string; bankReference: string; recordedBy: string };
   id: string; workspaceId: string; userId: string; requestedMicros: number; amountCny: number; cnyPerPowerSnapshot: number;
   status: "pending" | "paid" | "cancelled"; createdAt: string; paidAt?: string;
-  payment?: { channel: "wechat"; resumeDigests?: string[]; amountMode?: "cny" | "power"; appId: string; mchId: string; amountFen: number; expiresAt: string; codeUrl?: string; transactionId?: string; state: "creating" | "pending" | "uncertain" | "paid" };
+  payment?: { channel: "wechat"; resumeDigests?: string[]; amountMode?: "cny" | "power" | "permanent"; appId: string; mchId: string; amountFen: number; expiresAt: string; codeUrl?: string; transactionId?: string; state: "creating" | "pending" | "uncertain" | "paid" };
 };
 export type CachePrices = { read: number; write: number; write1h: number };
 /** inputTokens excludes these buckets. write is aggregate writes; write1h is a subset. */

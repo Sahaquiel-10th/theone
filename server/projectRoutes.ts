@@ -66,6 +66,7 @@ function metadata(chat: Conversation, messages = chat.messages) {
   return {
     id: chat.id, title, modelId: projectReplyModel(chat), createdAt: chat.createdAt, updatedAt: chat.updatedAt,
     archived: !!chat.archived, folderId: chat.folderId, projectChat: chat.projectChat,
+    ...(chat.agentId||chat.executorProfileId&&chat.executorProfileId!=='general'?{dedicatedChat:true}:{}),
     coordinatorMain: chat.coordinatorMain, lastUserAt: last?.createdAt, sourceTopic: chat.sourceTopic,
     ...(chat.coordinatorMain ? {topicId: chat.topicId ?? '', latestMessageId: messages.filter(topicText).at(-1)?.id} : {}),
     messages: [] as Pick<Message, 'id' | 'role' | 'content' | 'createdAt'>[],

@@ -3,7 +3,9 @@ import {parseLocalDeviceReadiness,type LocalDeviceReadiness} from './localDevice
 
 export const LOCAL_READINESS_TTL_MS=10_000;
 export const ONE_LOCAL_SETTINGS_EVENT='one-local-settings';
-export type LocalReadinessSnapshot={status:'idle'|'checking'|'confirmed'|'error';value?:LocalDeviceReadiness;error?:string;updatedAt:number};
+export type LocalReadinessSnapshot={status:'idle'|'checking'|'confirmed'|'error';value?:LocalDeviceReadiness;error?:string;updatedAt:number;
+  /** Keep the composer layout stable during a background poll. No path or execution grant. */
+  refreshingMode?:'codex'|'builtin'};
 
 /** One component-scoped API function already binds user, workspace and login
  * generation. Never share a ready result across those function identities. */
@@ -40,7 +42,9 @@ export function createLocalDeviceReadinessResource(api:typeof Api,options:{now?:
     if(revision===generation)publish({status:'error',error:error instanceof Error?error.message:'本机连接暂时无法确认，请重新检查。',updatedAt:now()});
    }
   })().finally(()=>{if(inflight===request)inflight=undefined;if(revision===generation)schedule();});
-  inflight=request;publish({status:'checking',updatedAt:0});return request;
+  const prior=snapshot.status==='confirmed'?snapshot.value:undefined;
+  const refreshingMode=prior?.platform==='windows'||prior?.executor.installedSource==='builtin'?'builtin':prior?.ready?'codex':undefined;
+  inflight=request;publish({status:'checking',updatedAt:0,refreshingMode});return request;
  }
  return{getSnapshot:()=>snapshot,refresh,invalidate,subscribe:(notify:()=>void)=>{subscribers.add(notify);schedule();return()=>{subscribers.delete(notify);if(!subscribers.size)clearTimer();};}};
 }

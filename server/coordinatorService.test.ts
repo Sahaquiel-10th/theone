@@ -472,7 +472,7 @@ test('one request runs two tasks concurrently and briefs their durable results w
  await f.service.acknowledge(a,state.notices.map(n=>n.id));assert.equal((await f.service.state(a)).notices.length,0);
 });
 
-test('results arriving during a busy answer merge into that reply, including reviewed and unfinished work, without another model call',async()=>{
+test('arrivals during a busy answer keep an independent notice without changing the answer or buying a new model call',async()=>{
   const f=fixture();let releaseFirst!:()=>void,releaseSecond!:()=>void;
   const firstGate=new Promise<void>(resolve=>releaseFirst=resolve),secondGate=new Promise<void>(resolve=>releaseSecond=resolve);
   f.setRoute(messages=>messages.at(-1)?.role==='tool'?answer('已经安排，结果会留在侧栏'):{...answer(''),toolCalls:[{id:'feedback-tasks',type:'function',function:{name:'delegate_tasks',arguments:JSON.stringify({tasks:['先完成的方案','稍后完成的核算'].map((title,i)=>({taskId:null,title,instruction:`只做FEEDBACK_${i}`,executorId:'general',outputKind:'text',featureIds:[],dependsOn:[]}))})}}]});
@@ -498,8 +498,14 @@ test('results arriving during a busy answer merge into that reply, including rev
   releaseSecond();await waitFor(async()=>(await f.store.read()).chatOperations!.some(o=>o.workRun?.resultOutcome==='needs_input'));
   releaseAnswer(answer('挺好的。'));
   const reply=await pending;
-  assert.match(reply.message.content,/先完成的方案/);assert.match(reply.message.content,/稍后完成的核算/);assert.match(reply.message.content,/还缺活动日期|请补充活动是哪一天/);
+  assert.equal(reply.message.content,'挺好的。');
+  assert.deepEqual(reply.message.attachments??[],[]);
   const db=await f.store.read(),first=db.chatOperations!.find(o=>o.conversationId===initial.taskIds[0]&&o.workRun)!,second=db.chatOperations!.find(o=>o.conversationId===initial.taskIds[1]&&o.workRun)!;
+  const report=db.conversations.find(c=>c.coordinatorMain&&c.userId===a.userId)!.messages.at(-1)!;
+  assert.match(report.id!,/^report_/);
+  assert.match(report.content,/先完成的方案/);assert.match(report.content,/稍后完成的核算/);assert.match(report.content,/还缺活动日期|请补充活动是哪一天/);
+  assert.equal(first.workRun!.reportMessageId,report.id);
+  assert.equal((await follow.dispatch(a,input('operation_quiet_follow_01','今天怎么样？只聊聊，不执行。'),key)).message.id,reply.message.id);
   assert.ok(first.workRun!.reportedToCoordinatorAt);assert.equal(first.workRun!.unread,false);
   assert.ok(second.workRun!.reportedToCoordinatorAt);assert.equal(second.workRun!.unread,true);
   const snapshot=await follow.state(a);
@@ -508,7 +514,7 @@ test('results arriving during a busy answer merge into that reply, including rev
   f.setRoute(messages=>{assert.ok(!messages.some(m=>m.content?.startsWith('刚返回、尚未向用户汇报')));return answer('继续聊。');});
   const after=await f.service.dispatch(a,input('operation_quiet_after_001','再聊两句，不执行'),key);
   assert.doesNotMatch(after.message.content,/稍后完成的核算/);
-  assert.equal((await f.store.read()).chatOperations!.find(o=>o.id===second.id)!.workRun!.reportMessageId,reply.message.id);
+  assert.equal((await f.store.read()).chatOperations!.find(o=>o.id===second.id)!.workRun!.reportMessageId,report.id);
 });
 
 test('batch workers receive only their own handoff while exact source messages stay in durable history',async()=>{
@@ -4319,6 +4325,27 @@ for(const device of ['unavailable','offline','ready'] as const)test(`an explicit
  await f.service.resume(a,key);await waitFor(async()=>(await f.service.task(a,accepted.taskId!)).jobs[0].state==='completed');const db=await f.store.read(),job=db.chatOperations!.find(op=>op.conversationId===accepted.taskId&&op.workRun)!.workRun!;assert.equal(workers,1);assert.equal(job.executionMode,undefined);assert.equal(job.localExecution,undefined);assert.equal(db.chatOperations!.filter(op=>op.workRun).length,1);assert.equal(probes,0);assert.equal(localCalls,0);await assert.rejects(()=>f.service.task(b,accepted.taskId!));
 });
 
+test('pre-existing local work is delivered independently of an unrelated new question',async()=>{
+  const f=fixture(),stamp=new Date().toISOString();
+  const {saveExecutionReceipt}=await import('./executionService.js');
+  await f.store.mutate(d=>{
+    d.conversations.push({...a,id:'independent-main',coordinatorMain:true,taskResultReportSince:stamp,title:'与 ONE 对话',modelId:'worker',archived:false,messages:[],createdAt:stamp,updatedAt:stamp});
+    d.conversations.push({...a,id:'independent-conversation',title:'文档核对',modelId:'worker',archived:false,messages:[],createdAt:stamp,updatedAt:stamp});
+    (d.executionTasks??=[]).push({...a,id:'independent-execution',conversationId:'independent-conversation',sourceMessageId:'original',provider:'codex',status:'completed',reportRound:0,finalResponse:'UNRELATED_LOCAL_RESULT',instruction:'核对文档',deviceId:'fixture-key',createdAt:stamp,updatedAt:stamp,completedAt:stamp});
+    saveExecutionReceipt(d,d.executionTasks[0]);
+  });
+  f.setRoute(messages=>{
+    assert.ok(!messages.some(m=>m.content?.startsWith('刚返回、尚未向用户汇报')));
+    return answer('喝杯热茶吧。');
+  });
+  const reply=await f.service.dispatch(a,input('operation_unrelated_chat_01','下午喝什么好？只聊聊天。'),key);
+  assert.equal(reply.message.content,'喝杯热茶吧。');
+  const db=await f.store.read(),reportId=db.executionTasks[0].reportMessageId;
+  assert.match(reportId!,/^report_/);
+  assert.notEqual(reportId,reply.message.id);
+  assert.match(db.conversations.find(c=>c.id==='independent-main')!.messages.find(m=>m.id===reportId)!.content,/文档核对/);
+});
+
 test('next answer reports the captured old local round after the same execution has already begun a new round',async()=>{
   const f=fixture(),stamp=new Date().toISOString();
   const {saveExecutionReceipt}=await import('./executionService.js');
@@ -6365,7 +6392,7 @@ test('a repeated continue during processing does not create another worker or ro
 test('a native return stays under its own assistant message and never borrows a later local reply',async()=>{
  const f=await localLifecycleFixture();
  const result=await f.service.dispatch(a,{...input('operation_native_turn_text','请生成一个HTML网页，保存到本机工作文件夹'),outputDestination:'local'},key,undefined,async()=>({id:'native-test',status:'queued'}),undefined,readyLocalProbe,lifecycleDevice);
- const {saveExecutionReceipt}=await import('./executionService.js');
+ const {saveExecutionReceipt,saveExecutionFollowUp}=await import('./executionService.js');
  const stamp=new Date().toISOString();
  await f.store.mutate(db=>{
    const sourceMessageId=db.chatOperations!.find(o=>o.workRun)!.workRun!.inputMessageId;
@@ -6379,8 +6406,44 @@ test('a native return stays under its own assistant message and never borrows a 
  assert.equal(view.resultMessage?.content,'已制作并回读春季市集网页。');
  assert.deepEqual(view.toolNames,['Codex']);
  assert.doesNotMatch(JSON.stringify(view),/foreign-content|private-routing|private-key|本轮工具回传/);
- await f.store.mutate(db=>{db.executionTasks[0].reportRound=1;db.executionTasks[0].finalResponse='下一条新要求';});
+ await f.store.mutate(db=>{
+   const task=db.executionTasks[0];task.reportRound=1;task.finalResponse=undefined;task.status='running';
+   saveExecutionFollowUp(db,task,'现在修改第一段。',new Date().toISOString());
+ });
+ const running=(await f.service.state(a)).turns[0];
+ assert.equal(running.state,'completed');
+ assert.deepEqual(running.resultMessage,view.resultMessage);
+ assert.equal(running.reportMessageId,view.reportMessageId);
+ assert.equal(running.recovery,undefined);
+ await f.store.mutate(db=>{
+   const task=db.executionTasks[0];task.status='completed';task.finalResponse='下一条新要求';saveExecutionReceipt(db,task);
+ });
  const reloaded=await f.service.history(a);
+ assert.equal(reloaded.turns[0].state,'completed');
+ assert.deepEqual(reloaded.turns[0].resultMessage,view.resultMessage);
  assert.doesNotMatch(JSON.stringify(reloaded.turns),/下一条新要求/);
+ const detail=await f.service.task(a,result.taskIds[0]);
+ assert.equal(detail.jobs[0].state,'completed');
+ assert.equal(detail.jobs[0].resultMessageId,view.resultMessageId);
+ assert.equal(detail.conversation.messages.filter(m=>m.content.includes('下一条新要求')).length,1);
+ assert.ok(detail.conversation.messages.find(m=>m.id==='execution_followup_native-test_1'&&m.content==='现在修改第一段。'));
+ assert.ok(detail.conversation.messages.find(m=>m.id==='execution_receipt_native-test_1'&&m.content.includes('下一条新要求')));
  assert.equal((await f.service.history(b)).turns.length,0);
+});
+
+test('the standalone ONE assistant can answer a work request without allocating a task or a Codex thread',async()=>{
+  const f=fixture();
+  f.setRoute(()=>answer('我可以先整理思路。处理文件时，请打开原项目对话。'));
+  const ordinary={...input('assistant_direct_talk_01','请直接在本地文件夹把方案改成网页。'),assistantOnly:true,outputDestination:'chat' as const};
+  const reply=await f.service.dispatch(a,ordinary,key,undefined,async()=>assert.fail('no native dispatch'));
+  assert.equal(reply.taskIds.length,0);
+  assert.equal(f.calls.length,1);
+  assert.ok(f.calls[0].messages.some(m=>m.role==='system'&&m.content?.includes('这里是 ONE 助理')));
+  assert.ok(!f.calls[0].tools.some(t=>['delegate_task','delegate_tasks','execute_local_task','generate_image'].includes(t.function.name)));
+  const db=await f.store.read();
+  assert.equal(db.chatOperations!.filter(o=>o.workRun).length,0);
+  assert.equal(db.executionTasks?.length??0,0);
+  assert.equal(db.conversations.filter(c=>!c.coordinatorMain).length,0);
+  await assert.rejects(f.service.dispatch(a,{...ordinary,localExecution:true},key));
+  assert.equal(f.calls.length,1);
 });

@@ -11,13 +11,18 @@ import {coordinatorInputFeedback,coordinatorInputHint} from './coordinatorInput'
 import {OneEye,type OneEyeMood} from './OneEye';
 import {ProjectRail,ProjectHome,ProjectPages,ProjectControls,useProjectWorkspace} from './ProjectWorkspace';
 import {projectLocalApi} from './ProjectFolder';
+import {notionWriteRequested} from '../server/executionIntent';
+import {projectGate,projectRoute,type ProjectMode} from './projectExecution';
+import {ProjectConversationMode,ProjectExecutionHint} from './ProjectConversationMode';
+import {submitProjectTurn} from './projectCodexSubmission';
 import {OneFluidSurface,getFluidLayout,type FluidFrame as FluidProgress} from "./fluid/OneFluidSurface";
 import {useFluidActivityHeight} from './fluid/useFluidActivityHeight';
 import {useFluidContentFlow} from './fluid/contentFlow';
 import {useFluidPanels} from "./fluid/useFluidPanels";
 import {fluidWorkbenchInsets} from './fluid/workbenchLayout';
 import { CompanyPanel } from "./CompanyPanel";
-import {AdminPowerControls} from './AdminPowerControls';
+import {AdminPowerControls, powerAmount} from './AdminPowerControls';
+import {AdminAccount, type AccountOpen, type AccountSummary} from './AdminAccount';
 import {StaticPreviewPanel} from './StaticPreviewPanel';
 import type { identityAccess } from "../server/enterprisePolicy";
 import React, { FormEvent, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, useSyncExternalStore } from "react";
@@ -219,6 +224,7 @@ import './IndustryWorkspaces.css';
 import './account-keys.css';
 import './salesDesk.css';
 import './admin-console.css';
+import './admin-account.css';
 import './conversation-turn.css';
 import {executionRoundAnchor,executionContinuationHint} from './executionRecovery';
 import type {ConversationTurn} from './ConversationTurn';
@@ -1219,6 +1225,9 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
     },
     open:id=>{setSelectedExecutionId('');void checkProjectExecution(id);void coordinator.load(id,true).then(()=>coordinator.acknowledge(id)).catch(e=>setProjectProblem(id,e.message));},
   });
+  const [projectModes,setProjectModes]=useState<Record<string,ProjectMode>>({});
+  const [projectPowerHint,setProjectPowerHint]=useState('');
+  const [projectReferences,setProjectReferences]=useState<Record<string,{id:string;preview:string}|undefined>>({});
   const [projectChecks,setProjectChecks]=useState<Record<string,'loading'|'failed'|'ready'>>({});
   const projectReads=useRef(new Map<string,symbol>());
   async function checkProjectExecution(id:string){
@@ -1229,6 +1238,13 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
     if(projectReads.current.get(id)===token)setProjectChecks(old=>({...old,[id]:confirmed?'ready':'failed'}));
   }
   const projectChatId=projects.selected?.id||'';
+  const latestProjectExecution=selectConversationExecution(executionTasks,projectChatId);
+  const projectReceipt=latestProjectExecution&&!isExecutionRunning(latestProjectExecution)
+    ?[latestProjectExecution.id,latestProjectExecution.reportRound,latestProjectExecution.status,latestProjectExecution.roundReceiptMessageId,latestProjectExecution.resultDeliveryPending].join(':'):'';
+  useEffect(()=>{
+    if(!projectChatId||!projectReceipt)return;
+    void coordinator.load(projectChatId,true).catch(()=>setProjectProblem(projectChatId,'本机已结束，请重新读取这段对话。'));
+  },[projectChatId,projectReceipt]);
   const [switchingModelIn,setSwitchingModelIn]=useState('');
   const projectModelBusy=!!projectChatId&&switchingModelIn===projectChatId;
   const onProjectModelBusy=useCallback((pending:boolean)=>{
@@ -2465,7 +2481,10 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
         }
         const submissionId=crypto.randomUUID();
         if(localExecution&&executionPreparationRef.current){executionPreparationRef.current.operationId=submissionId;executionPreparationRef.current.coordinator=true;}
-        const operationId = await coordinator.submit({operationId:submissionId,text,localExecution,outputDestination:localExecution?undefined:outputDestination,modelId:draftModelId,attachmentIds:files.map(f=>f.id),featureIds:features.map(f=>f.id),featureApprovals,confirmedExternal,webSearch:canSearch,boundTaskId:coordinator.state.boundTask||undefined},()=>{
+        // Uploaded material needs its reader. The standalone text answer only receives file names.
+        const assistantOnly=!localExecution&&!files.length&&!features.length&&!coordinator.state.boundTask
+          &&projects.enabled&&outputDestination==='chat'&&!notionWriteRequested(text);
+        const operationId = await coordinator.submit({operationId:submissionId,text,...(assistantOnly?{assistantOnly:true}:{}),localExecution,outputDestination:localExecution?undefined:outputDestination,modelId:draftModelId,attachmentIds:files.map(f=>f.id),featureIds:features.map(f=>f.id),featureApprovals,confirmedExternal,webSearch:canSearch,boundTaskId:coordinator.state.boundTask||undefined},()=>{
           setError('');setPreviewHome(false);setHasSubmittedChat(true);
           if (!localExecution) executionOriginRef.current = pointFromElement(document.getElementById('one-studio-send'));
           // Clear only after the hook accepted and saved this exact draft.
@@ -2964,6 +2983,9 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
   function runActions(run:ConversationRunTurn,hasResult:boolean,hasLocal:boolean){
     const {taskId:id,recovery,jobId}=run;
     const current=run.topicId===(coordinator.snapshot?.topicId??'');
+    if(run.local&&hasResult&&!hasLocal&&!recovery)return <div className="one-turn-actions">
+      <button type="button" onClick={()=>void openLinkedTask(id)}>查看原对话</button>
+    </div>;
     const active=['queued','running'].includes(run.state);
     if(active||run.state==='cancelled')return null;
     const retrying=coordinator.retryingTasks.includes(id);
@@ -3216,7 +3238,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
 
   function renderThings(inline=false) {
     const thingId=inline?projectChatId:layerThingId;
-    const thingExecutionTask=selectConversationExecution(executionTasks,thingId,selectedExecutionId);
+    const thingExecutionTask=inline?latestProjectExecution:selectConversationExecution(executionTasks,thingId,selectedExecutionId);
     const device=inline?projectDevice:layerDevice;
     const originalDestination=thingDestinations[thingId]||'chat';
     const thingDestination=inline&&originalDestination==='local'?'chat':originalDestination;
@@ -3231,24 +3253,82 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
     const waitingCheck=projectChecks[thingId]!=='ready';
     const localBlocked=!!thingExecutionTask&&!executionCanContinue(thingExecutionTask);
     const projectItems=project?[{...project,messages:taskConversationView(detail?.conversation.messages||[],detail?.jobs),messagesLoaded:!!detail,taskState:projectPending?'active' as const:'history' as const}]:[];
+    const inProject=!!(inline&&project?.projectChat&&project.folderId&&!project.dedicatedChat&&!pictureChat);
+    const reference=projectReferences[thingId];
+    const builtIn=device.refreshingMode==='builtin'||device.value?.platform==='windows'||device.value?.executor.installedSource==='builtin';
+    const builtInOnly=inProject&&builtIn&&!reference&&!project?.codex&&thingExecutionTask?.provider!=='codex';
+    const mode=builtInOnly?'chat':projectModes[thingId]??'codex';
+    const routeFor=(text:string)=>projectRoute({project:inProject,mode,text,image:!!pictureChat,skills:!!projectChoices.length,notion:thingDestination==='notion'});
+    const route=routeFor(panelDrafts[thingId]||'');
+    const codex=route==='codex';
+    const gate=codex?projectGate({
+      device:device.status==='confirmed'?device.value:undefined,checking:device.status==='checking'||device.status==='idle',
+      backgroundCheck:device.refreshingMode==='codex',
+      verified:!waitingCheck,failed:projectChecks[thingId]==='failed'||!!executionIssue,
+      running:isExecutionRunning(thingExecutionTask),busy:executionBusy||preparingExecution||projectPending,
+      cannotResume:thingExecutionTask?.provider==='codex'&&!canResume?executionContinuationHint(thingExecutionTask):undefined,
+      waitingReceipt:!!(thingExecutionTask?.requiresExecutionCheck||thingExecutionTask?.resultDeliveryPending),
+    }):undefined;
+    const setMode=(value:ProjectMode)=>{
+      setProjectModes(old=>({...old,[thingId]:value}));
+      if(value==='chat')setProjectReferences(old=>({...old,[thingId]:undefined}));
+      setProjectProblem(thingId,'');
+    };
+    const useReply=(id:string,text:string)=>{
+      setMode('codex');
+      setProjectReferences(old=>({...old,[thingId]:{id,preview:text.trim().slice(0,90)}}));
+      setThingDestinations(old=>({...old,[thingId]:'chat'}));
+      requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('.project-dialogue textarea')?.focus());
+    };
     const sendProject=async(id:string,text:string)=>{
+      if(!project||project.id!==id)throw new Error('对话已切换，请重新打开原对话。');
+      const route=routeFor(text);
+      if(reference&&route!=='codex')throw new Error('这条回复已选作 Codex 资料，请先取消引用或移除其他工具。');
+      if(route==='codex'){
+        if(!project.folderId||gate||waitingCheck)throw new Error(gate?.label||'请先核对项目文件夹。');
+        const files=projectAttachments;
+        setProjectProblem(id,'');
+        let reply:{task:ExecutionTask;events:ExecutionEvent[]};
+        try{
+          reply=await submitProjectTurn<typeof reply>(api,user.id,executionWorkspace,{
+            conversationId:id,expectedProjectId:project.folderId,content:text.trim(),
+            expectedExecutionId:thingExecutionTask?.id??null,expectedRound:thingExecutionTask?.reportRound??0,
+            attachmentIds:files.map(f=>f.id),referenceMessageId:reference?.id,
+          },thingExecutionTask?.provider);
+        }catch(error){
+          if(error instanceof ApiError&&error.code==='SESSION_CHANGED')throw error;
+          if(error instanceof ApiError&&error.code==='POWER_REQUIRED')setProjectPowerHint(id);
+          void checkProjectExecution(id);void device.refresh();
+          void coordinator.load(id,true).catch(()=>{});
+          throw error;
+        }
+        setProjectPowerHint(current=>current===id?'':current);
+        stoppedExecutionIdsRef.current.delete(reply.task.id);
+        rememberExecution(reply.task,reply.events);
+        setProjectReferences(old=>old[id]===reference?{...old,[id]:undefined}:old);
+        setProjectFiles(old=>({...old,[id]:(old[id]||[]).filter(f=>!files.some(v=>v.id===f.id))}));
+        void coordinator.load(id,true).catch(()=>setProjectProblem(id,'已经收到，请重新读取进度，不用再次发送。'));
+        projects.refresh();void refreshExecutionTasks();return;
+      }
       if(models.some(m=>m.id===project?.modelId&&m.kind==='image')){
         if(projectAttachments.length||projectChoices.length)throw new Error('这个图片会话请直接补充文字，或新建对话使用附件和 Skills。');
         if(!project)throw new Error('请重新打开图片会话。');
         await sendThingMessage<Conversation>(api,user.id,{conversationId:id,modelId:project.modelId,content:text.trim()});
         void coordinator.load(id,true).catch(e=>setProjectProblem(id,e.message));projects.refresh();return;
       }
-      const files=projectAttachments,choices=projectChoices;
+      const files=projectAttachments,choices=route==='chat'?[]:projectChoices;
+      const destination=route==='chat'?'chat':route==='notion'?'notion':thingDestination;
       if(choices.length){
         const details=await Promise.all(choices.map(f=>api<{name:string;usageMultiplier:number;destinations:string[]}>('/api/features/'+encodeURIComponent(f.id))));
         const targets=[...new Set(details.flatMap(d=>d.destinations||[]))];
         if(!confirm('使用 '+details.map(d=>d.name+'（'+(d.usageMultiplier??.6)+' 倍）').join('、')+'。按实际用量分别扣除 ONE 电力。'+(targets.length?'所需内容将发送至 '+targets.join('、')+'。':'')+'继续吗？'))throw new Error('未发送，草稿已保留。');
       }
       setProjectProblem(id,'');
-      await coordinator.direct(id,text,files.map(f=>f.id),thingDestination,choices.map(f=>f.id),project?.folderId??null,
-        project?.projectChat?project.modelId:undefined).catch(error=>{projects.refresh();throw error;});
+      await coordinator.direct(id,text,files.map(f=>f.id),destination,choices.map(f=>f.id),project?.folderId??null,
+        project?.projectChat?project.modelId:undefined,route==='chat').catch(error=>{projects.refresh();throw error;});
       setProjectFiles(old=>({...old,[id]:(old[id]||[]).filter(f=>!files.some(v=>v.id===f.id))}));
       setProjectSkills(old=>({...old,[id]:(old[id]||[]).filter(f=>!choices.some(v=>v.id===f.id))}));
+      if(inProject&&destination==='notion')setThingDestinations(old=>old[id]==='notion'?{...old,[id]:'chat'}:old);
       projects.refresh();
     };
     const localContent=preparingExecution && preparingConversationId===thingId || thingExecutionTask ? <ExecutionDisclosure stale={taskStatusUnavailable} readNotice={localFeedback(thingExecutionTask)}
@@ -3289,21 +3369,38 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
     }
     const panel=<ThingsPanel turns={turns}
         wordReplyIds={detail?.jobs.flatMap(job=>job.canExportWord&&job.resultMessageId?[job.resultMessageId]:[])}
-        inline={inline?{blocked:projectModelBusy||uploadingAttachments||projectAttachments.some(a=>a.status!=='ready'),
+        inline={inline?{blocked:!!gate||projectModelBusy||uploadingAttachments||projectAttachments.some(a=>a.status!=='ready'),
+          useReply:inProject&&!builtIn&&!projectChoices.length?useReply:undefined,
           prepareLocal:!waitingCheck&&!device.canRequestExecution?openLocalSettings:undefined,
-          localLabel:waitingCheck?'核对本机记录':!device.canRequestExecution?'准备本机执行':canResume?'继续执行':'本机执行',
+          localLabel:waitingCheck?'核对本机记录':!device.canRequestExecution?'准备本机执行':builtInOnly?'使用内置工具':canResume?'继续执行':'本机执行',
           empty:<div className="project-start"><div className="one-awake-eye"><i/></div><h2>想从哪里开始？</h2></div>,
           extras:<>{dropTarget && dropHint}{projectPicker.panel}
+          {reference&&<div className="project-reference"><span>引用 · {reference.preview}</span><button type="button" onClick={()=>setProjectReferences(old=>({...old,[thingId]:undefined}))}>取消引用</button></div>}
+          {gate&&<ProjectExecutionHint gate={gate} onAction={action=>{
+            if(action==='folder')projects.setFolderOpen(true);
+            else if(action==='settings')openLocalSettings();
+            else if(action==='new')projects.createChat(projects.project);
+            else if(action==='status'&&thingExecutionTask)void loadLatestExecution(thingId,thingExecutionTask.id,true);
+            else{void checkProjectExecution(thingId);void device.refresh();void refreshExecutionTasks();}
+          }}/>}
+          {projectPowerHint===thingId&&<div className="project-execution-hint"><button type="button" onClick={()=>{setProjectPowerHint('');setAccountSection('power');openSurface('account');}}>查看会员与额度</button></div>}
+          {builtInOnly&&route==='chat'&&<small>这台电脑暂不支持项目 Codex。回车只聊天，处理本机文件可选「使用内置工具」。</small>}
+          {route==='chat'&&(mode==='codex'||!!projectChoices.length||thingDestination==='notion')&&<small>这条只讨论，不操作电脑或写入外部平台。</small>}
+          {route==='notion'&&<small>这条由 ONE 通过已授权的 Notion 连接保存，不操作电脑。</small>}
+          {codex&&projectAttachments.length>0&&<small>上传的文件只传提取的文字。需要处理原件时，请放到项目文件夹。</small>}
+          {route==='skill'&&<small>这条使用所选 Skills，结果留在对话里。</small>}
           {!!projectAttachments.length&&<AttachmentList attachments={projectAttachments} removable onRemove={file=>setProjectFiles(old=>({...old,[thingId]:old[thingId].filter(f=>f.id!==file.id)}))}/>}
           {!!projectChoices.length&&<div className="project-skill-chips">{projectChoices.map(f=><button key={f.id} type="button" onClick={()=>toggleProjectSkill(f)}>{f.name} ×</button>)}</div>}
           {projectProblems[thingId]&&<p role="alert">{projectProblems[thingId]} <button type="button" onClick={()=>{setProjectProblem(thingId,'');void coordinator.load(thingId,true).catch(e=>setProjectProblem(thingId,e.message));}}>重新读取</button></p>}
-          {detail?.jobs.at(-1)?.skillNames?.length?<small>本对话沿用的 Skills · {detail.jobs.at(-1)?.skillNames?.join('、')}</small>:null}
+          {!inProject&&detail?.jobs.at(-1)?.skillNames?.length?<small>本对话沿用的 Skills · {detail.jobs.at(-1)?.skillNames?.join('、')}</small>:null}
           {projectPending&&!anchored&&<p role="status">正在核对本轮进度，结果会留在这里。</p>}
-          {projectChecks[thingId]==='failed'&&<p role="status">未能核对之前的本机记录。<button type="button" onClick={()=>void checkProjectExecution(thingId)}>重新检查</button></p>}
-          {localBlocked&&!executionBusy&&<p role="status">{executionContinuationHint(thingExecutionTask)}普通发送仍可继续聊天。</p>}
-          {canResume&&device.canRequestExecution&&<small>点「发送」继续聊，点「继续执行」在原文件夹接着做。</small>}</>,
-          tools:<><button type="button" onClick={projectPicker.open}><Plus size={14}/> Skills</button>
-          {project?.projectChat&&<ProjectModelPicker key={project.id} api={api} chat={project} models={models} refresh={projects.refresh}
+          {!codex&&projectChecks[thingId]==='failed'&&<p role="status">未能核对之前的本机记录。<button type="button" onClick={()=>void checkProjectExecution(thingId)}>重新检查</button></p>}
+          {!inProject&&localBlocked&&!executionBusy&&<p role="status">{executionContinuationHint(thingExecutionTask)}普通发送仍可继续聊天。</p>}
+          {!inProject&&canResume&&device.canRequestExecution&&<small>点「发送」继续聊，点「继续执行」在原文件夹接着做。</small>}</>,
+          tools:<>{inProject&&!builtInOnly&&!projectChoices.length&&thingDestination!=='notion'&&<ProjectConversationMode
+            value={mode} onChange={setMode} disabled={projectModelBusy}/>}
+          <button type="button" onClick={projectPicker.open}><Plus size={14}/> Skills</button>
+          {project?.projectChat&&!codex&&<ProjectModelPicker key={project.id} api={api} chat={project} models={models} refresh={projects.refresh}
             onConfirmed={projects.confirmChatModel} onBusyChange={onProjectModelBusy}
             busy={projectPending||isExecutionRunning(thingExecutionTask)||preparingConversationId===thingId&&preparingExecution||!!loadingByConversation[thingId]}
             specialized={!!projectChoices.length||thingDestination==='notion'}/>}
@@ -3320,7 +3417,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
         items={inline?projectItems:thingItems()} selectedId={thingId} drafts={inline?panelDrafts:thingDrafts}
         onReadAll={readAllTaskMessages} unreadCount={unviewedResultCount || unreadNotices.length}
         onDraftChange={(id,text,expected)=>(inline?setPanelDrafts:setThingDrafts)(previous=>expected!==undefined&&previous[id]!==expected?previous:{...previous,[id]:text})}
-        onExecuteDraft={thingDestination === 'notion' ? undefined : !inline ? async(id,text,source)=>{
+        onExecuteDraft={thingDestination === 'notion'||inProject&&(!builtInOnly||route!=='chat'||projectChoices.length>0||projectAttachments.length>0) ? undefined : !inline ? async(id,text,source)=>{
           if(!projects.enabled)return executeDraft(text,source,id,'task');
           if(!layerChat||layerChat.id!==id)throw new Error('还没确认这段对话的项目，请从会话管理器重新打开。');
           await executeDraft(text,source,id,'task',device,setThingDrafts,layerChat.folderId??null);
@@ -3333,8 +3430,8 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
           }
           await executeDraft(text,source,id,'task',device,setPanelDrafts,project?.folderId??null);projects.refresh();void checkProjectExecution(id);
         }}
-        sendLabel={thingDestination === 'notion' ? '写到 Notion' : thingDestination === 'local' ? '本机执行' : '发送'}
-        destinationPicker={!demo.enabled ? <>{coordinator.details[thingId]?.recovery?.kind!=='review_notion'?<NotionReceiptNotice key={thingId} api={api} taskId={thingId} {...notionRecoveryProps(thingId)} reviewWorkflow={notionWorkflowNeedsReview(coordinator.details[thingId]?.jobs||[])} onRefresh={()=>coordinator.load(thingId,true)} />:null}<DocumentDestinationPicker hideLocal={inline} api={inline?projectApi:layerApi} value={thingDestination} onChange={destination=>setThingDestinations(old=>({...old,[thingId]:destination}))} localDisabled={!device.canRequestExecution || executionBusy || preparingExecution} localDisabledHint={preparingExecution?'正在准备本机执行，请稍候':executionBusy?'本机任务结束后可保存':!device.canRequestExecution?localReadinessStatus(device.value,device.status==='idle'||device.status==='checking',device.error).description:undefined} onLocalSettings={openLocalSettings} onSettings={() => openTaskConnections(thingId)} /></> : undefined}
+        sendLabel={codex&&builtIn?'Codex 不可用':route==='notion'||route!=='chat'&&thingDestination==='notion'?'写到 Notion':thingDestination==='local'?'本机执行':'发送'}
+        destinationPicker={!demo.enabled ? <>{coordinator.details[thingId]?.recovery?.kind!=='review_notion'?<NotionReceiptNotice key={thingId} api={api} taskId={thingId} {...notionRecoveryProps(thingId)} reviewWorkflow={notionWorkflowNeedsReview(coordinator.details[thingId]?.jobs||[])} onRefresh={()=>coordinator.load(thingId,true)} />:null}<DocumentDestinationPicker hideLocal={inline} projectCodex={codex} api={inline?projectApi:layerApi} value={thingDestination} onChange={destination=>setThingDestinations(old=>({...old,[thingId]:destination}))} localDisabled={!device.canRequestExecution || executionBusy || preparingExecution} localDisabledHint={preparingExecution?'正在准备本机执行，请稍候':executionBusy?'本机任务结束后可保存':!device.canRequestExecution?localReadinessStatus(device.value,device.status==='idle'||device.status==='checking',device.error).description:undefined} onLocalSettings={openLocalSettings} onSettings={() => openTaskConnections(thingId)} /></> : undefined}
         onSelect={id=>void selectThing(id)} onSend={inline?sendProject:continueThing}
         onWorkbench={id=>{if(preview.enabled)closeWorkLayer();else void openLinkedTask(id);setResultLampOpen(false);}}
         onRemove={coordinator.enabled?removeCoordinatorTask:undefined}
@@ -3664,7 +3761,9 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
             <button id="one-studio-send" className="primary send" type="submit" aria-label={composeMode === "execution" ? "发送并继续执行" : "发送消息"} title={targetLoading ? (preview.enabled ? "ONE 正在回复，可以先编辑下一条" : "这件事正在回复，可以新开一件事") : "发送消息"} disabled={uploadingAttachments || pendingAttachments.some(a => a.status && a.status !== "ready") || (composeMode === "execution" ? !localDevice.canRequestExecution || preparingExecution || executionBusy || !content.trim() || pendingAttachments.length > 0 : !activeModelId || targetLoading || (!content.trim() && !pendingAttachments.length))}>
               {composeMode === "execution" ? <Zap size={18} /> : <ArrowUp size={19} />}
             </button>
-            {composeMode==='chat' && !demo.enabled && outputDestination !== 'notion' && currentModel?.kind==='chat' ? <button type="button" className="composer-execute" aria-label={localDevice.canRequestExecution?'发送并执行本机任务':'准备本机执行'} title={blockedUpload?'请先继续或取消待上传文件':!localDevice.canRequestExecution?'查看本机准备情况':'让 ONE 在这台电脑上处理'} disabled={(!content.trim()&&localDevice.canRequestExecution)||targetLoading||!!blockedUpload||uploadingAttachments||pendingAttachments.some(file=>file.status!=='ready')||pendingAttachments.length>0&&!coordinator.enabled||preparingExecution||executionBusy} onClick={event=>{if(!localDevice.canRequestExecution){prepareOnThisComputer();return;}setShowPreparation(false);void executeDraft(content,event.currentTarget,coordinator.enabled?undefined:targetConversation?.id);}}><Zap size={16}/><span>本机执行</span></button> : null}
+            {projects.enabled&&coordinator.enabled&&!coordinator.state.boundTask&&composeMode==='chat'&&!demo.enabled&&currentModel?.kind==='chat'&&outputDestination==='chat'&&!(composeNew&&draftAgentId)
+              ? !featureForNext.length&&!pendingAttachments.length&&!blockedUpload&&<button type="button" className="composer-execute" title="选择工作文件夹，带上输入框的文字" aria-label="在项目中开始" disabled={uploadingAttachments||projects.busy} onClick={()=>projects.edit({kind:'work',draft:content.trim()})}><FolderInput size={16}/><span>去项目</span></button>
+              : composeMode==='chat' && !demo.enabled && outputDestination !== 'notion' && currentModel?.kind==='chat' ? <button type="button" className="composer-execute" aria-label={localDevice.canRequestExecution?'发送并执行本机任务':'准备本机执行'} title={blockedUpload?'请先继续或取消待上传文件':!localDevice.canRequestExecution?'查看本机准备情况':'让 ONE 在这台电脑上处理'} disabled={(!content.trim()&&localDevice.canRequestExecution)||targetLoading||!!blockedUpload||uploadingAttachments||pendingAttachments.some(file=>file.status!=='ready')||pendingAttachments.length>0&&!coordinator.enabled||preparingExecution||executionBusy} onClick={event=>{if(!localDevice.canRequestExecution){prepareOnThisComputer();return;}setShowPreparation(false);void executeDraft(content,event.currentTarget,coordinator.enabled?undefined:targetConversation?.id);}}><Zap size={16}/><span>本机执行</span></button> : null}
           </div>
           </div>
           <div className="studio-compose-tools">
@@ -3673,7 +3772,7 @@ function ChatApp({ user, onLogout, handoff, waking, finishWake }: { waking:boole
             {!demo.enabled&&composeMode==='chat'&&<DraftFilesButton open={()=>setDraftFilesOpen(true)}/>}</div>
             {!demo.enabled&&composeMode==='chat'&&coordinator.enabled&&!draftModelOverride&&currentModel?.kind!=='image'&&!(composeNew&&draftAgentId)&&
               <QuickModelPicker value={modelState} onSelect={modelPreference.select} onCheck={modelPreference.check}/>}
-            {!demo.enabled && composeMode === 'chat' && currentModel?.kind === 'chat' ? <DocumentDestinationPicker api={api} value={outputDestination} onChange={setOutputDestination} localDisabled={!localDevice.canRequestExecution || executionBusy || preparingExecution} localDisabledHint={preparingExecution?'正在准备本机执行，请稍候':executionBusy?'本机任务结束后可保存':!localDevice.canRequestExecution?localDeviceDescription:undefined} onLocalSettings={()=>{setAccountSection('device');openSurface('account');}} onSettings={() => openSurface('knowledge')} /> : null}
+            {!demo.enabled && composeMode === 'chat' && currentModel?.kind === 'chat' ? <DocumentDestinationPicker hideLocal={projects.enabled&&coordinator.enabled&&!coordinator.state.boundTask&&outputDestination!=='local'} api={api} value={outputDestination} onChange={setOutputDestination} localDisabled={!localDevice.canRequestExecution || executionBusy || preparingExecution} localDisabledHint={preparingExecution?'正在准备本机执行，请稍候':executionBusy?'本机任务结束后可保存':!localDevice.canRequestExecution?localDeviceDescription:undefined} onLocalSettings={()=>{setAccountSection('device');openSurface('account');}} onSettings={() => openSurface('knowledge')} /> : null}
             {projects.enabled&&!projectHome&&projects.index.main?.latestMessageId&&!preview.state.pending&&<button type="button" className="project-topic-join" onClick={()=>projects.startMove(projects.index.main!.id)}><FolderInput size={15}/>加入项目</button>}
             {composeMode==='chat'&&currentModel?.kind==='chat'&&!coordinator.state.boundTask&&!preview.state.pending?renderTopicControl():null}
             <span className="studio-keyboard-hint">Enter 发送 · ⇧ Enter 换行</span>
@@ -4133,7 +4232,7 @@ function AdminPanel({ actorId, refreshModels, onOpenSidebar }: { actorId: string
   const [keyTarget, setKeyTarget] = useState<{ scope: string; deviceId?: string }>({ scope: "" });
   const inventory = useMemo(() => keyInventory(users, devices), [users, devices]);
   const [contextTraces, setContextTraces] = useState<ContextTraceSummary[]>([]);
-  const [operations, setOperations] = useState<{ health?: OperationsHealth; pendingOrders: RechargeOrder[]; usage: UsageRecord[]; userUsage: UserUsageSummary[]; ledger: PowerLedgerEntry[]; logs: AuditItem[]; settings: { rechargeCnyPerPower: number }; summary: { reviewCalls?: number; unknownCostCalls?: number; users: number; balanceMicros: number; chargedMicros: number; costMicros: number } } | null>(null);
+  const [operations, setOperations] = useState<{ health?: OperationsHealth; pendingOrders: RechargeOrder[]; usage: UsageRecord[]; userUsage: (UserUsageSummary & AccountSummary)[]; ledger: PowerLedgerEntry[]; logs: AuditItem[]; settings: { rechargeCnyPerPower: number }; summary: { reviewCalls?: number; unknownCostCalls?: number; users: number; balanceMicros: number; chargedMicros: number; costMicros: number } } | null>(null);
   const [loading, setLoading] = useState(true);
   const [missing, setMissing] = useState<string[]>([]);
   const revision = useRef(0);
@@ -4203,14 +4302,14 @@ function AdminPanel({ actorId, refreshModels, onOpenSidebar }: { actorId: string
             </> : null}
             {tab === "sales" ? <SalesDesk api={api}/> : null}
             {tab === "companies" ? <CompanyPanel api={api} platform/> : null}
-            {tab === "users" ? <UsersTab users={users} reload={load} inventory={inventory} onKeys={(scope, deviceId) => navigate("keys", false, { scope, deviceId })} /> : null}
+            {tab === "users" ? <UsersTab actorId={actorId} summaries={missing.includes("账务与用量")?[]:operations?.userUsage??[]} users={users} reload={load} inventory={inventory} onKeys={(scope, deviceId) => navigate("keys", false, { scope, deviceId })} /> : null}
             {tab === "keys" ? <OneKeysTab key={keyTarget.scope} initialScope={keyTarget.scope} initialDeviceId={keyTarget.deviceId} inventory={inventory} request={api} reload={load} /> : null}
             {tab === "models" ? <ModelsTab models={models} reload={async () => { await load(); await refreshModels(); }} /> : null}
             {tab === "ai-tasks" ? <UnifiedCapabilityPanel api={api} models={models} /> : null}
             {tab === "official-features" ? <OfficialFeaturePanel api={api} /> : null}
             {tab === "billing" ? <div className="admin-pricing-center"><PricingCatalog api={api} models={models} reload={load} /></div> : null}
             {tab === "membership" ? <MembershipAdminPanel api={api} users={users} /> : null}
-            {tab === "accounts" ? <AdminBilling actorId={actorId} users={users} operations={operations} reload={load} /> : null}
+            {tab === "accounts" ? <AdminBilling actorId={actorId} users={users} operations={operations} reload={load} onUsers={()=>navigate("users")} /> : null}
             {tab === "usage" ? <AdminUsage summaries={operations?.userUsage || []} reload={load} reviewOnly={reviewOnly}/> : null}
             {tab === "contexts" ? <AdminContexts traces={contextTraces} /> : null}
             {tab === "logs" ? <AdminLogs logs={operations?.logs || []} /> : null}
@@ -4228,7 +4327,7 @@ function AdminOverview({ operations }: { operations: { health?: OperationsHealth
   const backupLabel = (backup: OperationsHealth["localBackup"]) => backup.status === "ok" ? `已验证 · ${dateTime(backup.lastSuccessAt!)}` : backup.status === "stale" ? "超过 36 小时未成功，请检查" : "尚无新版验证记录，请先运行一次备份";
   return <div className="ops-dashboard">
     <section className="ops-metric"><small>USERS</small><strong>{summary?.users ?? 0}</strong><span>独立账户</span></section>
-    <section className="ops-metric"><small>POWER</small><strong>{power(summary?.balanceMicros)}</strong><span>用户余额</span></section>
+    <section className="ops-metric"><small>POWER</small><strong>{power(summary?.balanceMicros)}</strong><span>永久电力合计</span></section>
     <section className="ops-metric"><small>USAGE</small><strong>{power(summary?.chargedMicros)}</strong><span>累计消耗电力</span></section>
     <section className="ops-metric"><small>COST</small><strong>{power(summary?.costMicros)}</strong><span>按配置进价计算的已知成本{summary?.unknownCostCalls ? `（另 ${summary.unknownCostCalls} 次未确认）` : ""}</span></section>
     <section className="ops-panel span-all"><h3>待处理</h3><p>{operations?.pendingOrders.length || 0} 笔充值待入账 · {summary?.reviewCalls || 0} 笔用量待核对</p></section>
@@ -4236,7 +4335,7 @@ function AdminOverview({ operations }: { operations: { health?: OperationsHealth
   </div>;
 }
 
-function AdminBilling({ actorId, users, operations, reload }: { actorId: string; users: User[]; operations: { pendingOrders: RechargeOrder[]; ledger: PowerLedgerEntry[]; settings: { rechargeCnyPerPower: number } } | null; reload: () => Promise<void> }) {
+function AdminBilling({ actorId, users, operations, reload, onUsers }: { onUsers:()=>void; actorId: string; users: User[]; operations: { pendingOrders: RechargeOrder[]; ledger: PowerLedgerEntry[]; settings: { rechargeCnyPerPower: number } } | null; reload: () => Promise<void> }) {
   const api = useContext(PrivateApiContext);
   const batchPending = useRef<{ operationId: string; power: number; title: string } | null>(null);
   const batchBusy = useRef(false);
@@ -4249,7 +4348,7 @@ function AdminBilling({ actorId, users, operations, reload }: { actorId: string;
     event.preventDefault(); if (batchBusy.current) return;
     const storageKey = `one-gift-pending:${actorId}`;
     try { batchPending.current ??= JSON.parse(localStorage.getItem(storageKey) || "null"); }
-    catch { setNotice("无法读取原批次，请先核对赠送记录"); return; }
+    catch { setNotice("无法读取原批次，请先核对批量赠送记录"); return; }
     if (!batchPending.current && (!Number.isFinite(Number(batchGift)) || Number(batchGift) <= 0 || Number(batchGift) > 1000000 || !Number.isSafeInteger(Number(batchGift) * 1e6))) {
       setNotice("请输入大于 0、不超过 1000000 的电力，最多 6 位小数"); return;
     }
@@ -4276,9 +4375,9 @@ function AdminBilling({ actorId, users, operations, reload }: { actorId: string;
     finally { setApproving(""); }
   }
   return <div className="admin-billing-sections">
-    <nav className="settings-tabs">{[["orders", "充值核对"], ["gift", "账户额度"], ["batch", "批量赠送"], ["history", "赠送记录"], ["rate", "充值汇率"]].map(([id, title]) => <button type="button" key={id} aria-pressed={section === id} onClick={() => { setSection(id); setNotice(""); }}>{title}</button>)}</nav>
+    <nav className="settings-tabs">{[["orders", "充值核对"], ["gift", "账户额度"], ["batch", "批量赠送"], ["history", "批量赠送记录"], ["rate", "充值汇率"]].map(([id, title]) => <button type="button" key={id} aria-pressed={section === id} onClick={() => { setSection(id); setNotice(""); }}>{title}</button>)}</nav>
     {notice ? <p className="notice" role="status">{notice}</p> : null}
-    {section === "history" ? <GiftBatchHistory api={api} revision={notice} /> : null}
+    {section === "history" ? <><p className="hint">这里只显示批量赠送。单个账号的赠送请查个人电力流水。 <button className="secondary" type="button" onClick={onUsers}>查找账号</button></p><GiftBatchHistory api={api} revision={notice} /></> : null}
     <div className="admin-form-stack">
       <div hidden={section!=="gift"}><AdminPowerControls key={actorId} actorId={actorId} users={users} api={api} reload={reload}/></div>
       <form hidden={section !== "batch"} className="admin-form" onSubmit={giveBatch}><h3>批量赠送</h3><label>每位启用成员赠送<input type="number" min="0.000001" step="0.000001" value={batchGift} onChange={(event) => setBatchGift(event.target.value)} /></label><label>批次说明<input value={batchTitle} onChange={(event) => setBatchTitle(event.target.value)} maxLength={80} /></label><button className="secondary">给全部启用成员赠送</button><small className="hint">管理员也包含在启用成员内；每位成员都会留下独立电力账本记录。</small></form>
@@ -4314,6 +4413,7 @@ function usageActionLabel({action,disconnectReason}: UsageActivity) {
 }
 
 function usageActivityLabel(activity?: UsageRecord["activity"]) {
+  if (activity === "codex_execution") return "Codex 执行";
   if (activity === "coordinator") return "对话分派";
   if (activity === "task_worker") return "任务生成";
   if (activity === "task_feature") return "功能执行";
@@ -4375,7 +4475,7 @@ function UsageFailureDetails({usage}: {usage: UsageRecord}) {
   </>;
 }
 
-function AdminUsage({ summaries, reload, reviewOnly }: { summaries: UserUsageSummary[]; reload: () => Promise<void>; reviewOnly: boolean }) {
+function AdminUsage({ summaries, reload, reviewOnly }: { summaries: (UserUsageSummary & AccountSummary)[]; reload: () => Promise<void>; reviewOnly: boolean }) {
   const api = useContext(PrivateApiContext);
   const [selectedUserId, setSelectedUserId] = useState("");
   const [detail, setDetail] = useState<UserUsageDetail | null>(null);
@@ -4419,7 +4519,7 @@ function AdminUsage({ summaries, reload, reviewOnly }: { summaries: UserUsageSum
           <span className="usage-user-name"><strong>{item.username}{item.role === "admin" ? " · 超管" : ""}</strong><small>{item.enabled ? `${item.activeKeyCount} 枚有效 Key` : "账号已停用"}{item.total.reviewCalls ? ` · ${item.total.reviewCalls} 笔待核对` : ""}</small></span>
           <span><small>今日消耗</small><strong>{power(item.today.chargedMicros, 4)}</strong><small>{item.today.calls} 次调用</small></span>
           <span><small>近 7 天消耗</small><strong>{power(item.sevenDays.chargedMicros, 4)}</strong><small>{item.sevenDays.calls} 次调用{item.activeDays7d !== undefined ? ` · 活跃 ${item.activeDays7d} 天` : ""}</small></span>
-          <span><small>累计消耗 / 余额</small><strong>{power(item.total.chargedMicros, 4)} / {power(item.balanceMicros, 4)}</strong>{item.reservedMicros ? <small>其中预占 {power(item.reservedMicros, 4)} 电力</small> : null}<small>{item.lastUsedAt ? `最近 ${dateTime(item.lastUsedAt)}` : "尚未使用"}</small></span>
+          <span><small>累计消耗 / 实际可用</small><strong>{power(item.total.chargedMicros, 4)} / {item.wallet?.kind==="personal"?powerAmount(item.wallet.availableMicros):item.wallet?.kind==="company"?"企业结算":"—"}</strong>{item.reservedMicros ? <small>已扣除预占 {powerAmount(item.reservedMicros)} 电力</small> : null}<small>{item.lastUsedAt ? `最近 ${dateTime(item.lastUsedAt)}` : "尚未使用"}</small></span>
           {expanded ? <ChevronUp size={17} /> : <ChevronDown size={17} />}
         </button>
         {expanded ? <div className="usage-user-detail" id={`usage-detail-${item.userId}`}>
@@ -4532,7 +4632,9 @@ function AdminLogs({ logs }: { logs: AuditItem[] }) {
   </section>;
 }
 
-function UsersTab({ users, reload, inventory, onKeys }: { users: User[]; reload: () => Promise<void>; inventory: ReturnType<typeof keyInventory>; onKeys: (scope: string, deviceId?: string) => void }) {
+function UsersTab({ actorId, summaries, users, reload, inventory, onKeys }: { actorId:string; summaries:AccountSummary[]; users: User[]; reload: () => Promise<void>; inventory: ReturnType<typeof keyInventory>; onKeys: (scope: string, deviceId?: string) => void }) {
+  const [open,setOpen]=useState<AccountOpen>();
+  const byUser=useMemo(()=>new Map(summaries.map(s=>[s.userId,s])),[summaries]);
   const api = useContext(PrivateApiContext);
   const [editing, setEditing] = useState<Record<string, { username: string; enabled: boolean }>>({});
   const [search, setSearch] = useState("");
@@ -4579,15 +4681,17 @@ function UsersTab({ users, reload, inventory, onKeys }: { users: User[]; reload:
   return (
     <section className="admin-catalog">
       <div className="table one-user-admin">
-        <div className="ops-list-toolbar"><label>搜索账号<input type="search" placeholder="昵称、登录名、ONE 号或设备编号" value={search} onChange={event => { setSearch(event.target.value); setPage(1); setEditNotice(undefined); }} /></label>
-          <label>账号状态<select value={status} onChange={event => { setStatus(event.target.value); setPage(1); }}>
+        <div className="ops-list-toolbar"><label>搜索账号<input type="search" placeholder="昵称、登录名、ONE 号或设备编号" value={search} onChange={event => { setSearch(event.target.value); setPage(1); setOpen(undefined); setEditNotice(undefined); }} /></label>
+          <label>账号状态<select value={status} onChange={event => { setStatus(event.target.value); setOpen(undefined); setPage(1); }}>
             <option value="all">全部账号</option><option value="enabled">已启用</option><option value="disabled">已停用</option><option value="admin">管理员</option>
           </select></label>
           <span>{filteredUsers.length} 个账号</span>
         </div>
         {editNotice && <div role={editNotice.error ? "alert" : "status"} className={editNotice.error ? "error" : "notice"}>{editNotice.text}</div>}
         {filteredUsers.slice((page - 1) * pageSize, page * pageSize).map((user) => (
-          <div className="table-row editable-row" key={user.id}>
+          <AdminAccount key={accountScope(user)} api={api} user={user} actorId={actorId} summary={byUser.get(user.id)} reload={reload}
+            open={open} onOpen={setOpen} activityLabel={usageActivityLabel}
+            identityHint={lookup.exact&&<small>设备编号 {keyNumber(lookup.exact.device)}{keyNumber(lookup.exact.device) !== lookup.exact.device.serialNumber && ` · 原号 ${lookup.exact.device.serialNumber}`}</small>}>
             {editing[user.id] ? (
               <>
                 <label className="field-label">登录名<input disabled={saving === user.id} value={editing[user.id].username} onChange={(event) => setEditing({ ...editing, [user.id]: { ...editing[user.id], username: event.target.value } })} /><small>{formatOneNumber(user.oneNumber)} · 修改登录名不影响昵称</small></label>
@@ -4597,22 +4701,16 @@ function UsersTab({ users, reload, inventory, onKeys }: { users: User[]; reload:
               </>
             ) : (
               <>
-                <span>
-                  <strong><bdi>{user.profile?.displayName || user.username}</bdi></strong>
-                  <small>{formatOneNumber(user.oneNumber)}</small>
-                  {user.profile?.displayName && <small>登录名 <bdi>{user.username}</bdi></small>}
-                  {lookup.exact && <small>设备编号 {keyNumber(lookup.exact.device)}{keyNumber(lookup.exact.device) !== lookup.exact.device.serialNumber && ` · 原号 ${lookup.exact.device.serialNumber}`}</small>}
-                </span>
-                <span>{user.role === "admin" ? "管理员" : "普通用户"} · {user.enabled ? "启用" : "停用"}</span>
+                <span>登录名 <bdi>{user.username}</bdi> · {user.enabled ? "已启用" : "已停用"}</span>
                 <button className="secondary" onClick={() => onKeys(accountScope(user), lookup.exact?.device.id)}>{lookup.exact ? "查看这把 Key" : `ONE Key · ${inventory.counts.get(accountScope(user)) ?? 0}`}</button>
                 <button className="secondary" onClick={() => setEditing({ ...editing, [user.id]: { username: user.username, enabled: user.enabled } })}><Edit3 size={15} />编辑</button>
                 <button className="secondary" disabled={!!saving} onClick={() => toggle(user)}>{user.enabled ? "停用" : "启用"}</button>
               </>
             )}
-          </div>
+          </AdminAccount>
         ))}
         {!filteredUsers.length ? <p className="empty-state compact">没有符合条件的账号</p> : null}
-        <Pagination page={page} total={filteredUsers.length} size={pageSize} onChange={setPage} />
+        <Pagination page={page} total={filteredUsers.length} size={pageSize} onChange={n=>{setOpen(undefined);setPage(n);}} />
       </div>
     </section>
   );

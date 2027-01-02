@@ -68,6 +68,10 @@ test('disconnect recovery preserves failure history and exposes a new sourced re
   assert.equal(db.messages[0].content, '原失败回执'); assert.equal(db.messages.length, 2);
   assert.match(task.terminalReceipt.receiptMessageId, /_recovery_/);
   assert.match(db.messages[1].content, /ONE_LOCAL_NOTE_OK/);
+  const span=db.messages[1].localDelivery;
+  assert.equal(span.round,1);
+  assert.equal(span.inputMessageId,'execution_followup_task-a_1');
+  assert.equal(db.messages[1].content.slice(span.answerStart,span.answerStart+span.answerLength),value.finalResponse);
 });
 
 test('ordinary tool failure does not become completed through a late transport receipt', () => {
@@ -76,6 +80,7 @@ test('ordinary tool failure does not become completed through a late transport r
   assert.equal(task.status, 'failed'); assert.equal(task.lastError, 'command exit 1');
   assert.equal(task.finalResponse, undefined); assert.equal(task.terminalReceipt.disposition, 'supplemental');
   assert.match(db.messages[0].content, /本轮仍未完成/);
+  assert.equal(db.messages[0].localDelivery,undefined);
 });
 
 test('cancelled round is immutable and a late real answer is supplementary only', () => {

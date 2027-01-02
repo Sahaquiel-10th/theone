@@ -185,7 +185,7 @@ export function conversationRunTurns(db:Database,s:Scope,main:Conversation|undef
         skillNames:run.skills?.map(skill=>skill.values.name),toolNames:completedToolNames(op,workflow),availableResults,
         resultOutcome:run.resultOutcome,progress:run.steps?stepProgress(run.steps):undefined,
         workflow,failure:parseCoordinatorFailure(op.failure),error:run.error,userReport:run.userReport,
-        recovery:group.at(-1)===op?views.recovery(task,group):undefined,
+        recovery:!native?.historical&&group.at(-1)===op?views.recovery(task,group):undefined,
         local:localWork(run)?true:undefined,retryProgress:canStop?run.retryProgress:undefined,
         hasAvailableResults:availableResults?.length?true:undefined,
       };

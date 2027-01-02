@@ -18,7 +18,7 @@ export async function createFolderProject(api:typeof Api,name:string) {
   }catch(e){
     const code=e instanceof Error&&'code' in e?e.code:undefined;
     if(code==='PROJECT_FOLDER_CANCELLED')throw new Error('已取消选择，没有创建项目。可以重新选择，或先只聊天。');
-    if(code==='ONE_KEY_UPGRADE_REQUIRED')throw new Error('请更新 ONE 启动器后再选文件夹。也可以先创建聊天项目。');
+    if(code==='ONE_KEY_UPGRADE_REQUIRED')throw new Error('请更新 ONE 启动器后再选文件夹。如果只想聊天，请回到 ONE 助理。');
     if(code==='ONE_KEY_REQUIRED'||code==='ONE_KEY_LOGIN_REQUIRED')throw new Error('请插好 ONE Key，从盘里双击 ONE，再选择文件夹。');
     if(e instanceof Error&&'status' in e&&typeof e.status==='number'&&e.status<500&&e.status!==408)throw e;
     throw new UnconfirmedProjectCreation();

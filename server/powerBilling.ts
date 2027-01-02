@@ -1,11 +1,16 @@
 import { CachePrices, CacheUsage, Database, ModelConfig } from "./types.js";
 import { activePeriod } from "./memberships.js";
 import { uid } from "./security.js";
-import { billingAccountUserId } from "./enterprisePolicy.js";
+import { billingAccountUserId, companyWorkspace } from "./enterprisePolicy.js";
 
 export const MICROS_PER_POWER = 1_000_000;
 export class PowerAvailabilityError extends Error {
   constructor(message:string,readonly code:'POWER_INSUFFICIENT'|'POWER_ACCOUNT_MISSING'){super(message);}
+}
+function insufficientPower(db:Database,workspaceId:string){
+  return new PowerAvailabilityError(companyWorkspace(db,workspaceId)
+    ? '公司电力不足，请联系公司管理员。'
+    : '电力不足，请到「设置 → 会员与额度」充值电力，或等待会员额度更新。','POWER_INSUFFICIENT');
 }
 
 function micros(value: number) {
@@ -73,7 +78,7 @@ export function reservePower(db: Database, params: {
   const account = powerAccount(db, params.workspaceId, params.userId);
   if (!account) throw new PowerAvailabilityError("电力账户不存在",'POWER_ACCOUNT_MISSING');
   if (!Number.isSafeInteger(params.amountMicros) || params.amountMicros < 0) throw new Error("预占电力必须是非负整数");
-  if (availablePowerMicros(db, params.workspaceId, params.userId) < params.amountMicros) throw new PowerAvailabilityError(db.settings?.membershipOnlyRollout ? "额度不足，请升级会员或等待下月额度更新" : "电力不足，请先充值",'POWER_INSUFFICIENT');
+  if (availablePowerMicros(db, params.workspaceId, params.userId) < params.amountMicros) throw insufficientPower(db,params.workspaceId);
   if(params.holdId) {
     const holds=account.powerHolds??=[];
     if(holds.some(h=>h.id===params.holdId))throw new Error("请求已预占");
@@ -125,7 +130,7 @@ export function chargePower(db: Database, params: {
   if (!Number.isSafeInteger(params.amountMicros) || params.amountMicros < 0) throw new Error("扣费必须是有效的非负整数");
   const hold=params.holdId?account.powerHolds?.find(h=>h.id===params.holdId):undefined;
   const held=hold?hold.walletMicros+hold.periods.reduce((n,p)=>n+p.amountMicros,0):0;
-  if (hold ? held<params.amountMicros : availablePowerMicros(db,params.workspaceId,params.userId)<params.amountMicros) throw new Error(db.settings?.membershipOnlyRollout ? "额度不足，请升级会员或等待下月额度更新" : "电力不足，请先充值");
+  if (hold ? held<params.amountMicros : availablePowerMicros(db,params.workspaceId,params.userId)<params.amountMicros) throw insufficientPower(db,params.workspaceId);
   // Preserve the exact periods behind a settled debit. End dates may shift
   // after upgrades, and a hold may settle after its period ends.
   const membershipDebits: {periodId:string;amountMicros:number}[]=[];

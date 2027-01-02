@@ -155,10 +155,8 @@ main.one-fluid-workspace .project-editor .project-form .create-from-folder{
 }
 .project-editor .project-form .create-from-folder svg:last-child{margin-left:auto}
 .project-editor .project-form .create-from-folder:enabled:hover {filter:brightness(1.035)}
-.project-editor .project-form .create-chat-only {display:flex;align-items:center;justify-content:space-between;gap:10px;border-top:1px solid var(--fluid-line);padding-top:15px;margin-top:5px}
-main.one-fluid-workspace .project-editor .create-chat-only button {background:transparent;color:inherit;white-space:nowrap;border:1px solid var(--fluid-line);border-radius:10px;padding:8px 10px;font-size:12px}
 main.one-fluid-workspace .project-editor .settings-choice-list button {color:inherit;overflow-wrap:anywhere}
-main.one-fluid-workspace .project-editor :is(.settings-choice-list button,.create-chat-only button,.settings-icon-button):enabled:hover {background:var(--fluid-hover)}
+main.one-fluid-workspace .project-editor :is(.settings-choice-list button,.settings-icon-button):enabled:hover {background:var(--fluid-hover)}
 main.one-fluid-workspace .project-editor .project-problem {margin-top:12px;display:flex;align-items:center;gap:4px}
 main.one-fluid-workspace .project-editor .project-problem button {padding:4px}
 main.one-fluid-workspace .project-dialogue>header{gap:6px}
@@ -212,3 +210,12 @@ main.one-fluid-workspace .project-problem>span {overflow-wrap:anywhere;min-width
   main.one-fluid-workspace .project-rows .project-chat-row>button.project-chat-actions {flex-basis:42px;height:42px}
   main.one-fluid-workspace .fluid-canvas>.project-problem {top:10px;gap:4px}
 }
+
+.project-dialogue .project-mode {display:inline-flex;align-items:center;padding:2px;gap:1px;background:color-mix(in srgb,currentColor 6%,transparent);border-radius:10px;flex:none}
+.project-dialogue .project-mode button[aria-pressed=true] {background:var(--fluid-surface,rgba(255,255,255,.52));color:var(--fluid-ink);box-shadow:0 1px 3px #0001;border-radius:8px}
+.project-dialogue .project-mode button[aria-pressed=false]{color:var(--fluid-muted)}
+.project-dialogue .project-execution-hint,.project-dialogue .project-reference {display:flex;align-items:center;gap:6px;font-size:12px;color:var(--fluid-muted);overflow-wrap:anywhere;line-height:1.5}
+.project-dialogue .project-execution-hint button,.project-dialogue .project-reference button{white-space:nowrap;flex:none;text-decoration:underline;text-underline-offset:3px}
+.project-dialogue .project-reference span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.project-dialogue button.project-use-reply {background:none;color:var(--fluid-muted);margin-top:5px;font-size:12px;border:0;border-radius:7px;padding:5px 7px;cursor:pointer}
+.project-dialogue button.project-use-reply:hover{background:var(--fluid-hover);color:inherit}

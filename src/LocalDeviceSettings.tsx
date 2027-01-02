@@ -3,7 +3,7 @@ import type { api as Api } from './oneApi';
 import {windowsFolderHint} from './folderPickerHint';
 import './local-device.css';
 import {SettingsDialog} from './SettingsControls';
-import type {LocalExecutorState} from './localDeviceStatus';
+import {localDeviceStatus,localExecutorOffer,type LocalExecutorState} from './localDeviceStatus';
 import {localReadinessStatus} from './localDeviceReadiness';
 import {useLocalDeviceReadiness} from './useLocalDeviceReadiness';
 import {refreshLocalDeviceReadiness,ONE_LOCAL_SETTINGS_EVENT} from './localDeviceReadinessStore';
@@ -22,8 +22,12 @@ export function LocalDeviceSettings({ api }: { api: typeof Api }) {
   async function checkExecutor(install = false,refreshAfter=true) {
     if(executorRequest.current)return;
     executorRequest.current=true;setChecking(true);setPreparing(install); setExecutorError('');
-    try { setExecutor(await api<ExecutorState>('/api/me/executor', { method: install ? 'POST' : 'GET' }));if(refreshAfter)await refreshReadiness(); }
-    catch (e) { setExecutorError(e instanceof Error ? e.message : '工具状态暂时无法确认，请重新检查');if(refreshAfter)await refreshReadiness(); }
+    try {
+      const result=await api<ExecutorState>('/api/me/executor', { method: install ? 'POST' : 'GET' });
+      setExecutor(result);
+      if(refreshAfter&&!result.preparing)await refreshReadiness();
+    }
+    catch (e) { setExecutor(undefined);setExecutorError(e instanceof Error ? e.message : '工具状态暂时无法确认，请重新检查');if(refreshAfter)await refreshReadiness(); }
     finally { setPreparing(false);setChecking(false);executorRequest.current=false; }
   }
   async function load(change = false) {
@@ -36,13 +40,16 @@ export function LocalDeviceSettings({ api }: { api: typeof Api }) {
   }
   useEffect(() => { void checkExecutor(false,false); }, [api]);
   useEffect(() => {
-    if (!preparing && !executor?.preparing) return;
-    const timer = window.setInterval(() => {
-      void api<ExecutorState>('/api/me/executor').then(value=>{setExecutor(value);if(!value.preparing)void refreshReadiness();}).catch(() => { void refreshReadiness(); });
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [api, preparing, executor?.preparing]);
-  const status=localReadinessStatus(readiness.value,readiness.status==='idle'||readiness.status==='checking'||checking||preparing,readiness.error);
+    // Poll only after acknowledgement. Never overlap the POST, repeat the
+    // installation, or overwrite the final version with a delayed response.
+    if (checking || !executor?.preparing) return;
+    const timer = window.setTimeout(() => void checkExecutor(), 3000);
+    return () => window.clearTimeout(timer);
+  }, [api, checking, executor]);
+  const preparingTool=preparing||!!executor?.preparing;
+  const status=preparingTool?localDeviceStatus(executor,false,true)
+    :localReadinessStatus(readiness.value,readiness.status==='idle'||readiness.status==='checking'||checking,readiness.error);
+  const offer=preparingTool||readiness.error||!readiness.value?.connected?undefined:localExecutorOffer(executor);
   const checkedAt=readiness.status==='confirmed'&&readiness.value?new Date(readiness.value.checkedAt).toLocaleString('zh-CN'):'';
   const builtin=executor?.installedSource==='builtin';
   const hint=windowsFolderHint(readiness.value?.platform);
@@ -50,7 +57,7 @@ export function LocalDeviceSettings({ api }: { api: typeof Api }) {
     <header className="settings-card-heading"><h3>ONE 工作文件夹</h3></header>
     <p style={{ overflowWrap: 'anywhere' }}>{directory || (busy||readiness.status==='idle'||readiness.status==='checking' ? '正在查看工作文件夹…' : readiness.value?.folder.state==='unselected' ? '还没选，第一次需要在电脑上做事时再选也行' : '当前还没确认工作文件夹，先检查连接就好')}</p>
     {directory&&readiness.value?.folder.state!=='ready'?<small role="status">此前选过这个文件夹，当前连接还在核对；不用重复选择。</small>:null}
-    <div className="local-directory-actions"><button type="button" className="primary" disabled={busy || preparing || !readiness.value?.connected} onClick={() => void load(true)}>{busy ? choosing ? '请查看电脑上的选择窗口' : '正在检查…' : directory ? '更换工作文件夹' : '选择 ONE 工作文件夹'}</button>
+    <div className="local-directory-actions"><button type="button" className="primary" disabled={busy || preparingTool || !readiness.value?.connected} onClick={() => void load(true)}>{busy ? choosing ? '请查看电脑上的选择窗口' : '正在检查…' : directory ? '更换工作文件夹' : '选择 ONE 工作文件夹'}</button>
     <button type="button" className="settings-help-button folder-permission-help" aria-label="了解工作文件夹的权限" aria-haspopup="dialog" title="了解工作文件夹的权限" onClick={()=>setHelp('folder')}>ⓘ</button>
     <button type="button" disabled={busy} onClick={() => void load()}>检查文件夹连接</button></div>
     {hint&&<p className="hint">{hint}</p>}
@@ -59,9 +66,11 @@ export function LocalDeviceSettings({ api }: { api: typeof Api }) {
     {error ? <p role="alert">{error}</p> : null}
     </section><section className="account-panel"><header className="settings-card-heading"><h3>本机执行</h3><button type="button" className="settings-help-button" aria-label="查看执行工具说明" onClick={()=>setHelp('executor')}>ⓘ</button></header>
     <div className="local-device-readiness" data-readiness={status.state}><strong role="status">{status.title}</strong><p className="hint">{status.description}</p></div>
-    {checkedAt&&!checking&&!executor?.preparing?<small role="status">状态已更新 · {checkedAt}</small>:null}
+    {offer?<p role="status">{offer.message}</p>:null}
+    {executor?.preparationWarning&&!preparingTool?<p role="alert">{executor.preparationWarning}</p>:null}
+    {checkedAt&&!checking&&!executor?.preparing&&!executorError?<small role="status">状态已更新 · {checkedAt}</small>:null}
     <div className="local-directory-actions">
-      {executor?.available&&!builtin ? <button type="button" className="primary" disabled={busy || checking || preparing || executor.preparing || executor.installedSource === 'existing' || executor.installedVersion === executor.version} onClick={() => void checkExecutor(true)}>{preparing ? '正在准备…' : executor.installedSource === 'existing' ? '工具已就绪' : executor.installedVersion ? '更新执行工具' : '准备本机执行'}</button> : null}
+      {offer?.label ? <button type="button" className="primary" disabled={busy || checking || readiness.value?.executor.state==='busy'} onClick={() => void checkExecutor(true)}>{offer.label}</button> : null}
       <button type="button" disabled={checking || preparing || executor?.preparing} onClick={() => void checkExecutor()}>{checking?'正在检查…':'检查工具状态'}</button>
     </div>
     <details className="local-device-details"><summary>工具与版本</summary><dl><div><dt>执行工具</dt><dd>{builtin?'ONE 内置文件工具':'Codex'}</dd></div><div><dt>{builtin?'启动器版本':'当前版本'}</dt><dd>{executor?.installedVersion||'尚未确认'}</dd></div>{executor?.installedVersion?<div><dt>安装方式</dt><dd>{builtin?'随 ONE 启动器提供':executor.installedSource==='existing'?'使用本机已有工具':'由 ONE 准备'}</dd></div>:null}</dl>{executor?.message?<p>{executor.message}</p>:null}</details>

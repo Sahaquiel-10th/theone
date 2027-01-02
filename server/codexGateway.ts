@@ -108,17 +108,25 @@ export class CodexGateway {
       }
     }
   }
-  async prepare(task: ExecutionTask): Promise<CodexGatewayConfiguration> {
+  private route(db: Awaited<ReturnType<Store["read"]>>) {
     if (!this.enabled()) throw unavailable();
     const url = new URL(this.options.baseUrl);
     if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash
       || !url.pathname.endsWith("/api/executor-gateway/v1")) throw unavailable();
-    const db = await this.store.read();
     const fallback = db.models.find(item => item.id === this.options.modelId && item.enabled && item.kind === "chat");
     if (!fallback) throw unavailable();
     const model = resolveAiTask(db.settings, db.models, "codex_execution", fallback).model;
     const upstream = new URL(model.baseUrl);
     if (model.protocol !== "openai" || !model.apiKey || upstream.protocol !== "https:" || upstream.username || upstream.password || upstream.search || upstream.hash) throw unavailable();
+    return {url,model};
+  }
+  /** Same routing checks as the actual grant, without minting a token. */
+  configured(db: Awaited<ReturnType<Store["read"]>>) {
+    try { this.route(db); return true; } catch { return false; }
+  }
+  async prepare(task: ExecutionTask): Promise<CodexGatewayConfiguration> {
+    const db = await this.store.read();
+    const {url,model} = this.route(db);
     const grant: Grant = { id: task.id, workspaceId: task.workspaceId, userId: task.userId, conversationId: task.conversationId,
       deviceId: task.deviceId, installationId: task.installationId, batchBudget: structuredClone(task.batchBudget), round: task.reportRound ?? 0, expiresAt: this.now() + 60 * 60_000, model: structuredClone(model) };
     if (!grant.installationId) throw unavailable();

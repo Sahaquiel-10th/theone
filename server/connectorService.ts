@@ -69,7 +69,7 @@ export class ConnectorService {
     if (!adapter || action !== 'cancel' && health?.state !== "transport_ready") throw new Error("任务原执行连接不可用，请恢复原连接后重试");
     const handoff=typeof instruction==='object'?instruction:undefined;
     const message=typeof instruction==='string'?instruction:handoff?.instruction;
-    if(action!=='cancel'&&(Boolean(handoff)!==Boolean(task.proposal)||handoff&&task.provider!=='codex'))
+    if(action!=='cancel'&&(Boolean(handoff)!==Boolean(task.proposal||handoff?.projectChat&&task.projectId)||handoff&&task.provider!=='codex'))
       throw new ConnectorAccessError('提案与原任务不匹配。请在原任务核对本轮进度。');
     if (action === "continue" && !message?.trim()) throw new Error("执行消息不能为空");
     await adapter.dispatch(action, task, message, expectedRound, handoff);

@@ -1,0 +1,136 @@
+/* Align balance, consumption and activity vertically across account rows. */
+.admin-console .one-user-admin .account-row {
+  border-top: 1px solid var(--admin-line);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--admin-ink);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+.admin-console .account-row-summary {
+  display: grid;
+  grid-template-columns: minmax(150px, 1.6fr) minmax(90px, 1fr) minmax(80px, .85fr) minmax(125px, 1.15fr) auto;
+  align-items: center;
+  padding: 15px 4px;
+  gap: 12px;
+}
+.admin-console .account-row-summary > span,
+.admin-console .account-numbers > span,
+.admin-console .account-records > div > span,
+.admin-console .account-power-controls label {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.admin-console .account-row :is(small,.hint),.admin-console .account-receipt small {
+  color: var(--admin-muted);
+  font-size: 12px;
+  margin: 0;
+}
+.admin-console .account-row :is(bdi, strong) { overflow-wrap: anywhere; }
+.admin-console .account-identity strong { font-size: 15px; }
+.admin-console .account-row strong { font-weight: 650; }
+.admin-console .account-row-actions, .admin-console .account-tabs,
+.admin-console .account-manage, .admin-console .account-range {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.admin-console .account-row-actions button, .admin-console .account-detail-pane button,
+.admin-console .account-receipt button { min-height: 34px; width: auto; margin: 0; font-size: 13px; }
+@container admin-content (min-width: 616px) {
+  .admin-console .account-row-actions { min-width: 158px; justify-content: flex-end; }
+}
+.admin-console .account-detail-pane {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0,1fr);
+  padding: 16px;
+  margin: 0 0 14px;
+  background: var(--admin-hover);
+  border-radius: 14px;
+  border: 1px solid var(--admin-line);
+}
+.admin-console .account-numbers { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; }
+.admin-console .account-numbers span { color: var(--admin-muted); font-size: 12px; }
+.admin-console .account-numbers strong { color: var(--admin-ink); font-size: 17px; }
+.admin-console .account-tabs { padding-top: 14px; border-top: 1px solid var(--admin-line); }
+.one-shell .admin-console .admin-body .admin-catalog .account-tabs button:not(.primary,.danger) {
+  border: 1px solid transparent;
+  padding: 6px 10px;
+  color: var(--admin-muted);
+  background: transparent;
+  border-radius: 8px;
+}
+.one-shell .admin-console .admin-body .admin-catalog .account-tabs button:not(.primary,.danger):is([aria-pressed=true],:hover){
+  border-color: var(--admin-line);
+  background: var(--admin-selected);
+  color: var(--admin-ink);
+}
+.admin-console .account-tabs [aria-pressed=true] { font-weight: 650; }
+.admin-console .account-range { justify-content: space-between; color: var(--admin-muted); }
+.admin-console .account-range select { width: auto; font-size: 13px; }
+.admin-console .account-records > div {
+  display: grid;
+  grid-template-columns: minmax(0,1.15fr) minmax(0,1.45fr) minmax(70px,.6fr);
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--admin-line);
+}
+.admin-console .account-records strong { justify-self: end; }
+.admin-console .account-manage span { margin-right: auto; }
+.admin-console .account-manage label { min-width: 0; }
+.admin-console .account-detail-pane .account-power-controls {
+  display: grid;
+  max-width: none;
+  gap: 10px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.admin-console .account-power-controls fieldset {
+  display: grid;
+  grid-template-columns: minmax(95px, .5fr) minmax(150px, 1.5fr) auto;
+  gap: 12px;
+  align-items: end;
+  border: 0;
+  padding: 0;
+  min-width: 0;
+  margin: 0;
+}
+.admin-console .account-power-controls fieldset button { min-height: 40px; }
+.admin-console .account-power-controls fieldset :is(button,input) { margin: 0; }
+.admin-console .account-power-controls legend { font-size: 14px; font-weight: 650; padding: 0 0 8px; }
+.admin-console .account-power-controls details { padding-top: 12px; border-top: 1px solid var(--admin-line); }
+.admin-console .account-power-controls summary { cursor: pointer; color: var(--admin-muted); }
+.admin-console .account-power-controls details p { margin-block: 8px; }
+.admin-console .account-receipt {
+  display: grid;
+  gap: 4px;
+  background: var(--admin-selected);
+  padding: 12px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.admin-console .account-receipt button { justify-self: start; margin-top: 6px; }
+
+@container admin-content (max-width: 795px) {
+  .admin-console .account-row-summary { grid-template-columns: minmax(0,1.6fr) minmax(0,1fr) minmax(0,1fr) auto; }
+  .admin-console .account-row-summary > span:nth-child(4) { grid-row: 2; grid-column: 1/-1; display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; }
+}
+@container admin-content (max-width: 615px) {
+  .admin-console .account-row-summary { grid-template-columns: repeat(2,minmax(0,1fr)); padding: 12px 0; gap: 10px; }
+  .admin-console .account-identity { grid-column: 1/-1; }
+  .admin-console .account-row-summary > span:nth-child(4) { grid-row: auto; grid-column: auto; display: grid; gap: 2px; }
+  .admin-console .account-row-actions { justify-content: flex-end; gap: 5px; }
+  .admin-console .account-row-actions button { padding-inline: 7px; }
+  .admin-console .account-detail-pane { padding: 12px; }
+  .admin-console .account-numbers, .admin-console .account-records > div, .admin-console .account-tabs { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .admin-console .account-records > div > span:nth-child(2) { grid-row: 2; grid-column: 1/-1; font-size: 12px; }
+  .admin-console .account-power-controls fieldset { grid-template-columns: minmax(0,1fr); }
+}

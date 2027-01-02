@@ -6,7 +6,7 @@ import type { WorkRun } from './coordinatorTypes.js';
 import { CoordinatorService } from './coordinatorService.js';
 import { acknowledgeTaskResults, acknowledgeAllTaskResults, appendTaskResultReport, markTaskResultsReported, pendingTaskResults, unreviewedTaskResults, taskResultIdsReportedInMessage, taskResultConversationContext, captureTaskResults, capturedTaskResultsForReport, initializeTaskResultReporting } from './taskResultInbox.js';
 import { saveExecutionReceipt } from './executionService.js';
-import {latestTaskResults,pendingConversationTaskResults} from './taskResultInbox.js';
+import {latestTaskResults,pendingConversationTaskResults,localConversationDelivery,taskInboxSnapshot} from './taskResultInbox.js';
 import {createWorkflowRun} from './taskWorkflow.js';
 import {coordinatorTopicContext} from './coordinatorTopic.js';
 
@@ -536,6 +536,60 @@ function local(db: Database, id: string, scope = a): ExecutionTask {
     instruction: 'private compiled instructions', deviceId: 'private-key', finalResponse: '创建了 /QA/result.md，回读内容匹配', targetName: '/QA', createdAt: timestamp, updatedAt: timestamp };
   db.executionTasks.push(task); return task;
 }
+
+test('direct project replies stay in their chat without losing their separate pending notices',()=>{
+  const db=fixture(),{task:chat,operation}=cloud(db,'direct',a,{text:'项目一的独立回答'});
+  chat.projectChat=true;
+  const native=local(db,'native'),project=db.conversations.find(c=>c.id===native.conversationId)!;
+  project.projectChat=true;project.folderId='project';
+  saveExecutionReceipt(db,native);
+  const delegated=cloud(db,'original',a,{text:'首页分派的结果'});
+  delegated.task.projectChat=true;delegated.task.delegatedFrom={conversationId:'main-a',messageId:'m',topicId:''};
+  assert.deepEqual(pendingConversationTaskResults(db,a).map(r=>r.id),['original']);
+  const report=appendTaskResultReport(db,a);
+  assert.deepEqual(report.results.map(r=>r.id),['original']);
+  assert.equal(operation.workRun?.reportedToCoordinatorAt,undefined);
+  assert.equal(native.reportedToCoordinatorAt,undefined);
+  assert.deepEqual(taskInboxSnapshot(db,a).notices.filter(r=>!r.reported).map(r=>r.id).sort(),['direct','native']);
+  assert.deepEqual(taskInboxSnapshot(db,b).notices,[]);
+  assert.doesNotMatch(JSON.stringify(db.conversations[0].messages),/项目一的独立回答|result\.md/);
+});
+
+test('first receipt authorises exactly its own full answer after a restart and later round, including old successful records',()=>{
+  const db=fixture(),task=local(db,'kept'),answer='整理完成。\n'+'核对'.repeat(5000)+'🌷';
+  const chat=db.conversations.find(c=>c.id===task.conversationId)!;
+  task.finalResponse=answer;
+  db.executionEvents=[{...a,id:'proof',taskId:task.id,kind:'message',text:'工具返回 · private_evidence',createdAt:timestamp}];
+  saveExecutionReceipt(db,task);
+  task.reportRound=1;task.finalResponse='这是另一轮';saveExecutionReceipt(db,task);
+  const restored=JSON.parse(JSON.stringify(db)) as Database;
+  const original=restored.conversations.find(c=>c.id===chat.id)!;
+  const read=()=>localConversationDelivery(restored,a,original,task.sourceMessageId);
+  assert.equal(read()?.message.content,answer);
+  assert.equal(read()?.message.id,'execution_receipt_kept_0');
+  assert.equal(localConversationDelivery(restored,b,original,task.sourceMessageId),undefined);
+  assert.equal(localConversationDelivery(restored,a,original,'execution_followup_kept_1'),undefined);
+  const first=restored.messages.find(m=>m.id==='execution_receipt_kept_0')!;
+  first.localDelivery!.inputMessageId='wrong';
+  assert.equal(read(),undefined);
+  delete first.localDelivery;
+  assert.equal(read()?.message.content,answer,'old canonical receipt has no offsets');
+  first.workspaceId=b.workspaceId;
+  assert.equal(read(),undefined,'same ID but foreign record is not evidence');
+  first.workspaceId=a.workspaceId;first.content+='tampered';
+  assert.equal(read(),undefined,'record and displayed source must still agree');
+});
+
+test('a historical partial local answer never imports private errors or the next success',()=>{
+  const db=fixture(),task=local(db,'partial'),chat=db.conversations.find(c=>c.id===task.conversationId)!;
+  task.finalResponse='第一张表已整理，第二张表还没完成。';task.status='failed';task.lastError='private_diagnostic';
+  saveExecutionReceipt(db,task);
+  task.reportRound=1;task.finalResponse='本轮成功';task.status='completed';task.lastError=undefined;saveExecutionReceipt(db,task);
+  const result=localConversationDelivery(db,a,chat,'input');
+  assert.equal(result?.message.content,'第一张表已整理，第二张表还没完成。');
+  assert.equal(result?.state,'failed');
+  assert.doesNotMatch(JSON.stringify(result),/private_diagnostic|本轮成功/);
+});
 
 test('durable grouped delivery survives refresh and reports once without clearing user review', () => {
   const db = fixture(); cloud(db, 'one', a, { text: '合作方案实际正文' }); local(db, 'two'); cloud(db, 'foreign', b, { text: 'other workspace secret' });

@@ -6,12 +6,42 @@ import type { Database } from "./types.js";
 import { adminPendingPayment, OfferChanged, ResumeOnly, preparePayment, publicPayment, settlePayment } from "./payments.js";
 import { verifyPaymentSignature } from "./wechatPay.js";
 import { publishPricing, effectiveModel } from "./modelPricing.js";
+import { activateMembershipOnly } from "./memberships.js";
 function fixture() {
   return { users: [{ id: "u", enabled: true, role: "admin" }, { id: "v", enabled: true }],
     workspaces: [{ id: "w", status: "active" }, { id: "x", status: "active" }], workspaceMembers: [{ userId: "u", workspaceId: "w" }, { userId: "v", workspaceId: "x" }],
     rechargeOrders: [], powerLedger: [], auditLogs: [], powerAccounts: [{ id: "a", userId: "u", workspaceId: "w", balanceMicros: 0 }, { id: "b", userId: "v", workspaceId: "x", balanceMicros: 0 }],
     settings: { rechargeCnyPerPower: 7 }, models: [{ id: "m", kind: "chat", name: "test", inputPowerPerMillion: 10, outputPowerPerMillion: 20 }] } as unknown as Database;
 }
+test('explicit personal top-up is separate from old yuan retries, power orders and membership periods',()=>{
+  const db=fixture(),scope={workspaceId:'w',userId:'u'},config={appId:'a',mchId:'m'};
+  const old=preparePayment(db,scope,'legacy-custom-00001',{amountFen:700},config).order;
+  activateMembershipOnly(db);
+  const memberships=structuredClone(db.powerAccounts[0].membershipPeriods);
+  assert.throws(()=>preparePayment(db,scope,'legacy-custom-00001',{topUpFen:700},config));
+  const fresh=preparePayment(db,scope,'personal-topup-00001',{topUpFen:700},config);
+  assert.ok(fresh.created);assert.notEqual(fresh.order.id,old.id);
+  assert.equal(preparePayment(db,scope,'legacy-custom-00001',{amountFen:700},config).order.id,old.id);
+  assert.throws(()=>preparePayment(db,scope,'personal-topup-00001',{amountFen:700},config));
+  assert.throws(()=>preparePayment(db,scope,'personal-topup-00001',1,config));
+  db.settings.rechargeCnyPerPower=5;
+  for(const topUpFen of [0,-1,.5,1_000_001,NaN,Infinity,'7' as unknown as number]){
+    assert.throws(()=>preparePayment(db,scope,'personal-topup-00002',{topUpFen},config));
+  }
+  const another=preparePayment(db,scope,'personal-topup-00002',{topUpFen:1},config).order;
+  assert.equal(another.requestedMicros,1428);
+  assert.equal(another.cnyPerPowerSnapshot,7);
+  const remote={trade_state:'SUCCESS',appid:'a',mchid:'m',amount:{total:700,currency:'CNY'},out_trade_no:fresh.order.id,transaction_id:'tx-fixture'};
+  db.workspaceMembers[0].status='disabled';
+  assert.throws(()=>settlePayment(db,remote));assert.equal(db.powerLedger.length,0);
+  db.workspaceMembers[0].status='active';
+  settlePayment(db,remote);settlePayment(db,remote);
+  assert.deepEqual(db.powerAccounts[0].membershipPeriods,memberships);
+  assert.equal(db.powerAccounts[0].balanceMicros,1e6);
+  assert.equal(db.powerAccounts[0].paidBalanceMicros,1e6);
+  assert.equal(db.powerLedger.length,1);assert.equal(db.rechargeOrders[0].status,'pending');
+  assert.equal(activateMembershipOnly(db),false);
+});
 test("payment replay freezes recharge exchange rate and settlement credits only the exact owner once", () => {
   const db = fixture(), scope = { userId: "u", workspaceId: "w" }, config = { appId: "app", mchId: "merchant" };
   const first = preparePayment(db, scope, "operation-123456789", 100, config);

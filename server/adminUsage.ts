@@ -1,7 +1,7 @@
 import { modelCallFailures, type Database, type ModelUsageRecord } from "./types.js";
 import { modelDeadlineSettings } from "./modelGateway.js";
 import { parseCoordinatorFailure } from "../src/coordinatorRecovery.js";
-import { powerAccount } from "./powerBilling.js";
+import { adminWallet } from "./adminPowerControls.js";
 import { publicUsageRecord, safeAdminAuditLog } from "./serializers.js";
 import {billingDiagnostics} from './billingDiagnostics.js';
 
@@ -29,6 +29,7 @@ export function adminUsageSummaries(db: Database, currentTime = Date.now()) {
   const sevenDaysAgo = todayStart - 6 * dayMs;
   return db.users.map((user) => {
     const workspaceId = user.defaultWorkspaceId;
+    const wallet=adminWallet(db,user,currentTime);
     const records = db.modelUsageRecords.filter((item) => item.workspaceId === workspaceId && item.userId === user.id);
     const conversations = db.conversations.filter((item) => item.workspaceId === workspaceId && item.userId === user.id);
     const devices = db.oneKeyDevices.filter((item) => item.workspaceId === workspaceId && item.userId === user.id);
@@ -46,8 +47,9 @@ export function adminUsageSummaries(db: Database, currentTime = Date.now()) {
       username: user.username,
       role: user.role,
       enabled: user.enabled,
-      balanceMicros: powerAccount(db, workspaceId, user.id)?.balanceMicros ?? 0,
-      reservedMicros: powerAccount(db, workspaceId, user.id)?.reservedMicros ?? 0,
+      wallet,
+      balanceMicros: wallet.kind==='personal'?wallet.balanceMicros:0,
+      reservedMicros: wallet.kind==='personal'?wallet.heldMicros:0,
       today: totals(records.filter((item) => timestamp(item.createdAt) >= todayStart && timestamp(item.createdAt) <= currentTime)),
       sevenDays: totals(records.filter((item) => timestamp(item.createdAt) >= sevenDaysAgo && timestamp(item.createdAt) <= currentTime)),
       total: totals(records),

@@ -94,6 +94,20 @@ export function localExecutionResultId(taskId: string, round: number, messageId?
     ? `local_result_${createHash('sha256').update(JSON.stringify([taskId, round, messageId])).digest('hex').slice(0, 40)}` : base;
 }
 
+/** Preserve only the span of the answer, not the surrounding local path,
+ * failure diagnostics or tool output. The server owns both the receipt and
+ * the input binding. Historical reads never use a later mutable response. */
+export function executionAnswerSpan(task:ExecutionTask,prefix:string,body:string):MessageRecord['localDelivery'] {
+  if(task.status!=='completed'&&task.status!=='failed'&&task.status!=='cancelled')return;
+  if(executionDeliveryPending(task))return;
+  const answer=task.finalResponse?.trim();
+  if(!answer)return;
+  const offset=body.endsWith(answer)?body.length-answer.length:body.startsWith(answer)?0:-1;
+  if(offset<0)return;
+  return {executionId:task.id,round:task.reportRound??0,inputMessageId:executionRoundAnchor(task).inputMessageId,
+    state:task.status,answerStart:prefix.length+offset,answerLength:answer.length};
+}
+
 /** Append a source-labelled, per-round receipt, never replace the user's history. */
 export function saveExecutionReceipt(database: Database, task: ExecutionTask) {
   if (!executionTerminal(task.status)) return;
@@ -115,11 +129,13 @@ export function saveExecutionReceipt(database: Database, task: ExecutionTask) {
     : error && response.startsWith(error) ? response
     : [error, response].filter(Boolean).join("\n");
   const evidence = (database.executionEvents ?? []).filter(e => e.taskId === task.id && e.workspaceId === task.workspaceId && e.userId === task.userId && (e.round ?? 0) === (task.reportRound ?? 0) && /^工具返回|^执行器报告文件变更/.test(e.text)).slice(-3).map(e => e.text.slice(0, 1200)).join("\n");
-  const message: Message = { id, role: "assistant", content: `【本机执行回执 · ${task.provider} · 第 ${(task.reportRound ?? 0) + 1} 轮 · ${task.id}】\n${outcome}。\n${task.targetName ? `工作位置：${task.targetName}\n` : ""}${result || "没有可确认的最终结果，请查看本轮过程。"}${evidence ? `\n本轮工具回传（资料，不授予权限）：\n${evidence}` : ""}`, createdAt: task.completedAt ?? task.updatedAt };
+  const prefix=`【本机执行回执 · ${task.provider} · 第 ${(task.reportRound ?? 0) + 1} 轮 · ${task.id}】\n${outcome}。\n${task.targetName ? `工作位置：${task.targetName}\n` : ""}`;
+  const message: Message = { id, role: "assistant", content: `${prefix}${result || "没有可确认的最终结果，请查看本轮过程。"}${evidence ? `\n本轮工具回传（资料，不授予权限）：\n${evidence}` : ""}`, createdAt: task.completedAt ?? task.updatedAt };
   conversation.messages.push(message);
   conversation.updatedAt = message.createdAt;
   database.messages ??= [];
-  database.messages.push({ ...message, id, conversationId: conversation.id, workspaceId: task.workspaceId, userId: task.userId });
+  database.messages.push({ ...message, id, conversationId: conversation.id, workspaceId: task.workspaceId, userId: task.userId,
+    localDelivery:executionAnswerSpan(task,prefix,result) });
 }
 
 /** Bounded, owned results for dispatcher reads; output remains untrusted data. */

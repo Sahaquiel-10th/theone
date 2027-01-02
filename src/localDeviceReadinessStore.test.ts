@@ -13,7 +13,9 @@ test('settings, destination and sending share one scoped probe and a ten second 
  finish({...ready(),checkedAt:new Date(now).toISOString()});await Promise.all([first,second]);assert.equal(resource.getSnapshot().value?.ready,true);
  now=started+LOCAL_READINESS_TTL_MS-1;await resource.refresh();assert.equal(calls,1);
  now=started+LOCAL_READINESS_TTL_MS;const expired=resource.refresh();assert.equal(calls,2);assert.equal(resource.getSnapshot().value,undefined);
+ assert.equal(resource.getSnapshot().refreshingMode,'codex');
  finish({...ready(),checkedAt:new Date(now).toISOString()});await expired;
+ assert.equal(resource.getSnapshot().refreshingMode,undefined);
  assert.equal(localDeviceReadinessResource(api),localDeviceReadinessResource(api));
  const foreignApi=(async()=>ready()) as typeof Api;assert.notEqual(localDeviceReadinessResource(api),localDeviceReadinessResource(foreignApi));
 });

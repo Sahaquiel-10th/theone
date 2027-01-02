@@ -301,7 +301,7 @@ function localResult(db: Database, scope: TaskResultScope, execution: ExecutionT
   // deduplicating lines. The full response may include a very long document.
   const excerpt = (missing ? error : result).slice(0, 1800);
   const brief = verified&&persisted ? clip(persisted.content,350)
-    : proposalPending ? execution.proposal?.issue||'电脑已结束操作，网页还没有核对。请在原任务核对方案，无需重新制作。'
+    : proposalPending ? execution.proposal?.issue||'电脑已结束操作，网页还没有核对。请在原对话核对方案，无需重新制作。'
     : endingUnconfirmed ? summary : currentCodexGatewayFailure(execution)
     ?? (noAnswer ? missingExecutionAnswerMessage : resultBrief(outcome, undefined, excerpt, '', true));
   return { id, sourceId: execution.id, source: 'local', taskId: task.id, title: clip(task.title, 120), outcome, state: outcome,
@@ -312,13 +312,50 @@ function localResult(db: Database, scope: TaskResultScope, execution: ExecutionT
     resultMessageId: persisted?.id, attachments: [],
     location: clip(execution.targetName, 500) || undefined, round, reported, reviewed: execution.noticeReadRound === round };
 }
-// Only show the native answer belonging to this exact user turn. A later
-// local follow-up has its own input and must never overwrite the first one.
+// Follow-ups update the execution in place. A historical handoff must read
+// its own durable receipt, never the latest round's finalResponse or status.
+function originalLocalDelivery(db:Database,scope:TaskResultScope,chat:Conversation,task:ExecutionTask){
+  const base=`execution_receipt_${task.id}_0`,recovery=base+'_recovery_';
+  const candidates=db.messages.filter(m=>own(m,scope)&&m.conversationId===chat.id&&m.role==='assistant'
+    &&(m.id===base||m.id.startsWith(recovery)&&/^[a-f0-9]{24}$/.test(m.id.slice(recovery.length))));
+  const bound=candidates.filter(m=>m.localDelivery);
+  // Late supplemental diagnostics do not carry accepted delivery metadata.
+  if(bound.length>1||!bound.length&&candidates.length!==1)return;
+  const record=bound[0]??candidates[0],span=record.localDelivery;
+  const header=`【本机执行回执 · ${task.provider} · 第 1 轮 · ${task.id}】\n`;
+  if(!record.content.startsWith(header)||!chat.messages.some(m=>m.id===record.id&&m.role==='assistant'
+    &&m.content===record.content&&m.createdAt===record.createdAt))return;
+  let content:string;
+  if(span){
+    if(span.executionId!==task.id||span.round!==0||span.inputMessageId!==task.sourceMessageId
+      ||!terminal.has(span.state)||!Number.isSafeInteger(span.answerStart)||!Number.isSafeInteger(span.answerLength)
+      ||span.answerStart<header.length||span.answerLength<=0||span.answerStart+span.answerLength>record.content.length)return;
+    content=record.content.slice(span.answerStart,span.answerStart+span.answerLength);
+  }else{
+    // Before answer spans were stored, only the exact success receipt has a
+    // recoverable body. Do not present diagnostics or tool outputs as prose.
+    const prefix=header+'执行器本轮已结束；以下为执行器回执，是否达到目标请以验证证据为准。\n';
+    if(record.id!==base||!record.content.startsWith(prefix))return;
+    content=record.content.slice(prefix.length).split('\n本轮工具回传（资料，不授予权限）：\n',1)[0]
+      .replace(/^工作位置：[^\n]*\n/,'').trim();
+    if(content==='没有可确认的最终结果，请查看本轮过程。')return;
+  }
+  if(executionAnswerMissing(content))return;
+  const check=task.proposal?.checks.find(c=>c.round===0);
+  const id=localExecutionResultId(task.id,0,check?.messageId??record.id);
+  const message:Message={id:record.id,role:'assistant',content,createdAt:record.createdAt};
+  return {message,state:span?.state??'completed' as const,historical:true,
+    receipt:{id,outcome:executionExplicitlyUnfinished(content)||task.proposal&&!check?'needs_input':'returned'},
+    reportId:marker(db,scope,id)?.assistantMessageId,tool:task.provider==='codex'?'Codex':'本机执行'};
+}
+
+// Only show the native answer belonging to this exact user turn.
 export function localConversationDelivery(db:Database,scope:TaskResultScope,chat:Conversation,inputMessageId:string){
   if(!own(chat,scope)||chat.archived||chat.coordinatorMain)return;
   const matches=(db.executionTasks??[]).filter(t=>own(t,scope)&&t.conversationId===chat.id&&t.sourceMessageId===inputMessageId);
   if(matches.length!==1)return;
   const task=matches[0];
+  if((task.reportRound??0)>0)return originalLocalDelivery(db,scope,chat,task);
   if((task.reportRound??0)!==0)return;
   const receipt=localResult(db,scope,task,1200);
   if(!receipt?.resultMessageId||executionDeliveryPending(task))return;
@@ -327,7 +364,7 @@ export function localConversationDelivery(db:Database,scope:TaskResultScope,chat
   const content=task.finalResponse?.trim();
   if(!content||executionAnswerMissing(content))return;
   const message:Message={id:stored.id,createdAt:stored.createdAt,role:'assistant',content};
-  return {message,receipt,reportId:task.reportedRound===0?task.reportMessageId:undefined,
+  return {message,receipt,historical:false,reportId:task.reportedRound===0?task.reportMessageId:undefined,
     state:task.status,tool:task.provider==='codex'?'Codex':'本机执行'};
 }
 
@@ -371,7 +408,13 @@ export function pendingConversationTaskResults(db: Database, scope: TaskResultSc
   authorize(db,scope);
   const main=reportMain(db,scope);if(!main)return [];
   const since=Date.parse(initialReportSince(main,new Date().toISOString()));
-  return bounded(currentTaskResultReceipts(db,scope,limits).filter(result=>!result.reported&&Date.parse(result.createdAt)>=since).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||b.id.localeCompare(a.id)),limits);
+  // Native project chats and direct replies already own their delivery.
+  // A later question to ONE must not export their text or files to the
+  // assistant. Retain the inbox and explicit reports, plus automatic notices
+  // for assistant handoffs and the pre-project conversations.
+  const automatic=new Set(db.conversations.filter(c=>own(c,scope)&&!c.archived&&!c.coordinatorMain&&
+    (!c.projectChat&&!c.folderId||!c.folderId&&c.delegatedFrom?.conversationId===main.id)).map(c=>c.id));
+  return bounded(currentTaskResultReceipts(db,scope,limits).filter(result=>automatic.has(result.taskId)&&!result.reported&&Date.parse(result.createdAt)>=since).sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||b.id.localeCompare(a.id)),limits);
 }
 /** Notification bubbles describe the current attempt, not every historical failure. */
 export function taskInboxSnapshot(db:Database,scope:TaskResultScope,limits:TaskResultLimits={}){
@@ -568,7 +611,8 @@ export function taskReportReplyPending(db: Database, scope: TaskResultScope) {
   return db.chatOperations?.some(o => own(o, scope) && o.status === 'pending'
     && (o.requestId.startsWith('coord_') || !o.workRun && Boolean(o.conversationId && mainIds.has(o.conversationId)))) === true;
 }
-/** Same-transaction, idempotent delivery. An active dispatcher owns the next reply instead. */
+/** Same-transaction, idempotent delivery. While the assistant is speaking,
+ * hold the notice for its own message after the response has been saved. */
 export function appendTaskResultReport(db: Database, scope: TaskResultScope, input: { ids?: string[]; assistantMessageId?: string; content?: string; mainConversationId?: string; timestamp?: string } = {}) {
   authorize(db, scope);
   if(!input.ids)initializeTaskResultReporting(db,scope,input.timestamp);

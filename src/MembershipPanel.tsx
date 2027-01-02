@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import type { api as apiType } from './oneApi';
 import type { MembershipCatalog, MembershipProduct } from '../server/memberships';
+import { TOP_UP_CNY_PER_POWER } from '../server/permanentTopUp';
 import './membership.css';
 import { Pagination, SettingsDialog } from './SettingsControls';
 import { InfoHint } from './InfoHint';
 import { allowanceRules, monthlyAllowanceComparison, purchaseAction, purchaseTiming } from './noviceUx';
-type Summary={keyGifts?:{startsAt:string;endsAt:string}[];permanentPowerMicros:number;withdrawablePowerMicros:number;withdrawalsEnabled:false;welcomeGift?:{months:number;startsAt:string}|null;enabled:boolean;annualDiscountPercent:number;products:MembershipProduct[];active:{tier:string;remainingPercent:number;resetsAt:string}|null;purchasedBalanceCny:number;pendingKeys:{id:string;label:string;ready:boolean}[];scheduled:{tier:string;startsAt:string;endsAt:string}[]};
-export function MembershipPanel({api,revision,onPurchase,onChanged}:{api:typeof apiType;revision:number;onPurchase:(p:MembershipProduct,timing:string)=>void;onChanged:()=>Promise<void>}) {
+type Summary={topUpCnyPerPower?:number;keyGifts?:{startsAt:string;endsAt:string}[];permanentPowerMicros:number;withdrawablePowerMicros:number;withdrawalsEnabled:false;welcomeGift?:{months:number;startsAt:string}|null;enabled:boolean;annualDiscountPercent:number;products:MembershipProduct[];active:{tier:string;remainingPercent:number;resetsAt:string}|null;purchasedBalanceCny:number;pendingKeys:{id:string;label:string;ready:boolean}[];scheduled:{tier:string;startsAt:string;endsAt:string}[]};
+export function MembershipPanel({api,revision,onPurchase,onTopUp,onChanged}:{api:typeof apiType;revision:number;onPurchase:(p:MembershipProduct,timing:string)=>void;onTopUp:()=>void;onChanged:()=>Promise<void>}) {
   const [data,setData]=useState<Summary|null>(null),[error,setError]=useState(''),[annual,setAnnual]=useState(false);
   const [plansOpen,setPlansOpen]=useState(false);
   useEffect(()=>{const c=new AbortController();api<Summary>('/api/me/membership',{signal:c.signal}).then(setData).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[api,revision]);
@@ -16,8 +17,12 @@ export function MembershipPanel({api,revision,onPurchase,onChanged}:{api:typeof 
   const membershipUntil=endDates.length?new Date(Math.max(...endDates.map(Date.parse))).toLocaleDateString('zh-CN'):'';
   function choose(p:MembershipProduct){setPlansOpen(false);onPurchase(p,purchaseTiming(p,data?.active?.tier));}
   return <section className="membership-panel"><div className="membership-heading"><strong>{data.active?(data.active.tier==='premium'?'高级会员':'普通会员'):'尚未开通会员'}</strong>{data.enabled?<button type="button" className="primary membership-manage" onClick={()=>setPlansOpen(true)}>{data.active?'续费或升级':'查看会员套餐'}</button>:null}</div>
-    {data.active?<><div className="membership-remaining"><strong>{data.active.remainingPercent}%</strong><span>本期额度剩余 <InfoHint label="额度使用规则">{allowanceRules}</InfoHint></span></div><progress className={data.active.tier} aria-label="本期会员额度剩余" max={100} value={data.active.remainingPercent}/><div className="membership-dates"><span>本期到期：{new Date(data.active.resetsAt).toLocaleString('zh-CN',{month:'long',day:'numeric',hour:'2-digit',minute:'2-digit'})}{data.scheduled.some(p=>Date.parse(p.startsAt)===Date.parse(data.active!.resetsAt))?' · 届时重置':' · 续费后获得新额度'}</span><span>会员有效至：{membershipUntil}</span></div></>:<p>当前没有生效的套餐额度，永久电力仍可使用。</p>}
+    {data.active?<><div className="membership-remaining"><strong>{data.active.remainingPercent}%</strong><span>本期额度剩余 <InfoHint label="额度使用规则">{allowanceRules}</InfoHint></span></div><progress className={data.active.tier} aria-label="本期会员额度剩余" max={100} value={data.active.remainingPercent}/><div className="membership-dates"><span>本期到期：{new Date(data.active.resetsAt).toLocaleString('zh-CN',{month:'long',day:'numeric',hour:'2-digit',minute:'2-digit'})}{data.scheduled.some(p=>Date.parse(p.startsAt)===Date.parse(data.active!.resetsAt))?' · 届时重置':' · 同档续费到期后生效'}</span><span>会员有效至：{membershipUntil}</span></div></>:<p>当前没有生效的套餐额度，永久电力仍可使用。</p>}
     <section className="membership-permanent"><div><span>永久电力 <InfoHint label="永久电力说明">套餐额度优先使用，用完后扣永久电力。可提现电力是永久电力中的独立来源；充值和赠送不自动变为可提现收益。</InfoHint></span><strong>{((data.permanentPowerMicros??0)/1e6).toLocaleString('zh-CN',{maximumFractionDigits:6})}<small>电力</small></strong></div><div><span>其中可提现</span><strong>{((data.withdrawablePowerMicros??0)/1e6).toLocaleString('zh-CN',{maximumFractionDigits:6})}<small>电力</small></strong></div><p>长期有效 · 可用于消费<span>提现暂未开通</span></p></section>
+    {data.topUpCnyPerPower===TOP_UP_CNY_PER_POWER?<div className="permanent-top-up">
+      <span>每 {data.topUpCnyPerPower} 元充 1 永久电力，月额度用完后再扣。</span>
+      <button type="button" className="primary membership-manage" onClick={onTopUp}>充值电力</button>
+    </div>:null}
     {data.welcomeGift?<details className="membership-gift"><summary>已赠送 {data.welcomeGift.months} 个月普通会员</summary><p>{new Date(data.welcomeGift.startsAt).toLocaleDateString('zh-CN')} 起生效，赠送时长已计入会员安排。</p></details>:null}
     {data.keyGifts?.length?<details className="membership-gift">
       <summary>ONE Key 已赠送 {data.keyGifts.length} 个月普通会员</summary>
@@ -57,7 +62,7 @@ export function MembershipAdminPanel({api,users}:{api:typeof apiType;users:{id:s
     <h3>会员与启动器</h3>
     {message && <p role="status">{message}</p>}
     {error && <p role="alert" className="settings-inline-error">{error}</p>}
-    <details><summary>套餐配置与价格</summary><p>原有余额保留。会员额度按激活日每月更新，不累计；年付分 12 次发放。仅保留会员及启动器套餐购买。旧账户余额为不限期额外额度，新充值已关闭；消耗沿用模型定价中的倍率，避免再次打折。</p>{data.rollout?<p role="status">老用户赠送已执行：{data.rollout.giftedUsers} 人，各 3 个月普通会员。赠送时长接在已购会员之后。</p>:null}<label className="membership-toggle"><input type="checkbox" checked={data.config.enabled} onChange={e=>setData({...data,config:{...data.config,enabled:e.target.checked}})}/>开放会员购买（保存后生效）</label>
+    <details><summary>套餐配置与价格</summary><p>原有余额保留。会员额度按激活日每月更新，不累计；年付分 12 次发放。个人账号每 7 元可充 1 永久电力，月额度用完后再扣。消耗按模型定价结算。</p>{data.rollout?<p role="status">老用户赠送已执行：{data.rollout.giftedUsers} 人，各 3 个月普通会员。赠送时长接在已购会员之后。</p>:null}<label className="membership-toggle"><input type="checkbox" checked={data.config.enabled} onChange={e=>setData({...data,config:{...data.config,enabled:e.target.checked}})}/>开放会员购买（保存后生效）</label>
     <div className="membership-fields">{fields.map(([k,label,scale])=><label key={k}>{label}<input type="number" min="0" step={scale===100?'0.01':scale===1e6?'0.000001':'1'} value={Number(data.config[k])/scale} onChange={e=>setData({...data,config:{...data.config,[k]:Math.round(Number(e.target.value)*scale)}})}/></label>)}</div>
     <button className="primary" disabled={busy} onClick={()=>void save()}>保存会员配置</button>
     <table><thead><tr><th>套餐</th><th>实付</th><th>月额度</th><th>发放次数</th></tr></thead><tbody>{data.products.map(p=><tr key={p.id}><td>{p.label}</td><td>¥{(p.amountFen/100).toFixed(2)}</td><td>{p.monthlyMicros/1e6}</td><td>{p.months}</td></tr>)}</tbody></table>

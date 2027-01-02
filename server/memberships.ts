@@ -1,6 +1,7 @@
 import type { Database, PowerAccount, RechargeOrder } from './types.js';
 import { companyWorkspace } from './enterprisePolicy.js';
 import { uid } from './security.js';
+import { TOP_UP_CNY_PER_POWER } from './permanentTopUp.js';
 
 export type MembershipTier = 'standard' | 'premium';
 export type MembershipProduct = { id: string; label: string; kind: 'membership' | 'key'; tier: MembershipTier; months: number; amountFen: number; monthlyMicros: number; version: number };
@@ -23,7 +24,7 @@ export function activateMembershipTrial(db: Database) {
 /** Public offer contains no account data, procurement prices or payment credentials. */
 export function publicMembershipPlans(db: Database) {
   const config = catalog(db);
-  return { billingMode: db.settings.membershipOnlyRollout ? 'membership-only' : 'membership-and-topup', welcomeCampaign: db.settings.membershipOnlyRollout ? {months:3,activatedAt:db.settings.membershipOnlyRollout.activatedAt} : null, enabled: config.enabled, version: config.version, annualDiscountPercent: config.annualDiscountBps / 100,
+  return { billingMode: 'membership-and-topup', topUpCnyPerPower: TOP_UP_CNY_PER_POWER, welcomeCampaign: db.settings.membershipOnlyRollout ? {months:3,activatedAt:db.settings.membershipOnlyRollout.activatedAt} : null, enabled: config.enabled, version: config.version, annualDiscountPercent: config.annualDiscountBps / 100,
     products: config.enabled ? products(config).map(({ id, label, kind, tier, months, amountFen }) => ({ id, label, kind, tier, months, amountFen })) : [] };
 }
 export function catalog(db: Database): MembershipCatalog { return db.settings.membershipBilling ?? { ...trialCatalog }; }

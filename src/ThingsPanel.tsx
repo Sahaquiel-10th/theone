@@ -64,7 +64,7 @@ export function ThingsPanel({
 }: {
   turns?:ConversationTurn[];
   wordReplyIds?:string[];
-  inline?:{extras?:ReactNode;tools?:ReactNode;blocked:boolean;localLabel:string;prepareLocal?:()=>void;empty?:ReactNode};
+  inline?:{useReply?:(id:string,text:string)=>void;extras?:ReactNode;tools?:ReactNode;blocked:boolean;localLabel:string;prepareLocal?:()=>void;empty?:ReactNode};
   one?: ReactNode;
   items: Thing[];
   selectedId: string;
@@ -254,6 +254,8 @@ export function ThingsPanel({
                     {message.role === "assistant" ? <MessageSources message={message}/> : null}
                     {message.role==='assistant'&&message.id?<>
                       {proposal}
+                      {inline?.useReply&&message.content.trim()&&!message.id.startsWith('execution_')&&
+                        <button type="button" className="project-use-reply" onClick={()=>inline.useReply?.(message.id!,message.content)}>交给 Codex</button>}
                       {wordReplyIds?.includes(message.id)&&<WordReplyDownload taskId={selected.id} messageId={message.id}/>}
                       {method}
                     </>:null}

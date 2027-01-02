@@ -18,6 +18,8 @@ export type ChatOperation = {
     limitations: string; chargedMicros: number; heldMicros: number;
   };
   runtimeContext?:import('./runtimeContext.js').RuntimeContext;
+  /** Acceptance of a project turn. The native receipt, not this marker, is its outcome. */
+  projectCodex?: {taskId:string;round:number;noteBinding?:string};
   /** Private same-submission control budget; not an execution receipt. */
   routingSteps?:import('./taskSteps.js').TaskStep[];
   executionCancelled?: boolean;
@@ -54,7 +56,7 @@ function authorize(db: Database, scope: ChatOperationScope) {
   }
 }
 
-function operationRecordId(scope: ChatOperationScope) {
+export function operationRecordId(scope: ChatOperationScope) {
   return `cop_${createHash("sha256").update(JSON.stringify([scope.workspaceId, scope.userId, scope.operationId])).digest("hex")}`;
 }
 

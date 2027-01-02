@@ -36,3 +36,10 @@
 .public-sharing-page .power-dashboard .payment-history-row details {border:none;padding:0;}
 .public-sharing-page .power-dashboard .payment-history-row details > summary {margin:0;padding-block:8px;}
 .payment-checkout .recharge-success p {color:var(--order-muted);}
+.permanent-top-up {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:12px;font-size:13px;}
+.permanent-top-up button {flex:none;}
+.payment-checkout .top-up-amount,.payment-checkout .top-up-amount label {display:grid;gap:12px;font-size:14px;}
+.payment-checkout .top-up-amount input {font-size:22px;font-variant-numeric:tabular-nums;}
+.payment-checkout .top-up-amount > div {display:grid;grid-template-columns:repeat(3,1fr);gap:10px;}
+.payment-checkout .top-up-amount button[aria-pressed="true"] {box-shadow:inset 0 0 0 2px currentColor;}
+.payment-checkout .top-up-amount p {margin:0 0 16px;line-height:1.65;}

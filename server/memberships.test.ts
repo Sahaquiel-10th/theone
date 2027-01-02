@@ -92,7 +92,10 @@ test('membership-only launch gifts each existing person three calendar months an
  assert.deepEqual(db.powerAccounts.map(a=>[a.balanceMicros,a.paidBalanceMicros,a.reservedMicros]),wallets);
  assert.equal(db.rechargeOrders.length,0);assert.equal(db.powerLedger.length,0);
  const before=structuredClone(db);assert.equal(activateMembershipOnly(db,at+86400000),false);assert.deepEqual(db,before);
- assert.equal(publicMembershipPlans(db).billingMode,'membership-only');
+ const plans=publicMembershipPlans(db);
+ assert.equal(plans.billingMode,'membership-and-topup');
+ assert.equal(plans.topUpCnyPerPower,7);
+ assert.equal(plans.welcomeCampaign?.months,3);
 });
 test('welcome gift preserves purchased premium periods and queues behind them',()=>{
  const db=fixture(),at=Date.parse('2026-10-11T00:00:00Z');grantMembership(db,order(db,'paid','premium-monthly'),at);

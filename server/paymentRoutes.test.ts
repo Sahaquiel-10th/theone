@@ -4,6 +4,78 @@ import express from "express";
 import { once } from "node:events";
 import type { Database } from "./types.js";
 import { installAdminPaymentRoutes, installPaymentRoutes } from "./paymentRoutes.js";
+import { installMemberAccountRoutes } from "./membershipRoutes.js";
+import { activateMembershipOnly } from "./memberships.js";
+
+test("personal top-up requires authenticated owner, keeps one order across tabs and credits once after verification", async t=>{
+  // Only the fake transport below sees this fixture, never the payment network.
+  for(const [name,value] of Object.entries({APP_ID:'app',MCH_ID:'m',MERCHANT_SERIAL_NO:'mock',PRIVATE_KEY_PATH:'mock',
+    PUBLIC_KEY_ID:'mock',PUBLIC_KEY_PATH:'mock',API_V3_KEY:'x'.repeat(32),NOTIFY_URL:'https://example.invalid/notify'})){
+    const key='WECHAT_PAY_'+name,old=process.env[key];process.env[key]=value;
+    t.after(()=>{if(old===undefined) delete process.env[key];else process.env[key]=old;});
+  }
+  const users=[{id:'u',enabled:true},{id:'v',enabled:true}];
+  const scopes=[{workspaceId:'w',userId:'u'},{workspaceId:'w2',userId:'v'},{workspaceId:'c',userId:'u'}];
+  const db={users,settings:{rechargeCnyPerPower:5},workspaceMembers:scopes,
+    workspaces:[{id:'w',status:'active'},{id:'w2',status:'active'},{id:'c',kind:'company',status:'active'}],
+    powerAccounts:scopes.map(s=>({...s,balanceMicros:0})),rechargeOrders:[],modelUsageRecords:[],powerLedger:[],auditLogs:[]} as unknown as Database;
+  activateMembershipOnly(db);
+  const app=express();app.use(express.json());
+  const auth:express.RequestHandler=(req,res,next)=>{
+    const who=Number(req.headers.authorization);
+    if(!scopes[who])return res.sendStatus(401);
+    req.workspaceId=scopes[who].workspaceId;req.user={id:scopes[who].userId} as any;next();
+  };
+  let posts=0,checks=0;
+  const remote={out_trade_no:'',trade_state:'NOTPAY',appid:'app',mchid:'m',amount:{total:1050,currency:'CNY'},transaction_id:'fixture-tx'};
+  for(const prefix of ['/api/me','/api/visitors']){
+    const store={read:async()=>db,mutate:async<T>(f:(d:Database)=>T)=>f(db)};
+    installMemberAccountRoutes(app,[auth],store,prefix);
+    installPaymentRoutes(app,[auth],store,prefix,async(method,path,data)=>{
+      if(method==='POST'){
+        posts++;const payload=data as any;assert.equal(path,'/v3/pay/transactions/native');
+        assert.equal(payload.amount.total,1050);remote.out_trade_no=payload.out_trade_no;
+        return {code_url:'weixin://wxpay/local_fixture'};
+      }
+      checks++;return remote;
+    });
+  }
+  const server=app.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>{server.closeAllConnections();server.close();});
+  const base='http://127.0.0.1:'+(server.address() as any).port+'/api/';
+  const call=(path:string,body?:object,auth='0',prefix='me')=>fetch(base+prefix+'/'+path,{
+    method:body?'POST':'GET',headers:{authorization:auth,'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
+  const pay='payments/wechat',request={topUpFen:1050,operationId:'first-payment-0001',workspaceId:'w2',userId:'v',rate:1,requestedMicros:900e6};
+  assert.equal((await(await call('membership')).json()).topUpCnyPerPower,7);
+  assert.equal((await(await call('membership',undefined,'0','visitors')).json()).topUpCnyPerPower,undefined);
+  assert.equal((await call(pay,request,'anonymous')).status,401);
+  assert.equal((await call(pay,request,'2')).status,403);
+  assert.equal((await call(pay,request,'0','visitors')).status,403);
+  for(const bad of [{...request,power:1},{...request,productId:'standard-monthly'},{...request,amountFen:3},{...request,topUpFen:'1050'},
+    {operationId:request.operationId,power:{topUpFen:1050}}])assert.equal((await call(pay,bad)).status,400);
+  assert.equal(posts,0);assert.equal(db.rechargeOrders.length,0);
+  const first=await(await call(pay,request)).json(),id=first.order.id;
+  assert.equal(first.order.requestedMicros,1500000);assert.equal(first.order.permanentTopUp,true);
+  assert.equal(first.order.cnyPerPowerSnapshot,7);assert.match(first.qrCode,/^data:image\/png/);
+  assert.doesNotMatch(JSON.stringify(first),/wxpay|mchId|appId|transaction_id/);
+  const alias={...request,operationId:'second-payment-0002'};
+  const duplicate=await(await call(pay,alias)).json();
+  assert.equal(duplicate.order.id,id);assert.equal(duplicate.qrCode,null);assert.equal(posts,1);
+  const check='payments/'+id+'/check';
+  assert.equal((await call(check,{resume:true},'1')).status,404);
+  assert.equal((await call(check,{resume:true},'0','visitors')).status,404);
+  assert.equal((await(await call('billing/history?kind=orders',undefined,'0','visitors')).json()).total,0);
+  assert.equal(checks,0);
+  assert.match((await(await call(check,{resume:true})).json()).qrCode,/^data:image\/png/);
+  remote.trade_state='SUCCESS';remote.amount.total=1049;
+  assert.equal((await call(check,{})).status,502);assert.equal(db.powerLedger.length,0);
+  remote.amount.total=1050;
+  for(const callReceipt of [()=>call(check,{}),()=>call(check,{}),()=>call(pay,alias)]){
+    const result=await(await callReceipt()).json();assert.equal(result.order.status,'paid');assert.equal(result.qrCode,null);
+  }
+  assert.equal(posts,1);assert.equal(db.powerLedger.length,1);assert.equal(db.rechargeOrders.length,1);
+  assert.deepEqual(db.powerAccounts.map(a=>a.balanceMicros),[1.5e6,0,0]);
+  assert.equal((await(await call('membership')).json()).permanentPowerMicros,1.5e6);
+});
 
 test("admin payment check verifies exact order and credits only its owner once", async t => {
   const db = { rechargeOrders: [{ id: "one-a", workspaceId: "wa", userId: "a", status: "pending", requestedMicros: 1000000, payment: { mchId: "merchant", appId: "app", amountFen: 700 } }], powerAccounts: [{ userId: "a", workspaceId: "wa", balanceMicros: 0 }, { userId: "b", workspaceId: "wb", balanceMicros: 0 }], powerLedger: [], auditLogs: [] } as unknown as Database;

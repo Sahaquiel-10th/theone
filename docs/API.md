@@ -292,7 +292,7 @@ Launcher 声明设备与 installationId 后完成签名认证。每次受保护�
 - `PATCH /api/me/model-quality` 只接受布尔值 `enabled` 和版本 `revision`。开启时必须与当前可用配置匹配，关闭时不依赖候选可用性。只改变当前用户在当前空间的偏好。丢失回执后用 GET 核对。网页功能只有已发布版本明确声明 `allowGuideModelChoice` 且满足[实测条件](ONE-GOAL-QUALITY-20261217.md)时才可使用。
 - `PATCH /api/me/model` 在验证当前用户和空间成员资格后按账号保存。传 `{"modelId":"已开放的对话模型 ID"}` 指定主对话和新建通用任务的模型，传 `{"modelId":null}` 恢复跟随 ONE 默认。返回 `modelId`、`user` 和同一事务中的 `catalogue`，回执丢失时仅重新读取目录核对。已接收的任务、分身与专用功能保留各自模型。
 - `GET /api/me/billing`：只返回当前 Workspace 用户的余额、账单、充值订单和用量；
-- `POST /api/me/recharge-orders`：创建充值订单。支付通道未接入前订单保持待处理；
+- `POST /api/me/recharge-orders` 已停用并返回 410。个人充值走下文的微信订单接口。
 - `/api/admin/models*`：超管维护接口地址、API Key、模型 ID、售价和进价；
 - `POST /api/admin/models/:id/sibling` 需要有效的超管 Key。校验原聊天模型与协议，只为同一已审核的通道创建停用的独立配置。密钥在服务端重新加密，原模型的定价、提示词、默认项及自动联网选择保持不变。轮换密钥时需分别更新。
 - `POST /api/admin/models/:id/check` 需要有效的超管 Key 和明确确认。仅测试保存后尚未启用的聊天模型，每个模型每分钟最多一次。仅发送固定短句，使用通道额度，不从用户账户扣电力，操作日志只保留必要的状态与用量。
@@ -340,7 +340,9 @@ skill 元信息仅提取简单顶层 name/description/license 字符串和折叠
 
 - `GET /api/membership/plans`：公开在售套餐、金额（分）、月份及年付折扣，禁止缓存；不包含用户、余额、后台额度或采购价格。
 - `GET /api/me/membership`：当前月额度百分比、更新时间、已购后续时间、待激活启动器套餐。使用认证绑定账号及空间，忽略浏览器提供的 userId/workspaceId。
-- `POST /api/me/payments/wechat` 新增 `productId`；新订单仅允许 productId 会员或启动器套餐；amountFen / power 旧充值方式停用。历史待付款订单可以按原 operationId 核对/重试，按原快照入账。套餐金额、月额度及期限由服务端确定，冻结进订单。
+- `POST /api/me/payments/wechat` 使用 `operationId` 幂等下单。购买会员、启动器套餐传 `productId` 和 `version`。个人充值只传 `topUpFen`（1 至 1,000,000 整数分），与套餐互斥。旧 `amountFen`、`power` 仅用于按原操作编号核对历史订单，不会与新单合并。
+- 个人 ONE Key 账号从「设置 → 会员与额度 → 充值电力」自愿发起付款。公开目录的 `billingMode` 为 `membership-and-topup`，个人会员接口返回 `topUpCnyPerPower: 7`。企业和访客入口不提供个人充值。
+- 服务端按 7 元兑 1 永久电力向下取整至微电力，将分、汇率与电力数量存入订单。微信回调或主动查单通过验签并匹配订单、交易和金额后，才给原账号和空间入账一次。充值计入永久钱包本金，会员月额度仍优先消费。充值不变更会员期限，不重放历史赠送。
 - `POST /api/me/membership/activate`，`{orderId}`：仅激活当前账号已付款、已交付、有效绑定 Key 的套餐，重复请求不延长期限。对应 Key 首次兑换登录码亦自动激活。
 - `GET /api/admin/membership`：配置、计算后的套餐价格、最近 100 笔套餐订单；不读取个人聊天。
 - `PUT /api/admin/membership`：超管发布配置版本；价格为分、额度为微电力、折扣为基点，最多赠送 3 个月。2026-10 试行上线时一次性启用；后续后台保存开关生效，重启不覆盖；已购套餐保留快照。
@@ -401,3 +403,10 @@ skill 元信息仅提取简单顶层 name/description/license 字符串和折叠
 `GET /api/me/one-keys` 需要当前个人空间所有者的有效 Key 和在场验证。按会话中的本人 ID 和工作空间同时筛选。返回 `devices`，每项仅含 `id`、`serialNumber`、`status`、`current`、`createdAt` 和可选的 `lastUsedAt`、`revokedAt`。当前设备排首位，挂失的设备保留历史状态。禁止缓存，禁止通过请求参数指定查阅对象。此入口只读，挂失操作仍限现有管理入口。
 
 `POST /api/admin/one-keys` 只接受去掉首尾空白后长度为 1～80 的新序列号。所有账号共用唯一序列号范围，英文字母大小写、全角半角变体以及已挂失的号码均不能绕过重号检查。凭证下载失败时先挂失，再用新序列号签发。
+
+## 项目中的 Codex 对话
+
+- `POST /api/executions/project` 使用已验证的 ONE Key 会话。请求提供 `conversationId`、`expectedProjectId`、`operationId`、`content`、`expectedExecutionId`、`expectedRound`。首轮使用 null 和 0，续接使用原执行编号和当前轮次。可带 `attachmentIds` 和同对话内的 `referenceMessageId`。项目、工作空间、用户、设备、安装实例、目录和执行状态由服务端重新核对。
+- 首次接收返回 202，相同请求已接收时返回 200。核对 `accepted`、`acceptedRound`、`task` 和 `events`。已接收仅表示本轮已登记，完成状态和交付物以该轮结果为准。
+- 断线后通过 `GET /api/executions/project/:operationId?conversationId=...&projectId=...` 核对当前账号和设备的回执。404 或未知结果不表示可以重做写入。相同操作编号不能替换输入。
+- `POST /api/coordinator/messages` 可用 `assistantOnly: true` 限制首页普通文字只读问答。绑定工作、专业功能、本机执行和外部交付分别使用原有的授权路径。

@@ -13,7 +13,7 @@ import './project-workspace.css';
 
 type Page={kind:'assistant'|'all'|'history'|'sessions'}|{kind:'project';id:string}|{kind:'chat';id:string;fromSessions?:boolean};
 type Topic={mainId:string;topicId?:string;latestMessageId?:string};
-type Editor=({kind:'create';join?:string}|{kind:'move';id:string}|{kind:'rename';id:string}|
+type Editor=({kind:'create';join?:string;draft?:string}|{kind:'work';draft:string}|{kind:'move';id:string}|{kind:'rename';id:string}|
   {kind:'actions'|'rename-chat'|'archive';chat:ProjectChat})&{topic?:Topic;subject?:ProjectChat};
 type Feedback={message:string;chat:ProjectChat};
 const empty:Directory={projects:[],conversations:[]};
@@ -161,12 +161,12 @@ export function useProjectWorkspace(api:typeof Api,enabled:boolean,revision:stri
       if(current())edit(undefined);
     });
   }
-  function save(name:string,chooseFolder=false){
+  function save(name:string){
     if(editor?.kind==='rename-chat'){write(current=>updateChat(editor.chat,{title:name},current));return;}
     if(editor?.kind==='rename'){const p=index.projects.get(editor.id);if(p)change(p,{name});else setError('项目已变化，请关闭后重新打开。');return;}
     if(editor?.kind!=='create')return;
     write(async current=>{
-      const {project}=chooseFolder?await createFolderProject(api,name):await mutate<{project:Project}>('',{name});
+      const {project}=await createFolderProject(api,name);
       setDirectory(old=>({...old,projects:[project,...old.projects.filter(v=>v.id!==project.id)]}));
       if(!current())return;
       if(editor.join){
@@ -177,7 +177,7 @@ export function useProjectWorkspace(api:typeof Api,enabled:boolean,revision:stri
         // Creation has committed. A lost chat response cannot justify creating
         // another project or opening the native folder picker a second time.
         edit(undefined);
-        try{await addChat(current,project);}
+        try{await addChat(current,project,editor.draft);}
         catch{if(current()){go({kind:'project',id:project.id});setError('项目已创建，请先查看对话列表。如果没有对话，点「新对话」继续。');}}
       }
     });
@@ -312,29 +312,20 @@ export function ProjectPages({space:s,thread,home}:{space:Space;thread:ReactNode
 
 function ProjectForm({space:s,rename}:{space:Space;rename?:Project}){
   const [name,setName]=useState(rename?.name??'');
-  const [native,setNative]=useState(false);
   const hint=windowsFolderHint();
   const valid=!!name.trim();
-  const choose=(folder:boolean)=>{
-    if(s.busy||(!folder&&!valid))return;
-    setNative(folder);s.save(name.trim(),folder);
-  };
-  return <form className="project-form" onSubmit={event=>{event.preventDefault();choose(!rename);}}>
+  return <form className="project-form" onSubmit={event=>{event.preventDefault();if(!s.busy&&(!rename||valid))s.save(name.trim());}}>
     <label>项目名称{!rename&&<small>可选</small>}
       <input type="text" data-dialog-focus name="name" autoComplete="off" placeholder={rename?'输入项目名称':'默认使用文件夹名称'} value={name}
         onChange={event=>setName(event.target.value)} disabled={s.busy} required={!!rename} maxLength={48}/>
     </label>
     {rename?<button type="submit" disabled={!valid||s.busy}>{s.busy?'正在保存…':'保存'}</button>:<>
       <button type="submit" className="create-from-folder" disabled={s.busy}>
-        <FolderOpen size={20}/>{s.busy&&native?'等待选择文件夹…':'选择本机文件夹'}<ChevronRight size={16}/>
+        <FolderOpen size={20}/>{s.busy?'等待选择文件夹…':'选择本机文件夹'}<ChevronRight size={16}/>
       </button>
-      <p role="status">{s.busy&&native?'请在电脑弹出的窗口中选择或新建文件夹。点「取消」即可返回，不会创建项目。':
+      <p role="status">{s.busy?'请在电脑弹出的窗口中选择或新建文件夹。点「取消」即可返回，不会创建项目。':
         '选择或新建一个文件夹，允许 ONE 按要求读写其中的文件。这个项目里的所有对话共用它。'}</p>
       {hint&&<p>{hint}</p>}
-      <div className="create-chat-only">
-        <span>{valid?'以后可以在对话顶部授权':'只想聊天？填写项目名称即可。'}</span>
-        <button type="button" disabled={s.busy||!valid} onClick={()=>choose(false)}>{s.busy&&!native?'创建中…':'仅创建聊天项目'}</button>
-      </div>
     </>}
   </form>;
 }
@@ -400,12 +391,16 @@ export function ProjectControls({space:s}:{space:Space}){
       feedback.chat.id!==s.selected?.id&&<button type="button" onClick={()=>s.open(feedback.chat.id)}>打开对话</button>}
     <button type="button" aria-label="关闭提示" onClick={s.dismiss}><X size={14}/></button>
   </div>||null;
-  const title=e.kind==='move'?(e.subject?.folderId?'移至其他项目':'加入项目'):
+  const title=e.kind==='work'?'在项目中开始':e.kind==='move'?(e.subject?.folderId?'移至其他项目':'加入项目'):
     e.kind==='create'?'新建项目':e.kind==='rename'?'重命名项目':e.kind==='actions'?'对话操作':
     e.kind==='rename-chat'?'重命名对话':'归档对话';
   return <SettingsDialog key={e.kind} title={title} onClose={()=>{if(!busy)s.edit(undefined);}}
     className="project-editor" closeDisabled={busy}>
-    {e.kind==='actions'?<ChatActionsList space={s} chat={e.chat}/>:
+    {e.kind==='work'?<div className="settings-choice-list project-chat-options">
+      <p>{e.draft?'把输入框里的文字带到新对话，确认后再发送。':'选择项目后打开一段新对话。'}如需继续之前的工作，请打开原对话。</p>
+      <button type="button" disabled={busy} onClick={()=>s.edit({kind:'create',draft:e.draft})}><FolderPlus size={16}/>新建项目</button>
+      {s.index.list.map(p=><button key={p.id} type="button" disabled={busy} onClick={()=>s.createChat(p,e.draft)}><Folder size={16}/><span>{p.name}</span></button>)}
+    </div>:e.kind==='actions'?<ChatActionsList space={s} chat={e.chat}/>:
       e.kind==='rename-chat'?<ChatNameForm space={s} chat={e.chat}/>:
       e.kind==='archive'?<form className="project-form" onSubmit={event=>{event.preventDefault();if(!busy)s.archive(e.chat);}}>
         <p>将「{e.chat.title}」归档后，对话、附件和成果都会保留。你可以在「已归档」里恢复。</p>

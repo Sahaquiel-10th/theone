@@ -6,7 +6,7 @@ import { SettingsDialog } from "./SettingsControls";
 import { PriceNotices } from "./PriceNotices";
 import { CacheUsageDetails } from "./CacheUsageDetails";
 import {PaymentCheckout,useOrderState,type CheckoutIntent} from './PaymentCheckout';
-import {orderDate,orderLabels,type Order} from './paymentState';
+import {orderDate,orderLabel,orderLabels,type Order} from './paymentState';
 const date = (s: string) => new Date(s).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 
 export function PaymentPanel({ api, userId, refreshRevision = 0, showPriceDetails = true, onPaid }: { api: typeof apiType; userId: string; refreshRevision?: number; rate: number; balance?: number; reserved?: number; showPriceDetails?: boolean; onPaid: () => Promise<void> }) {
@@ -25,7 +25,7 @@ export function PaymentPanel({ api, userId, refreshRevision = 0, showPriceDetail
     {kind==='usage'&&pending.length?<section className="payment-open-orders" aria-label="待确认订单">
       <h4>待确认订单</h4>{pending.map(order=><OrderAction key={order.id} order={order} onResume={order=>setCheckout({order})}/>)}
     </section>:null}
-    <MembershipPanel api={api} revision={revision+refreshRevision} onChanged={refresh} onPurchase={(product,timing)=>setCheckout({product,timing})} />
+    <MembershipPanel api={api} revision={revision+refreshRevision} onChanged={refresh} onTopUp={()=>setCheckout({topUp:true})} onPurchase={(product,timing)=>setCheckout({product,timing})} />
 
     {showPriceDetails ? <button type="button" className="power-price-link" onClick={() => setPricesOpen(true)}>查看计费详情<ChevronRight size={14} /></button> : null}
     <section ref={history} className="power-history"><div className="settings-tabs" aria-label="账单类型">{[["usage", "使用记录"], ["orders", "支付记录"], ["ledger", "额度变动"]].map(([id, label]) => <button type="button" key={id} aria-pressed={kind === id} onClick={() => setKind(id)}>{label}</button>)}</div>{showPriceDetails?<details className="billing-explanation"><summary>计费说明与价格通知</summary><PriceNotices key={userId} api={api} userId={userId}/><p>使用记录查看每次消耗；额度变动查看赠送、扣除和调整。</p><button type="button" onClick={()=>setPricesOpen(true)}>查看计费详情</button></details>:null}<BillingHistory key={kind+historyRevision} api={api} kind={kind} onPending={setPending} revision={revision+refreshRevision} onResume={order=>setCheckout({order})} /></section>
@@ -49,7 +49,7 @@ function Pagination({ page, total, size, onChange }: { page: number; total: numb
 function OrderAction({order,onResume}:{order:Order;onResume:(order:Order)=>void}){
   const state=useOrderState(order)!;
   return <div className="payment-order-action">
-    <div><strong>{order.product?.label??'微信充值'} · ¥{order.amountCny.toFixed(2)}</strong>
+    <div><strong>{orderLabel(order)} · ¥{order.amountCny.toFixed(2)}</strong>
       <small>{state==='ready'?`${orderDate(order.expiresAt!)} 前有效`:orderLabels[state]} · 尾号 {order.id.slice(-6)}</small>
     </div>
     <button className="secondary" type="button" onClick={()=>onResume(order)}>{state==='ready'?'继续支付':'核对支付'}</button>
@@ -61,7 +61,7 @@ function OrderRow({order,onResume}:{order:Order;onResume:(order:Order)=>void}){
   return <div className="billing-row payment-history-row">
     {order.status==='pending'?<OrderAction order={order} onResume={onResume}/>:null}
     <details>
-      <summary>{order.status!=='pending'?<strong>{order.product?.label??'微信充值'} · ¥{order.amountCny.toFixed(2)}</strong>:null}
+      <summary>{order.status!=='pending'?<strong>{orderLabel(order)} · ¥{order.amountCny.toFixed(2)}</strong>:null}
         <small>{date(order.createdAt)} · {order.status==='pending'?'订单详情':orderLabels[state]}{order.membershipActivatedAt?' · 已激活':''}</small><ChevronRight size={15}/>
       </summary>
       <div className="billing-row-detail">

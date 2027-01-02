@@ -1,7 +1,7 @@
 import {validExecutionFolder,validExecutionThread} from './executionContinuation.js';
 import { createHash } from 'node:crypto';
 import type { Database, ExecutionTask, Message } from './types.js';
-import { appendExecutionEvent, executionTerminal, saveExecutionReceipt } from './executionService.js';
+import { appendExecutionEvent, executionAnswerSpan, executionTerminal, saveExecutionReceipt } from './executionService.js';
 import { currentCodexGatewayFailure } from './codexGatewayFailure.js';
 import { executionAnswerMissing } from './executionResultState.js';
 
@@ -98,11 +98,15 @@ function supplement(database: Database, task: ExecutionTask, receipt: TerminalRe
     : task.status === 'completed' ? '连接恢复后，已补回本轮真实回答；是否达到目标请以验证证据为准。'
     : '连接恢复后，已补回执行器说明；本轮仍未完成或需要核对，不会自动重跑。';
   const body = [receipt.error?.trim(), receipt.finalResponse.trim()].filter(Boolean).join('\n');
-  const message: Message = { id, role: 'assistant', createdAt: timestamp,
-    content: `【本机执行回执 · ${task.provider} · 第 ${receipt.round + 1} 轮 · ${task.id}】\n${explanation}\n${receipt.targetName ? `工作位置：${receipt.targetName}\n` : ''}${body || '没有可确认的最终回答。'}` };
+  const prefix=`【本机执行回执 · ${task.provider} · 第 ${receipt.round + 1} 轮 · ${task.id}】\n${explanation}\n${receipt.targetName ? `工作位置：${receipt.targetName}\n` : ''}`;
+  const message: Message = { id, role: 'assistant', createdAt: timestamp, content: prefix+(body || '没有可确认的最终回答。') };
   conversation.messages ??= []; conversation.messages.push(message); conversation.updatedAt = timestamp;
   database.messages ??= [];
-  database.messages.push({ ...message, id, conversationId: conversation.id, workspaceId: task.workspaceId, userId: task.userId });
+  // A late supplement never takes over a different round, a cancelled
+  // operation or an earlier authoritative reply.
+  const accepted=currentRound&&task.terminalReceipt?.disposition==='accepted'&&task.terminalReceipt.id===receipt.receiptId;
+  database.messages.push({ ...message, id, conversationId: conversation.id, workspaceId: task.workspaceId, userId: task.userId,
+    localDelivery:accepted?executionAnswerSpan(task,prefix,body):undefined });
   return id;
 }
 

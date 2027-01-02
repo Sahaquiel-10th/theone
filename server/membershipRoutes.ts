@@ -3,6 +3,7 @@ import type { Store } from './db.js';
 import { activateKeyMembership, publicMembershipPlans, catalog, membershipSummary, products, publishCatalog, recordKeySale } from './memberships.js';
 import { uid } from './security.js';
 import { publicPayment } from './payments.js';
+import { TOP_UP_CNY_PER_POWER } from './permanentTopUp.js';
 
 export function installMembershipRoutes(app:Express, auth:readonly RequestHandler[], admin:readonly RequestHandler[], store:Store) {
   app.get('/api/membership/plans',async(_req,res)=>{res.set('Cache-Control','no-store').json(publicMembershipPlans(await store.read()));});
@@ -35,7 +36,10 @@ export function installMembershipRoutes(app:Express, auth:readonly RequestHandle
 
 export function installMemberAccountRoutes(app:Express,auth:readonly RequestHandler[],store:Store,prefix="/api/me") {
   app.get(`${prefix}/membership`,...auth,async(req,res)=>{
-    try {res.json(membershipSummary(await store.read(),{workspaceId:req.workspaceId!,userId:req.user!.id}));}
+    try {
+      const summary=membershipSummary(await store.read(),{workspaceId:req.workspaceId!,userId:req.user!.id});
+      res.set('Cache-Control','no-store').json(prefix==='/api/me'?{...summary,topUpCnyPerPower:TOP_UP_CNY_PER_POWER}:summary);
+    }
     catch {res.status(400).json({error:'当前账户不使用个人会员'});}
   });
   app.post(`${prefix}/membership/activate`,...auth,async(req,res)=>{

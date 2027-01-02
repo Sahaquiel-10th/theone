@@ -3,6 +3,7 @@ import {executionReceiptPreview} from './executionReceiptPresentation';
 export type Project = {id:string;name:string;createdAt:string;pinned?:boolean};
 export type ProjectChat = {
   localMoveLocked?:boolean;
+  dedicatedChat?:boolean;
   inAssistant?:boolean;
   projectModelLock?:'busy'|'specialized';
   id:string; modelId:string; title:string; createdAt:string; updatedAt:string; archived:boolean;

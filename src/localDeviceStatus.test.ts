@@ -1,6 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {localDeviceStatus} from './localDeviceStatus';
+import {localDeviceStatus,localExecutorOffer} from './localDeviceStatus';
+
+test('only a confirmed managed update shows the online action and target version',()=>{
+  const base={available:true,version:'0.180.0',installedVersion:'0.160.1',installedSource:'managed' as const,size:144450609,updateAvailable:true};
+  const offer=localExecutorOffer(base)!;
+  assert.match(offer.message,/0\.160\.1.*138 MB.*确认/);
+  assert.equal(offer.label,'更新到 Codex 0.180.0');
+  assert.equal(localExecutorOffer({...base,installedSource:'existing'})?.label,undefined);
+  assert.match(localExecutorOffer({...base,installedSource:'existing'})!.message,/原安装方式/);
+  assert.equal(localExecutorOffer({...base,installedSource:'builtin'}),undefined);
+  assert.equal(localExecutorOffer({...base,preparing:true}),undefined);
+  assert.equal(localExecutorOffer({...base,available:false}),undefined);
+  assert.equal(localExecutorOffer({...base,installedVersion:'0.180.0'})?.label,undefined);
+  assert.equal(localExecutorOffer({...base,installedVersion:'0.190.0',updateAvailable:false})?.label,undefined);
+  assert.equal(localExecutorOffer({...base,updateAvailable:undefined})?.label,undefined);
+  assert.equal(localExecutorOffer({available:true,version:'0.180.0'})?.label,'准备 Codex');
+});
 
 test('a downloadable executor is not presented as a ready local device',()=>{
   assert.equal(localDeviceStatus({available:true,version:'1.0'},false,false).state,'setup');
